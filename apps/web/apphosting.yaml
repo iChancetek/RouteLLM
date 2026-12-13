@@ -35,7 +35,7 @@ env:
       - BUILD
       - RUNTIME
   - variable: NEXT_PUBLIC_GATEWAY_URL
-    value: "https://routellm-gateway-placeholder.run.app"
+    value: "https://routellm-gateway-508291341550.us-central1.run.app"
     availability:
       - BUILD
       - RUNTIME
