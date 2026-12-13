@@ -137,12 +137,17 @@ def get_current_user(
             detail="Token missing required Firebase UID claim.",
         )
 
+    cfg = get_settings()
+    email = claims.get("email")
+    is_admin_by_email = bool(
+        isinstance(email, str) and email.strip().lower() in cfg.platform_admin_emails
+    )
     return AuthenticatedUser(
         uid=str(uid),
-        email=claims.get("email"),
+        email=email,
         display_name=claims.get("name"),
         email_verified=bool(claims.get("email_verified", False)),
-        is_platform_admin=bool(claims.get("routellm_platform_admin", False)),
+        is_platform_admin=bool(claims.get("routellm_platform_admin", False)) or is_admin_by_email,
     )
 
 

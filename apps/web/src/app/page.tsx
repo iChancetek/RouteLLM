@@ -52,7 +52,7 @@ export default function HomePage() {
   function renderSection() {
     switch (navItem.id) {
       case "overview":
-        return <OverviewView />;
+        return <OverviewView onNavigate={setActiveSection} />;
       case "ai-gateway":
         return <AiGatewayView />;
       case "model-marketplace":

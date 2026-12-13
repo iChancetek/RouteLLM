@@ -70,6 +70,12 @@ export interface TenantContextResponse {
   tenant_type: TenantType;
   role: TenantRole;
   permissions: Permission[];
+  user?: {
+    uid: string;
+    email?: string | null;
+    display_name?: string | null;
+    is_platform_admin?: boolean;
+  };
 }
 
 export interface TenantMemberRecord {

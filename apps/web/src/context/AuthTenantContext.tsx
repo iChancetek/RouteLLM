@@ -24,6 +24,7 @@ interface AuthTenantContextValue {
   activeMembership: UserMembershipSummary | null;
   activeRole: TenantRole | null;
   permissions: Permission[];
+  isPlatformAdmin: boolean;
   getIdToken: () => Promise<string>;
   switchTenant: (tenantId: string) => Promise<void>;
   refreshTenants: () => Promise<void>;
@@ -44,6 +45,7 @@ export function AuthTenantProvider({ children }: { children: React.ReactNode }) 
   const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
   const [activeRole, setActiveRole] = useState<TenantRole | null>(null);
   const [permissions, setPermissions] = useState<Permission[]>([]);
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState<boolean>(false);
 
   const loadTenantPermissions = useCallback(async (fbUser: User, tenantId: string) => {
     const token = await fbUser.getIdToken();
@@ -51,13 +53,18 @@ export function AuthTenantProvider({ children }: { children: React.ReactNode }) 
     setActiveTenantId(ctx.tenant_id);
     setActiveRole(ctx.role);
     setPermissions(ctx.permissions);
+    setIsPlatformAdmin(Boolean(ctx.user?.is_platform_admin));
   }, []);
 
   const syncWithGateway = useCallback(
     async (fbUser: User, preferredTenantId?: string) => {
       setGatewayError(null);
       try {
-        const token = await fbUser.getIdToken();
+        const tokenResult = await fbUser.getIdTokenResult(true);
+        if (tokenResult.claims?.routellm_platform_admin === true) {
+          setIsPlatformAdmin(true);
+        }
+        const token = tokenResult.token;
         const boot = await gatewayApi.bootstrapUser(token);
         setMemberships(boot.memberships);
         const targetId =
@@ -92,6 +99,7 @@ export function AuthTenantProvider({ children }: { children: React.ReactNode }) 
         setActiveTenantId(null);
         setActiveRole(null);
         setPermissions([]);
+        setIsPlatformAdmin(false);
       }
       setLoading(false);
     });
@@ -163,6 +171,7 @@ export function AuthTenantProvider({ children }: { children: React.ReactNode }) 
         activeMembership,
         activeRole,
         permissions,
+        isPlatformAdmin,
         getIdToken,
         switchTenant,
         refreshTenants,

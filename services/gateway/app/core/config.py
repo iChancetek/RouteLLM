@@ -58,13 +58,30 @@ class Settings(BaseSettings):
     )
     edge_shared_secret: str | None = Field(default=None, alias="ROUTELLM_EDGE_SHARED_SECRET")
     cors_origins_raw: str = Field(
-        default="http://localhost:3000,http://127.0.0.1:3000",
+        default=(
+            "https://routellm.us,https://www.routellm.us,"
+            "https://routellm--routellm221.us-east4.hosted.app,"
+            "https://routellm221.web.app,https://routellm221.firebaseapp.com,"
+            "http://localhost:3000,http://127.0.0.1:3000"
+        ),
         alias="ROUTELLM_CORS_ORIGINS",
+    )
+    cors_origin_regex: str | None = Field(
+        default=r"^https://([a-z0-9-]+\.)?routellm\.us$|^https://[a-z0-9-]+--routellm221\.[a-z0-9-]+\.hosted\.app$",
+        alias="ROUTELLM_CORS_ORIGIN_REGEX",
+    )
+    platform_admin_emails_raw: str = Field(
+        default="chancellor@ichancetek.com",
+        alias="ROUTELLM_PLATFORM_ADMIN_EMAILS",
     )
 
     @property
     def cors_origins(self) -> List[str]:
         return [o.strip() for o in self.cors_origins_raw.split(",") if o.strip()]
+
+    @property
+    def platform_admin_emails(self) -> set[str]:
+        return {e.strip().lower() for e in self.platform_admin_emails_raw.split(",") if e.strip()}
 
     @property
     def has_service_account_env(self) -> bool:

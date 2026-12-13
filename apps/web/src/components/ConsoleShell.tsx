@@ -4,9 +4,11 @@ import React, { useMemo, useState } from "react";
 import {
   Building2,
   ChevronDown,
+  Crown,
   Layers,
   LogOut,
   Menu,
+  RefreshCw,
   Search,
   Shield,
   User as UserIcon,
@@ -37,8 +39,10 @@ export function ConsoleShell({
     activeMembership,
     activeRole,
     permissions,
+    isPlatformAdmin,
     gatewayError,
     switchTenant,
+    refreshTenants,
     signOut,
   } = useAuthTenant();
 
@@ -146,43 +150,58 @@ export function ConsoleShell({
 
       {/* Role-Filtered 30-Section Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-4">
-        {Array.from(groupedNav.entries()).map(([group, items]) => (
-          <div key={group}>
-            <p className="px-2 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {group}
+        {allowedNav.length === 0 ? (
+          <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 space-y-2 text-xs text-slate-400">
+            <p className="text-slate-300 font-medium">
+              {gatewayError ? "Gateway unreachable" : "Loading workspace sections..."}
             </p>
-            <ul className="space-y-0.5">
-              {items.map((item) => {
-                const isActive = item.id === activeSectionId;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectSection(item.id);
-                        setMobileOpen(false);
-                      }}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
-                        isActive
-                          ? "bg-indigo-500/20 text-white border border-indigo-400/40 font-medium"
-                          : "text-slate-300 hover:bg-obsidian-800/70 hover:text-white border border-transparent"
-                      }`}
-                    >
-                      <span className="truncate">{item.label}</span>
-                      {item.implementedInPhase1 ? (
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" title="Live in Phase 1" />
-                      ) : (
-                        <span className="text-[9px] text-slate-500 font-mono shrink-0">
-                          {item.phase.replace("Phase ", "P")}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <p className="text-[11px]">
+              {gatewayError
+                ? "Verify RouteLLM Gateway connectivity and CORS configuration, then retry."
+                : "Resolving tenant permissions & 30 control plane modules."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshTenants()}
+              className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 hover:bg-indigo-500/30 font-medium inline-flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Retry Connection
+            </button>
           </div>
-        ))}
+        ) : (
+          Array.from(groupedNav.entries()).map(([group, items]) => (
+            <div key={group}>
+              <p className="px-2 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {group}
+              </p>
+              <ul className="space-y-0.5">
+                {items.map((item) => {
+                  const isActive = item.id === activeSectionId;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSection(item.id);
+                          setMobileOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
+                          isActive
+                            ? "bg-indigo-500/20 text-white border border-indigo-400/40 font-medium"
+                            : "text-slate-300 hover:bg-obsidian-800/70 hover:text-white border border-transparent"
+                        }`}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" title="Live" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        )}
       </nav>
 
       {/* User Footer */}
@@ -242,6 +261,12 @@ export function ConsoleShell({
             </div>
           </div>
           <div className="flex items-center gap-2 text-[11px]">
+            {isPlatformAdmin && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 font-medium">
+                <Crown className="w-3 h-3" />
+                Platform Admin
+              </span>
+            )}
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               Firestore Exclusive
@@ -253,8 +278,16 @@ export function ConsoleShell({
         </header>
 
         {gatewayError && (
-          <div className="mx-4 lg:mx-6 mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
-            Gateway notice: {gatewayError}
+          <div className="mx-4 lg:mx-6 mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>Gateway notice: {gatewayError}</span>
+            <button
+              type="button"
+              onClick={() => void refreshTenants()}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Retry
+            </button>
           </div>
         )}
 

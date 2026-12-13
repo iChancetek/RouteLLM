@@ -39,6 +39,11 @@ USERS = {
         "name": "RouteLLM Ops",
         "routellm_platform_admin": True,
     },
+    "tok-chancellor": {
+        "uid": "uid_chancellor",
+        "email": "chancellor@ichancetek.com",
+        "name": "Chancellor Minus",
+    },
 }
 
 
@@ -362,13 +367,30 @@ def test_phase13_governance_pii_export_and_platform_admin():
     assert exp.json()["secretsIncluded"] is False
     assert "sk-alice-test" not in bundle_str
 
-    # Platform Admin RBAC boundary
+    # Platform Admin RBAC boundary (claim OR configured platform admin email chancellor@ichancetek.com)
     ordinary = client.get("/v1/platform-admin/status", headers={"Authorization": "Bearer tok-alice"})
     assert ordinary.status_code == 403
     operator = client.get("/v1/platform-admin/status", headers={"Authorization": "Bearer tok-platform"})
     assert operator.status_code == 200
     assert operator.json()["persistenceBackend"] == "firebase_cloud_firestore_only"
     assert operator.json()["customerSecretsAccessible"] is False
+
+    chancellor = client.get(
+        "/v1/platform-admin/status", headers={"Authorization": "Bearer tok-chancellor"}
+    )
+    assert chancellor.status_code == 200
+
+    # Production CORS preflight verification for https://routellm.us
+    preflight = client.options(
+        "/v1/tenants/bootstrap",
+        headers={
+            "Origin": "https://routellm.us",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "https://routellm.us"
 
 
 # =============================================================================
