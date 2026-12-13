@@ -1,0 +1,128 @@
+import { NextResponse } from "next/server";
+import { retrieveHybridKnowledge } from "@/lib/copilot/knowledge";
+import { withWyresSpan } from "@/lib/copilot/observability";
+import { checkRateLimit } from "@/lib/copilot/security";
+import { runCopilotSupervisor } from "@/lib/copilot/supervisor";
+import { runLiveWebSearch } from "@/lib/copilot/web-search";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+interface VoiceToolRequestBody {
+  name?: string;
+  arguments?: Record<string, unknown> | string;
+}
+
+export async function POST(request: Request) {
+  const rl = checkRateLimit(request, "copilot_voice_tool");
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Voice tool rate limit exceeded." },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(rl.retryAfterSec),
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+
+  let body: VoiceToolRequestBody;
+  try {
+    body = (await request.json()) as VoiceToolRequestBody;
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON payload." },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const toolName = typeof body.name === "string" ? body.name.trim() : "";
+  let args: Record<string, unknown> = {};
+  if (typeof body.arguments === "string") {
+    try {
+      args = JSON.parse(body.arguments) as Record<string, unknown>;
+    } catch {
+      args = {};
+    }
+  } else if (body.arguments && typeof body.arguments === "object") {
+    args = body.arguments;
+  }
+
+  const query = String(args.question || args.query || "").trim();
+  const pageContext =
+    typeof args.pageContext === "string" ? args.pageContext.slice(0, 180) : undefined;
+
+  if (!query) {
+    return NextResponse.json(
+      { error: "Tool call requires a non-empty question or query argument." },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  return withWyresSpan("copilot.realtime.tool", { tool: toolName }, async () => {
+    try {
+      if (toolName === "search_platform_knowledge") {
+        const rag = await retrieveHybridKnowledge(query, { topK: 5 });
+        return NextResponse.json(
+          {
+            summary: rag.evidenceText.slice(0, 3200),
+            sources: rag.sources,
+            agentsUsed: ["onboarding_support"],
+            usedWebSearch: false,
+            usedFirestoreVector: rag.usedFirestoreVector,
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      if (toolName === "search_live_web") {
+        const web = await runLiveWebSearch(query);
+        return NextResponse.json(
+          {
+            summary:
+              web.summaryText ||
+              "Live web search is not configured with BRAVE_API_KEY or SERPAPI_API_KEY on this server. Answer using RouteLLM's verified knowledge where possible.",
+            sources: web.sources,
+            agentsUsed: ["gateway_sdk"],
+            usedWebSearch: web.usedWebSearch,
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      // `consult_copilot_supervisor` or `run_technical_analyst`
+      const prompt =
+        toolName === "run_technical_analyst"
+          ? `Technical deep-dive requested (keep spoken summary concise yet accurate): ${query}`
+          : query;
+
+      const res = await runCopilotSupervisor({
+        message: prompt,
+        pageContext,
+        forceWebSearch: false,
+      });
+
+      return NextResponse.json(
+        {
+          summary: res.summary.slice(0, 3500),
+          sources: res.sources,
+          agentsUsed: res.agentsUsed,
+          usedWebSearch: res.usedWebSearch,
+          usedFirestoreVector: res.usedFirestoreVector,
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error:
+            err instanceof Error ? err.message : "Failed to execute Realtime voice tool.",
+        },
+        { status: 500, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  });
+}
+

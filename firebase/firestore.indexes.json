@@ -78,6 +78,20 @@
           }
         }
       ]
+    },
+    {
+      "collectionGroup": "platform_copilot_knowledge",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "namespace", "order": "ASCENDING" },
+        {
+          "fieldPath": "embedding",
+          "vectorConfig": {
+            "dimension": 1536,
+            "flat": {}
+          }
+        }
+      ]
     }
   ],
   "fieldOverrides": [

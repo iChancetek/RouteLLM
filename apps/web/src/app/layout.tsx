@@ -4,6 +4,7 @@ import "./globals.css";
 import { AuthTenantProvider } from "@/context/AuthTenantContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { PwaManager } from "@/components/PwaManager";
+import { MultimodalCopilot } from "@/components/copilot/MultimodalCopilot";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -72,7 +73,10 @@ export default function RootLayout({
       <body className="font-sans antialiased bg-obsidian-950 text-slate-900 dark:text-slate-100 selection:bg-cyan-500/20 selection:text-cyan-900 dark:selection:text-cyan-200 transition-colors duration-200">
         <ThemeProvider>
           <PwaManager />
-          <AuthTenantProvider>{children}</AuthTenantProvider>
+          <AuthTenantProvider>
+            {children}
+            <MultimodalCopilot />
+          </AuthTenantProvider>
         </ThemeProvider>
       </body>
     </html>

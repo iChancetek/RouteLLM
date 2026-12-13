@@ -13,6 +13,7 @@ const nextConfig: NextConfig = {
   // Required for Firebase App Hosting deployment
   output: "standalone",
   outputFileTracingRoot: __dirname,
+  serverExternalPackages: ["firebase-admin"],
   reactStrictMode: true,
   poweredByHeader: false,
   env: {

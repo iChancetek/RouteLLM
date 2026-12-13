@@ -37,8 +37,12 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache cross-origin API/Auth calls or Gateway /v1/* endpoints
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/v1/")) {
+  // Never cache cross-origin API/Auth calls, Copilot APIs, or Gateway /v1/* endpoints
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/v1/") ||
+    url.pathname.startsWith("/api/")
+  ) {
     return;
   }
 
