@@ -7,7 +7,7 @@
     "rules": "firebase/storage.rules"
   },
   "apphosting": {
-    "backendId": "routellm-web",
+    "backendId": "routellm",
     "rootDir": "apps/web",
     "ignore": [
       "node_modules",

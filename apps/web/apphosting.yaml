@@ -1,5 +1,6 @@
 # Firebase App Hosting Configuration — RouteLLM Enterprise Web Console
-# Never expose Firebase Admin SDK or provider API keys here.
+# Public Firebase client config is automatically injected by Firebase App Hosting via FIREBASE_WEBAPP_CONFIG.
+# Never expose Firebase Admin SDK or upstream LLM provider API keys here.
 runConfig:
   cpu: 1
   memoryMiB: 1024
@@ -23,11 +24,6 @@ env:
     availability:
       - BUILD
       - RUNTIME
-  - variable: NEXT_PUBLIC_FIREBASE_API_KEY
-    secret: NEXT_PUBLIC_FIREBASE_API_KEY
-    availability:
-      - BUILD
-      - RUNTIME
   - variable: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
     value: "508291341550"
     availability:
@@ -43,4 +39,3 @@ env:
     availability:
       - BUILD
       - RUNTIME
-
