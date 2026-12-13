@@ -219,15 +219,15 @@ const res = await client.chatCompletions({
             </div>
 
             <h1 className="font-display text-4xl sm:text-6xl lg:text-7xl font-semibold tracking-tight leading-[1.04] text-chrome">
-              One Neural Gateway.
+              One Gateway.
               <br />
-              Every Frontier Model.
+              Every Model.
             </h1>
 
             <p className="text-slate-600 dark:text-slate-400 text-base sm:text-lg max-w-2xl mx-auto leading-relaxed">
-              Route, evaluate, compare, and orchestrate OpenAI, Claude, Gemini, DeepSeek, Kimi,
-              GLM, Meta Llama, and self-hosted vLLM/SGLang through one OpenAI-compatible control
-              plane—engineered with zero-trust multi-tenant isolation.
+              An intelligent AI gateway that routes every prompt to the best model across
+              providers—OpenAI, Claude, Gemini, DeepSeek, Kimi, GLM, Llama, and self-hosted
+              vLLM/SGLang—with zero-trust multi-tenant isolation.
             </p>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">

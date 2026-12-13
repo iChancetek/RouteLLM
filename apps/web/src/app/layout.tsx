@@ -23,9 +23,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RouteLLM — The Neural Fabric for Frontier AI",
+  title: "RouteLLM — One Gateway. Every Model.",
   description:
-    "One unified AI gateway. Every frontier and open-weight model. Intelligent multi-provider routing, evaluation, and multi-tenant orchestration by ChanceTEK LLC.",
+    "An intelligent AI gateway that routes every prompt to the best model across providers by ChanceTEK LLC.",
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('routellm-theme');var r=document.documentElement;if(t==='dark'){r.classList.add('dark');r.classList.remove('light');}else{r.classList.add('light');r.classList.remove('dark');}}catch(e){}})();`;
