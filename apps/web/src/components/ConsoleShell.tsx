@@ -1,25 +1,89 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  BarChart3,
+  Bot,
+  Box,
   Building2,
   ChevronDown,
+  Columns2,
+  Command,
+  Cpu,
+  CreditCard,
   Crown,
+  Database,
+  DollarSign,
+  FileCode2,
+  FileSearch,
+  FlaskConical,
+  Gauge,
+  GitBranch,
+  GitFork,
+  KeyRound,
   Layers,
+  LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
+  Plug,
+  Radar,
   RefreshCw,
+  ScrollText,
   Search,
+  Settings,
   Shield,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Store,
+  Terminal,
   User as UserIcon,
+  Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import {
   NAV_GROUPS,
   NavItem,
   filterNavigationByPermissions,
+  getNavItemById,
 } from "@/lib/navigation";
+
+const SECTION_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  overview: LayoutDashboard,
+  "ai-gateway": Terminal,
+  "model-marketplace": Store,
+  "model-registry": Cpu,
+  providers: Plug,
+  "intelligent-router": GitFork,
+  "routing-policies": SlidersHorizontal,
+  "model-intelligence": Sparkles,
+  "compare-models": Columns2,
+  "ai-playground": Wand2,
+  "prompt-studio": FileCode2,
+  "context-intelligence": FileSearch,
+  "vector-search": Database,
+  "multimodal-engine": Zap,
+  agents: Bot,
+  pipelines: GitBranch,
+  applications: Box,
+  organizations: Building2,
+  "api-management": KeyRound,
+  usage: BarChart3,
+  "cost-intelligence": DollarSign,
+  billing: CreditCard,
+  evaluations: FlaskConical,
+  benchmarks: Gauge,
+  "cache-management": Radar,
+  security: Lock,
+  governance: ShieldAlert,
+  observability: Activity,
+  "audit-logs": ScrollText,
+  settings: Settings,
+};
 
 interface ConsoleShellProps {
   activeSectionId: string;
@@ -48,6 +112,8 @@ export function ConsoleShell({
 
   const [navSearch, setNavSearch] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
 
   const allowedNav = useMemo(
     () => filterNavigationByPermissions(permissions),
@@ -65,6 +131,19 @@ export function ConsoleShell({
     );
   }, [allowedNav, navSearch]);
 
+  const paletteMatches = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    if (!q) return allowedNav.slice(0, 10);
+    return allowedNav
+      .filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.group.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+  }, [allowedNav, paletteQuery]);
+
   const groupedNav = useMemo(() => {
     const map = new Map<string, NavItem[]>();
     for (const group of NAV_GROUPS) {
@@ -74,17 +153,44 @@ export function ConsoleShell({
     return map;
   }, [filteredNav]);
 
+  // Global Cmd+K / Ctrl+K command palette shortcut
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        setPaletteQuery("");
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const currentNav = getNavItemById(activeSectionId);
+  const initials = (user?.displayName || user?.email || "RL")
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() ?? "")
+    .join("");
+
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-obsidian-900 border-r border-slate-800/80">
+    <div className="flex flex-col h-full bg-[#050811]/90 backdrop-blur-2xl border-r border-white/[0.06]">
       {/* Brand Header */}
-      <div className="px-4 py-4 border-b border-slate-800/80 flex items-center justify-between">
+      <div className="px-4 h-16 border-b border-white/[0.06] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center text-slate-950 font-bold">
-            <Layers className="w-4 h-4" />
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-300 p-[1px] shadow-md shadow-cyan-500/20">
+            <div className="w-full h-full rounded-[10px] bg-[#050811] flex items-center justify-center">
+              <Layers className="w-4 h-4 text-cyan-300" />
+            </div>
           </div>
           <div>
-            <p className="text-sm font-semibold text-white tracking-tight">RouteLLM</p>
-            <p className="text-[10px] uppercase tracking-widest text-slate-400">
+            <p className="font-display text-sm font-semibold text-white tracking-tight">
+              Route<span className="text-cyan-400">LLM</span>
+            </p>
+            <p className="text-[9.5px] font-mono uppercase tracking-[0.18em] text-slate-400">
               ChanceTEK Cloud
             </p>
           </div>
@@ -92,26 +198,26 @@ export function ConsoleShell({
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden text-slate-400 hover:text-white"
+          className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06]"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Tenant Isolation Switcher */}
-      <div className="p-3 border-b border-slate-800/80">
-        <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-          Isolated Tenant Scope
+      <div className="p-3.5 border-b border-white/[0.06] shrink-0">
+        <label className="block text-[9.5px] font-mono font-semibold uppercase tracking-[0.16em] text-slate-500 mb-1.5">
+          Tenant Isolation Scope
         </label>
         <div className="relative">
           <select
             aria-label="Active Tenant"
             value={activeTenantId ?? ""}
             onChange={(e) => void switchTenant(e.target.value)}
-            className="w-full appearance-none pl-3 pr-8 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs font-medium text-white focus:outline-none focus:border-cyan-400"
+            className="w-full appearance-none pl-3 pr-8 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.05] border border-white/[0.09] text-xs font-medium text-white focus:outline-none focus:border-cyan-400/70 transition"
           >
             {memberships.map((m) => (
-              <option key={m.tenantId} value={m.tenantId}>
+              <option key={m.tenantId} value={m.tenantId} className="bg-[#070B14] text-white">
                 {m.tenantType === "personal" ? "Personal: " : "Org: "}
                 {m.tenantName} ({m.role})
               </option>
@@ -119,51 +225,55 @@ export function ConsoleShell({
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
-        <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-          <span className="inline-flex items-center gap-1">
+        <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
             {activeMembership?.tenantType === "organization" ? (
               <Building2 className="w-3 h-3 text-indigo-400" />
             ) : (
               <UserIcon className="w-3 h-3 text-cyan-400" />
             )}
-            <span className="capitalize">{activeMembership?.tenantType ?? "personal"}</span>
+            <span className="capitalize text-slate-300">
+              {activeMembership?.tenantType ?? "personal"}
+            </span>
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px] uppercase">
-            {activeRole ?? "loading"}
+          <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-200 border border-indigo-400/25 font-mono text-[9.5px] uppercase tracking-wider">
+            {activeRole ?? "syncing"}
           </span>
         </div>
       </div>
 
-      {/* Nav Search */}
-      <div className="px-3 pt-3 pb-2">
+      {/* Inline Sidebar Filter */}
+      <div className="px-3.5 pt-3 pb-2 shrink-0">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={navSearch}
             onChange={(e) => setNavSearch(e.target.value)}
-            placeholder={`Search ${allowedNav.length} sections...`}
-            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-obsidian-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500/60"
+            placeholder={
+              allowedNav.length > 0 ? `Filter ${allowedNav.length} modules...` : "Syncing modules..."
+            }
+            className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400/50 transition"
           />
         </div>
       </div>
 
       {/* Role-Filtered 30-Section Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-4">
+      <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-5">
         {allowedNav.length === 0 ? (
-          <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 space-y-2 text-xs text-slate-400">
-            <p className="text-slate-300 font-medium">
-              {gatewayError ? "Gateway unreachable" : "Loading workspace sections..."}
+          <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08] space-y-2.5 text-xs text-slate-400">
+            <p className="text-slate-200 font-medium">
+              {gatewayError ? "Gateway unreachable" : "Syncing control plane..."}
             </p>
-            <p className="text-[11px]">
+            <p className="text-[11px] leading-relaxed">
               {gatewayError
-                ? "Verify RouteLLM Gateway connectivity and CORS configuration, then retry."
-                : "Resolving tenant permissions & 30 control plane modules."}
+                ? "Check gateway connectivity and retry to load your 30 control plane modules."
+                : "Resolving tenant membership and RBAC permissions from Firestore."}
             </p>
             <button
               type="button"
               onClick={() => void refreshTenants()}
-              className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 hover:bg-indigo-500/30 font-medium inline-flex items-center justify-center gap-1.5"
+              className="w-full py-1.5 px-3 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/25 font-medium inline-flex items-center justify-center gap-1.5 transition"
             >
               <RefreshCw className="w-3 h-3" />
               Retry Connection
@@ -172,12 +282,13 @@ export function ConsoleShell({
         ) : (
           Array.from(groupedNav.entries()).map(([group, items]) => (
             <div key={group}>
-              <p className="px-2 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <p className="px-2.5 mb-1.5 text-[9.5px] font-mono font-semibold uppercase tracking-[0.16em] text-slate-500">
                 {group}
               </p>
               <ul className="space-y-0.5">
                 {items.map((item) => {
                   const isActive = item.id === activeSectionId;
+                  const Icon = SECTION_ICONS[item.id] ?? Layers;
                   return (
                     <li key={item.id}>
                       <button
@@ -186,14 +297,21 @@ export function ConsoleShell({
                           onSelectSection(item.id);
                           setMobileOpen(false);
                         }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition ${
+                        className={`relative w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center gap-2.5 transition ${
                           isActive
-                            ? "bg-indigo-500/20 text-white border border-indigo-400/40 font-medium"
-                            : "text-slate-300 hover:bg-obsidian-800/70 hover:text-white border border-transparent"
+                            ? "bg-gradient-to-r from-indigo-500/20 via-cyan-500/10 to-transparent text-white border border-cyan-400/30 font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                            : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100 border border-transparent"
                         }`}
                       >
+                        {isActive && (
+                          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.9)]" />
+                        )}
+                        <Icon
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isActive ? "text-cyan-300" : "text-slate-500"
+                          }`}
+                        />
                         <span className="truncate">{item.label}</span>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" title="Live" />
                       </button>
                     </li>
                   );
@@ -204,19 +322,29 @@ export function ConsoleShell({
         )}
       </nav>
 
-      {/* User Footer */}
-      <div className="p-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-white truncate">
-            {user?.displayName || user?.email || "Authenticated User"}
-          </p>
-          <p className="text-[10px] text-slate-500 font-mono truncate">{user?.uid}</p>
+      {/* User Identity Dock */}
+      <div className="p-3.5 border-t border-white/[0.06] flex items-center justify-between gap-2.5 shrink-0 bg-white/[0.015]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/30 to-cyan-500/30 border border-white/[0.12] flex items-center justify-center text-[11px] font-display font-semibold text-cyan-200 shrink-0">
+            {initials || "U"}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <p className="text-xs font-medium text-white truncate">
+                {user?.displayName || user?.email || "Authenticated User"}
+              </p>
+              {isPlatformAdmin && (
+                <Crown className="w-3 h-3 text-amber-400 shrink-0" aria-label="Platform Admin" />
+              )}
+            </div>
+            <p className="text-[10px] text-slate-500 font-mono truncate">{user?.email}</p>
+          </div>
         </div>
         <button
           type="button"
           onClick={() => void signOut()}
           title="Sign out"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition shrink-0"
         >
           <LogOut className="w-4 h-4" />
         </button>
@@ -225,9 +353,13 @@ export function ConsoleShell({
   );
 
   return (
-    <div className="min-h-screen bg-obsidian-950 text-slate-100 flex">
+    <div className="min-h-screen bg-[#03050A] text-slate-100 flex relative">
+      {/* Subtle Ambient Space Backdrop */}
+      <div className="pointer-events-none fixed inset-0 future-grid-bg opacity-65" />
+      <div className="pointer-events-none fixed top-0 left-1/3 w-[680px] h-[300px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.12),rgba(34,211,238,0.06)_50%,transparent_75%)] blur-3xl" />
+
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 h-screen sticky top-0">
+      <aside className="hidden lg:block w-64 shrink-0 h-screen sticky top-0 z-30">
         {sidebarContent}
       </aside>
 
@@ -236,54 +368,79 @@ export function ConsoleShell({
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="w-72 h-full">{sidebarContent}</div>
           <div
-            className="flex-1 bg-black/60 backdrop-blur-sm"
+            className="flex-1 bg-black/70 backdrop-blur-sm"
             onClick={() => setMobileOpen(false)}
           />
         </div>
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 px-4 lg:px-6 border-b border-slate-800/80 bg-obsidian-900/70 backdrop-blur sticky top-0 z-30 flex items-center justify-between gap-4">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        <header className="h-16 px-4 lg:px-7 border-b border-white/[0.06] bg-[#040710]/75 backdrop-blur-2xl sticky top-0 z-30 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg text-slate-300 hover:bg-obsidian-800"
+              className="lg:hidden p-2 rounded-xl text-slate-300 hover:bg-white/[0.06]"
+              aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-              <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="font-mono text-[11px] text-slate-400 truncate">
-                {activeTenantId ?? "resolving-tenant..."}
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <span className="text-slate-500 hidden sm:inline">
+                {currentNav?.group ?? "Control Plane"}
+              </span>
+              <span className="text-slate-600 hidden sm:inline">/</span>
+              <span className="font-display font-semibold text-white truncate">
+                {currentNav?.label ?? "Overview"}
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-[11px]">
+
+          <div className="flex items-center gap-2.5 text-[11px]">
+            {/* Cmd+K Command Palette Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setPaletteOpen(true);
+                setPaletteQuery("");
+              }}
+              className="hidden md:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-slate-400 hover:text-slate-200 transition"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Quick Jump...</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] text-slate-300 inline-flex items-center gap-0.5">
+                <Command className="w-2.5 h-2.5" />K
+              </kbd>
+            </button>
+
             {isPlatformAdmin && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 font-medium">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/12 border border-amber-400/35 text-amber-300 font-medium shadow-[0_0_20px_rgba(245,158,11,0.12)]">
                 <Crown className="w-3 h-3" />
                 Platform Admin
               </span>
             )}
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              Firestore Exclusive
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-emerald-300 font-mono text-[10.5px]">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Gateway Live
             </span>
-            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-              Firebase Auth Verified
+            <span
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/[0.08] text-slate-400 font-mono text-[10px]"
+              title={activeTenantId ?? undefined}
+            >
+              <Shield className="w-3 h-3 text-cyan-400" />
+              {activeTenantId ? `${activeTenantId.slice(0, 18)}…` : "syncing"}
             </span>
           </div>
         </header>
 
         {gatewayError && (
-          <div className="mx-4 lg:mx-6 mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="mx-4 lg:mx-7 mt-4 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2 backdrop-blur-md">
             <span>Gateway notice: {gatewayError}</span>
             <button
               type="button"
               onClick={() => void refreshTenants()}
-              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium inline-flex items-center gap-1"
+              className="px-3 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3 h-3" />
               Retry
@@ -291,9 +448,75 @@ export function ConsoleShell({
           </div>
         )}
 
-        <main className="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">{children}</main>
       </div>
+
+      {/* Futuristic Cmd+K Command Palette Modal */}
+      {paletteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] p-4 bg-black/70 backdrop-blur-md"
+          onClick={() => setPaletteOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl future-glass rounded-2xl overflow-hidden border-white/[0.12]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-white/[0.08] flex items-center gap-3">
+              <Search className="w-4 h-4 text-cyan-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && paletteMatches[0]) {
+                    onSelectSection(paletteMatches[0].id);
+                    setPaletteOpen(false);
+                  }
+                }}
+                placeholder="Jump to any module (Providers, Marketplace, Playground, Compare, WYRES...)"
+                className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
+              />
+              <kbd className="px-2 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-slate-400">
+                ESC
+              </kbd>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2 space-y-0.5">
+              {paletteMatches.length === 0 ? (
+                <p className="p-4 text-center text-xs text-slate-500">No matching modules.</p>
+              ) : (
+                paletteMatches.map((item) => {
+                  const Icon = SECTION_ICONS[item.id] ?? Layers;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectSection(item.id);
+                        setPaletteOpen(false);
+                      }}
+                      className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-white/[0.06] flex items-center justify-between gap-3 transition group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.08] group-hover:border-cyan-400/40 flex items-center justify-center text-cyan-300 shrink-0">
+                          <Icon className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-white truncate">{item.label}</p>
+                          <p className="text-[11px] text-slate-400 truncate">{item.description}</p>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                        {item.group}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
-

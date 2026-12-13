@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
-  ArrowRight,
+  ArrowUpRight,
   Box,
   Check,
   Columns2,
@@ -26,6 +26,7 @@ import {
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import { OverviewMetricsResponse } from "@/lib/types";
+import { NeuralRoutingCanvas } from "@/components/NeuralRoutingCanvas";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
@@ -40,6 +41,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [codeTab, setCodeTab] = useState<"curl" | "python" | "ts" | "openai">("curl");
 
   async function load() {
     if (!activeTenantId) {
@@ -73,39 +75,83 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   }
 
   const unifiedEndpoint = `${GATEWAY_URL}/v1/chat/completions`;
-  const quickstartSnippet = `curl ${unifiedEndpoint} \\
+  const activeSnippet = (() => {
+    if (codeTab === "python") {
+      return `from routellm_sdk import RouteLLMClient
+
+client = RouteLLMClient(base_url="${GATEWAY_URL}", api_key="rllm_live_YOUR_KEY")
+res = client.chat_completions(
+    model="auto",
+    routing_profile="balanced",
+    messages=[{"role": "user", "content": "Route across my connected providers."}],
+)
+print(res["choices"][0]["message"]["content"])`;
+    }
+    if (codeTab === "ts") {
+      return `import { RouteLLMClient } from "@routellm/sdk";
+
+const routellm = new RouteLLMClient({
+  baseUrl: "${GATEWAY_URL}",
+  apiKey: process.env.ROUTELLM_API_KEY!,
+});
+
+const out = await routellm.chatCompletions({
+  model: "auto",
+  routing_profile: "lowest_cost",
+  messages: [{ role: "user", content: "Summarize quarterly telemetry." }],
+});`;
+    }
+    if (codeTab === "openai") {
+      return `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${GATEWAY_URL}/v1",
+    api_key="rllm_live_YOUR_KEY",
+)
+
+resp = client.chat.completions.create(
+    model="openai/gpt-4o-mini",  # or "auto", "reasoning", "coding", "anthropic/..."
+    messages=[{"role": "user", "content": "Hello from RouteLLM!"}],
+)`;
+    }
+    return `curl ${unifiedEndpoint} \\
   -H "Authorization: Bearer rllm_live_YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "auto",
     "routing_profile": "balanced",
-    "messages": [{"role": "user", "content": "Compare OpenAI, Claude, Gemini, DeepSeek, Kimi, GLM, and Llama."}]
+    "messages": [{"role": "user", "content": "Route across OpenAI, Claude, Gemini, DeepSeek, Kimi, GLM, and Llama."}]
   }'`;
+  })();
 
-  const cards = [
+  const kpiCards = [
     {
       label: "Total Requests",
       value: metrics ? metrics.totalRequests.toLocaleString() : "—",
-      sub: "Live Firestore count",
+      sub: "Firestore authoritative",
       icon: Activity,
+      accent: "text-cyan-300 bg-cyan-500/12 border-cyan-400/25",
     },
     {
       label: "Active Providers",
       value: metrics ? String(metrics.activeProviders) : "—",
-      sub: "Connected serving providers",
+      sub: "Connected inference endpoints",
       icon: Layers,
+      accent: "text-indigo-300 bg-indigo-500/12 border-indigo-400/25",
     },
     {
       label: "Available Models",
       value: metrics ? String(metrics.availableModels) : "—",
-      sub: "Enabled in tenant catalog",
+      sub: "Enabled route candidates",
       icon: Cpu,
+      accent: "text-violet-300 bg-violet-500/12 border-violet-400/25",
     },
     {
       label: "Total Tokens",
       value: metrics ? metrics.totalTokens.toLocaleString() : "—",
-      sub: "Metered across models",
+      sub: "Prompt + completion",
       icon: Database,
+      accent: "text-sky-300 bg-sky-500/12 border-sky-400/25",
     },
     {
       label: "Estimated Cost",
@@ -113,8 +159,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       sub:
         metrics?.actualCostUsd != null
           ? `Actual: $${metrics.actualCostUsd.toFixed(4)}`
-          : "Verified provider pricing",
+          : "Verified pricing only",
       icon: DollarSign,
+      accent: "text-emerald-300 bg-emerald-500/12 border-emerald-400/25",
     },
     {
       label: "Average Latency",
@@ -122,9 +169,67 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         metrics?.averageLatencyMs != null ? `${metrics.averageLatencyMs.toFixed(0)} ms` : "No data",
       sub:
         metrics?.successRate != null
-          ? `Success rate: ${(metrics.successRate * 100).toFixed(1)}%`
-          : "Awaiting first request",
+          ? `Success ${(metrics.successRate * 100).toFixed(1)}%`
+          : "Awaiting live traffic",
       icon: ShieldCheck,
+      accent: "text-amber-300 bg-amber-500/12 border-amber-400/25",
+    },
+  ];
+
+  const quickActions = [
+    {
+      id: "providers",
+      title: "Connect AI Providers",
+      desc: "OpenAI, Anthropic Claude, Gemini, DeepSeek, Kimi, GLM, Groq/Together/Llama & vLLM/SGLang.",
+      icon: Plug,
+      cta: "Add Provider",
+      accent: "text-cyan-300 bg-cyan-500/15 border-cyan-400/30",
+      hoverBorder: "hover:border-cyan-400/50",
+    },
+    {
+      id: "model-marketplace",
+      title: "Model Marketplace",
+      desc: "Search, filter, and inspect capabilities, verified pricing, and live telemetry across endpoints.",
+      icon: Store,
+      cta: "Browse Catalog",
+      accent: "text-indigo-300 bg-indigo-500/15 border-indigo-400/30",
+      hoverBorder: "hover:border-indigo-400/50",
+    },
+    {
+      id: "ai-playground",
+      title: "AI Playground",
+      desc: "Test Direct Mode or Auto Routing with real-time SSE streaming and private session history.",
+      icon: Sparkles,
+      cta: "Open Playground",
+      accent: "text-violet-300 bg-violet-500/15 border-violet-400/30",
+      hoverBorder: "hover:border-violet-400/50",
+    },
+    {
+      id: "compare-models",
+      title: "Compare Models",
+      desc: "Evaluate multiple frontier models side-by-side with latency, token, and cost diffs.",
+      icon: Columns2,
+      cta: "Launch Compare",
+      accent: "text-emerald-300 bg-emerald-500/15 border-emerald-400/30",
+      hoverBorder: "hover:border-emerald-400/50",
+    },
+    {
+      id: "intelligent-router",
+      title: "Intelligent Router",
+      desc: "Orchestrate 3-layer deterministic policies, circuit breakers, and cross-provider failover.",
+      icon: GitFork,
+      cta: "Tune Router",
+      accent: "text-sky-300 bg-sky-500/15 border-sky-400/30",
+      hoverBorder: "hover:border-sky-400/50",
+    },
+    {
+      id: "api-management",
+      title: "Unified API Keys",
+      desc: "Mint scoped HMAC-hashed rllm_live_* keys compatible with OpenAI SDKs & agent frameworks.",
+      icon: KeyRound,
+      cta: "Issue API Key",
+      accent: "text-amber-300 bg-amber-500/15 border-amber-400/30",
+      hoverBorder: "hover:border-amber-400/50",
     },
   ];
 
@@ -135,210 +240,237 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     { label: "Tenant Members", value: metrics?.membersCount ?? 0, icon: Users },
   ];
 
-  const quickActions = [
-    {
-      id: "providers",
-      title: "Connect AI Providers",
-      desc: "OpenAI, Anthropic Claude, Gemini, DeepSeek, Kimi, GLM, Groq/Together/Llama & vLLM/SGLang.",
-      icon: Plug,
-      cta: "Add Provider",
-    },
-    {
-      id: "model-marketplace",
-      title: "Model Marketplace",
-      desc: "Discover, search, and filter models across every connected provider & endpoint.",
-      icon: Store,
-      cta: "Browse Models",
-    },
-    {
-      id: "ai-playground",
-      title: "AI Playground",
-      desc: "Test Direct Mode or Auto Intelligent Routing with live streaming and token telemetry.",
-      icon: Sparkles,
-      cta: "Open Playground",
-    },
-    {
-      id: "compare-models",
-      title: "Compare Models",
-      desc: "Run the same prompt side-by-side across multiple models with latency, token & cost diffs.",
-      icon: Columns2,
-      cta: "Compare Now",
-    },
-    {
-      id: "intelligent-router",
-      title: "Intelligent Router",
-      desc: "Configure 3-layer routing profiles, allowlists, circuit breakers & cross-provider failover.",
-      icon: GitFork,
-      cta: "Configure Routing",
-    },
-    {
-      id: "api-management",
-      title: "Unified API Keys",
-      desc: "Issue scoped rllm_live_* keys compatible with OpenAI SDKs, LiteLLM clients, and curl.",
-      icon: KeyRound,
-      cta: "Create API Key",
-    },
-  ];
-
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-semibold text-white tracking-tight">
-              {metrics?.tenantName ?? "RouteLLM AI Gateway Command Center"}
-            </h1>
+    <div className="space-y-7">
+      {/* Futuristic Command Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.18em] text-cyan-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)]" />
+            Neural Routing Control Plane
             {isPlatformAdmin && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px] font-mono uppercase">
+              <span className="ml-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[9.5px]">
                 Platform Admin
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-400 mt-1">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-chrome">
+            {metrics?.tenantName ?? "Command Center"}
+          </h1>
+          <p className="text-xs text-slate-400">
             {activeTenantId ? (
               <>
-                Unified multi-provider AI gateway & intelligent router scoped to{" "}
+                Real-time Firestore telemetry & multi-provider AI gateway scoped to{" "}
                 <span className="font-mono text-cyan-300">{activeTenantId}</span>.
               </>
             ) : (
-              "Connecting to RouteLLM Gateway & isolated Firestore workspace..."
+              "Synchronizing isolated tenant workspace..."
             )}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-slate-700 text-xs font-medium text-slate-200 transition disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh Live Metrics
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => onNavigate?.("providers")}
+            className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 via-cyan-400 to-cyan-300 hover:brightness-110 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 transition"
+          >
+            <Plug className="w-3.5 h-3.5" />
+            Connect Provider
+          </button>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-xs font-medium text-slate-200 transition disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
           {error}
         </div>
       )}
 
-      {/* Unified OpenRouter / LiteLLM-Style API Gateway Quickstart */}
-      <div className="p-5 rounded-2xl bg-gradient-to-br from-indigo-950/50 via-obsidian-900 to-obsidian-900 border border-indigo-500/30 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300">
-              <Terminal className="w-4 h-4" />
+      {/* Hero Split: Live Neural Routing Topology + Unified Gateway Code Dock */}
+      <div className="grid xl:grid-cols-12 gap-5 items-stretch">
+        <div className="xl:col-span-7">
+          <NeuralRoutingCanvas
+            compact
+            activeMode="auto"
+            activeProvidersCount={metrics?.activeProviders ?? 0}
+            availableModelsCount={metrics?.availableModels ?? 0}
+          />
+        </div>
+
+        <div className="xl:col-span-5 future-glass rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-cyan-400" />
+                <h2 className="font-display text-sm font-semibold text-white">
+                  Unified Gateway Endpoint
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText("endpoint", `${GATEWAY_URL}/v1`)}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.1] text-[10.5px] font-mono text-cyan-300 inline-flex items-center gap-1.5 transition"
+              >
+                <span className="truncate max-w-[190px]">{GATEWAY_URL.replace(/^https?:\/\//, "")}/v1</span>
+                {copiedKey === "endpoint" ? (
+                  <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                ) : (
+                  <Copy className="w-3 h-3 text-slate-400 shrink-0" />
+                )}
+              </button>
             </div>
-            <div>
-              <h2 className="text-sm font-semibold text-white">
-                Unified OpenAI-Compatible AI Gateway Endpoint
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                Route across OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, Llama & self-hosted
-                vLLM/SGLang via one endpoint.
-              </p>
+
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.07] text-[11px] font-mono">
+              {(
+                [
+                  { id: "curl", label: "cURL" },
+                  { id: "openai", label: "OpenAI SDK" },
+                  { id: "python", label: "Python" },
+                  { id: "ts", label: "TypeScript" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setCodeTab(t.id)}
+                  className={`flex-1 py-1 px-2 rounded-lg transition ${
+                    codeTab === t.id
+                      ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/30"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <pre className="p-3.5 rounded-xl bg-[#020408]/95 border border-white/[0.07] text-[11px] text-cyan-100/90 font-mono overflow-x-auto leading-relaxed min-h-[162px]">
+                {activeSnippet}
+              </pre>
+              <button
+                type="button"
+                onClick={() => copyText("snippet", activeSnippet)}
+                className="absolute top-2.5 right-2.5 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[10px] font-mono text-slate-200 inline-flex items-center gap-1"
+              >
+                {copiedKey === "snippet" ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-400" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" /> Copy
+                  </>
+                )}
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => copyText("endpoint", `${GATEWAY_URL}/v1`)}
-            className="px-3 py-1.5 rounded-lg bg-obsidian-950 border border-slate-700 hover:border-cyan-400 text-xs font-mono text-cyan-300 inline-flex items-center gap-2"
-          >
-            <span>{GATEWAY_URL}/v1</span>
-            {copiedKey === "endpoint" ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-slate-400" />
-            )}
-          </button>
-        </div>
 
-        <div className="relative">
-          <pre className="p-3.5 rounded-xl bg-obsidian-950 border border-slate-800 text-[11px] text-slate-200 font-mono overflow-x-auto leading-relaxed">
-            {quickstartSnippet}
-          </pre>
-          <button
-            type="button"
-            onClick={() => copyText("curl", quickstartSnippet)}
-            className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-md bg-obsidian-900 border border-slate-700 hover:border-cyan-400 text-[10px] text-slate-300 inline-flex items-center gap-1"
-          >
-            {copiedKey === "curl" ? (
-              <>
-                <Check className="w-3 h-3 text-emerald-400" /> Copied
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3" /> Copy curl
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Quick-Launch Routing & Gateway Workflows */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {quickActions.map((act) => {
-          const Icon = act.icon;
-          return (
+          <div className="pt-2.5 border-t border-white/[0.07] flex items-center justify-between text-[11px]">
+            <span className="font-mono text-slate-400">Direct · Auto · Streaming SSE</span>
             <button
-              key={act.id}
               type="button"
-              onClick={() => onNavigate?.(act.id)}
-              className="text-left p-4 rounded-2xl bg-obsidian-900 border border-slate-800 hover:border-cyan-500/50 hover:bg-obsidian-850/80 transition group space-y-2.5"
+              onClick={() => onNavigate?.("ai-gateway")}
+              className="text-cyan-300 hover:text-cyan-200 font-medium inline-flex items-center gap-1"
             >
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-cyan-300">
-                  <Icon className="w-4 h-4" />
-                </div>
-                <span className="text-[11px] font-medium text-cyan-300 inline-flex items-center gap-1 group-hover:translate-x-0.5 transition">
-                  {act.cta} <ArrowRight className="w-3 h-3" />
-                </span>
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-white">{act.title}</p>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{act.desc}</p>
-              </div>
+              Open Live Gateway <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
-          );
-        })}
+          </div>
+        </div>
       </div>
 
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-        {cards.map((card) => {
+      {/* Live Firestore Telemetry KPI Grid */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        {kpiCards.map((card) => {
           const Icon = card.icon;
           return (
-            <div
-              key={card.label}
-              className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800/90 hover:border-slate-700 transition"
-            >
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium text-slate-400">{card.label}</p>
-                <Icon className="w-4 h-4 text-cyan-400" />
+            <div key={card.label} className="future-card rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-slate-400 truncate">{card.label}</p>
+                <div
+                  className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${card.accent}`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </div>
               </div>
-              <p className="mt-3 text-2xl font-semibold text-white tracking-tight">{card.value}</p>
-              <p className="mt-1 text-[11px] text-slate-500">{card.sub}</p>
+              <div>
+                <p className="font-display text-2xl font-semibold text-white tabular-nums tracking-tight">
+                  {card.value}
+                </p>
+                <p className="text-[10.5px] text-slate-500 mt-0.5 truncate">{card.sub}</p>
+              </div>
             </div>
           );
         })}
       </div>
 
-      {/* Tenant Resource Counts */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Chromatic Bento Workflow Launchpad */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-slate-400">
+            Command Workflows
+          </h2>
+          <span className="text-[11px] font-mono text-slate-500">Press ⌘K to jump anywhere</span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {quickActions.map((act) => {
+            const Icon = act.icon;
+            return (
+              <button
+                key={act.id}
+                type="button"
+                onClick={() => onNavigate?.(act.id)}
+                className={`text-left p-5 rounded-2xl future-card ${act.hoverBorder} group space-y-3.5`}
+              >
+                <div className="flex items-center justify-between">
+                  <div
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center ${act.accent}`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-medium text-slate-300 group-hover:text-cyan-300 inline-flex items-center gap-1 transition">
+                    {act.cta}
+                    <ArrowUpRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition" />
+                  </span>
+                </div>
+                <div>
+                  <p className="font-display text-base font-semibold text-white">{act.title}</p>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{act.desc}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Workspace Resource Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         {resources.map((item) => {
           const Icon = item.icon;
           return (
             <div
               key={item.label}
-              className="p-4 rounded-xl bg-obsidian-900/70 border border-slate-800 flex items-center gap-3.5"
+              className="future-glass rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3"
             >
-              <div className="w-9 h-9 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
-                <Icon className="w-4 h-4" />
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-indigo-300">
+                  <Icon className="w-4 h-4" />
+                </div>
+                <p className="text-xs font-medium text-slate-300">{item.label}</p>
               </div>
-              <div>
-                <p className="text-lg font-semibold text-white">{item.value}</p>
-                <p className="text-xs text-slate-400">{item.label}</p>
-              </div>
+              <p className="font-display text-lg font-semibold text-white tabular-nums">
+                {item.value}
+              </p>
             </div>
           );
         })}

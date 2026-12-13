@@ -37,8 +37,15 @@ export default function HomePage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-obsidian-950 text-slate-300 flex items-center justify-center text-sm">
-        Initializing Firebase session & tenant isolation...
+      <div className="min-h-screen bg-[#03050A] future-grid-bg text-slate-300 flex flex-col items-center justify-center gap-4 text-xs font-mono">
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-300 p-[1px] animate-pulse shadow-lg shadow-cyan-500/25">
+          <div className="w-full h-full rounded-[15px] bg-[#050811] flex items-center justify-center text-cyan-300 font-display font-bold text-sm">
+            RL
+          </div>
+        </div>
+        <span className="tracking-wider text-slate-400">
+          INITIALIZING NEURAL ROUTER & TENANT ISOLATION...
+        </span>
       </div>
     );
   }
