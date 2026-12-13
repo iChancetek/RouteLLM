@@ -1,0 +1,338 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions — Strict Multi-Tenant Identity & RBAC Verification
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() && request.auth.token.routellm_platform_admin == true;
+    }
+
+    function memberPath(tenantId, uid) {
+      return /databases/$(database)/documents/tenants/$(tenantId)/members/$(uid);
+    }
+
+    function isActiveMember(tenantId) {
+      return isSignedIn()
+        && exists(memberPath(tenantId, request.auth.uid))
+        && get(memberPath(tenantId, request.auth.uid)).data.status == 'active';
+    }
+
+    function memberRole(tenantId) {
+      return get(memberPath(tenantId, request.auth.uid)).data.role;
+    }
+
+    function hasRole(tenantId, allowedRoles) {
+      return isActiveMember(tenantId) && memberRole(tenantId) in allowedRoles;
+    }
+
+    function isTenantAdmin(tenantId) {
+      return hasRole(tenantId, ['owner', 'admin']);
+    }
+
+    function isTenantDeveloperOrAbove(tenantId) {
+      return hasRole(tenantId, ['owner', 'admin', 'developer']);
+    }
+
+    function isTenantBillingOrAbove(tenantId) {
+      return hasRole(tenantId, ['owner', 'admin', 'billing_manager']);
+    }
+
+    function isTenantAnalystOrAbove(tenantId) {
+      return hasRole(tenantId, ['owner', 'admin', 'developer', 'analyst']);
+    }
+
+    // =========================================================================
+    // 1. User-Private Profiles, Preferences & Membership Index
+    // =========================================================================
+
+    match /users/{userId} {
+      allow read: if isSignedIn() && request.auth.uid == userId;
+      allow create, update: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId;
+      allow delete: if false;
+
+      match /preferences/{prefId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /security/{secId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow write: if false; // Server-authoritative security state
+      }
+
+      match /memberships/{tenantId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow write: if false; // Maintained atomically by backend Admin SDK
+      }
+    }
+
+    // =========================================================================
+    // 2. Backend-Only API Key Hash Lookup Index (NEVER Client Accessible)
+    // =========================================================================
+
+    match /apiKeyLookup/{keyHash} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 3. Tenant-Isolated Multi-User & Organization Resources
+    // =========================================================================
+
+    match /tenants/{tenantId} {
+      allow read: if isActiveMember(tenantId);
+      // Tenant creation/deletion and plan changes are executed via verified backend API
+      allow create, delete: if false;
+      allow update: if isTenantAdmin(tenantId)
+        && request.resource.data.tenantId == resource.data.tenantId
+        && request.resource.data.type == resource.data.type;
+
+      // Members & Roles
+      match /members/{memberUid} {
+        allow read: if isActiveMember(tenantId);
+        // Member mutations go through backend for atomic user membership mirroring + audit logging
+        allow write: if false;
+      }
+
+      // Projects & Applications
+      match /projects/{projectId} {
+        allow read: if isActiveMember(tenantId);
+        allow create, update: if isTenantDeveloperOrAbove(tenantId)
+          && request.resource.data.tenantId == tenantId;
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      match /applications/{applicationId} {
+        allow read: if isActiveMember(tenantId);
+        allow create, update: if isTenantDeveloperOrAbove(tenantId)
+          && request.resource.data.tenantId == tenantId;
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      // API Key Metadata (hashed only; mutations enforced via backend for hash index + audit log)
+      match /apiKeys/{keyId} {
+        allow read: if isTenantDeveloperOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      // Provider Connections (Secret Manager refs only — never plaintext secrets)
+      match /providers/{connectionId} {
+        allow read: if isTenantDeveloperOrAbove(tenantId);
+        allow write: if false; // Backend validates Secret Manager refs and records audit logs
+      }
+
+      // Tenant Model Configurations & Self-Hosted Endpoints
+      match /modelConfigurations/{configId} {
+        allow read: if isActiveMember(tenantId);
+        allow create, update: if isTenantAdmin(tenantId)
+          && request.resource.data.tenantId == tenantId;
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      // Routing Policies
+      match /routingPolicies/{policyId} {
+        allow read: if isActiveMember(tenantId);
+        allow create, update: if isTenantAdmin(tenantId)
+          && request.resource.data.tenantId == tenantId;
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      // Server-Authoritative Execution, Usage, Billing, Budgets & Telemetry
+      match /requests/{requestId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      match /usage/{usageId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+      }
+
+      match /usageAggregates/{bucketId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+      }
+
+      match /usageShards/{shardId} {
+        allow read: if false;
+        allow write: if false;
+      }
+
+      match /billingLedger/{entryId} {
+        allow read: if isTenantBillingOrAbove(tenantId);
+        allow write: if false; // Immutable append-only backend ledger
+      }
+
+      match /budgets/{budgetId} {
+        allow read: if isTenantBillingOrAbove(tenantId);
+        allow write: if false; // Backend-validated with atomic reservations
+      }
+
+      match /budgetReservations/{reservationId} {
+        allow read: if isTenantBillingOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      match /telemetry/{eventId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      // Playground Conversations (Strictly Private to Creator or Tenant Admin)
+      match /conversations/{conversationId} {
+        allow read: if isActiveMember(tenantId)
+          && (resource.data.ownerUid == request.auth.uid || isTenantAdmin(tenantId));
+        allow create: if isActiveMember(tenantId)
+          && request.resource.data.tenantId == tenantId
+          && request.resource.data.ownerUid == request.auth.uid;
+        allow update, delete: if isActiveMember(tenantId)
+          && (resource.data.ownerUid == request.auth.uid || isTenantAdmin(tenantId));
+
+        match /messages/{messageId} {
+          allow read, write: if isActiveMember(tenantId)
+            && (get(/databases/$(database)/documents/tenants/$(tenantId)/conversations/$(conversationId)).data.ownerUid == request.auth.uid
+                || isTenantAdmin(tenantId));
+        }
+      }
+
+      // Prompt Studio
+      match /prompts/{promptId} {
+        allow read: if isActiveMember(tenantId);
+        allow create, update: if isTenantDeveloperOrAbove(tenantId)
+          && request.resource.data.tenantId == tenantId;
+        allow delete: if isTenantAdmin(tenantId);
+
+        match /versions/{versionId} {
+          allow read: if isActiveMember(tenantId);
+          allow create: if isTenantDeveloperOrAbove(tenantId);
+          allow update, delete: if false; // Prompt versions are immutable
+        }
+      }
+
+      // Compare Mode, Evaluations & Benchmarks
+      match /comparisons/{comparisonId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false; // Persisted by backend Compare execution engine
+      }
+
+      match /evaluations/{evaluationId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      match /benchmarks/{benchmarkId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      match /promotions/{promotionId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      match /governance/{policyId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow write: if false;
+      }
+
+      // Context Intelligence, Knowledge Collections & Vector Chunks
+      match /knowledgeCollections/{collectionId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+
+        match /documents/{documentId} {
+          allow read: if isActiveMember(tenantId);
+          allow write: if false;
+
+          match /chunks/{chunkId} {
+            allow read: if isActiveMember(tenantId);
+            allow write: if false;
+          }
+        }
+      }
+
+      // Semantic Cache (Backend Managed Only)
+      match /semanticCache/{cacheId} {
+        allow read, write: if false;
+      }
+
+      // Agents & Multi-Agent Pipelines
+      match /agents/{agentId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+      }
+
+      match /pipelines/{pipelineId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+      }
+
+      match /pipelineExecutions/{executionId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      // Integrations (WYRES / OTLP / Webhooks)
+      match /integrations/{integrationId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow write: if false; // Secret refs validated server-side
+      }
+
+      // Storage File Metadata & Reports
+      match /files/{fileId} {
+        allow read: if isActiveMember(tenantId);
+        allow write: if false;
+      }
+
+      match /reports/{reportId} {
+        allow read: if isTenantAnalystOrAbove(tenantId);
+        allow write: if false;
+      }
+
+      // Append-Only Immutable Audit Logs
+      match /auditLogs/{eventId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow write: if false;
+      }
+    }
+
+    // =========================================================================
+    // 4. Shared Public Model Catalog (Read-Only for Tenants; Operator Managed)
+    // =========================================================================
+
+    match /publicCatalogProviders/{providerId} {
+      allow read: if isSignedIn();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /publicCatalogModels/{entryId} {
+      allow read: if isSignedIn();
+      allow write: if isPlatformAdmin();
+    }
+
+    // =========================================================================
+    // 5. Privileged Platform Administration (No Implicit Customer Secret Access)
+    // =========================================================================
+
+    match /platformAdmin/{document=**} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    // =========================================================================
+    // 6. Default Deny Everything Else
+    // =========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+

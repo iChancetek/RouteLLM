@@ -1,0 +1,11 @@
+[project]
+name = "routellm-sdk"
+version = "0.1.0"
+description = "Official Python SDK for RouteLLM Unified AI Gateway (ChanceTEK LLC)"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.27.0,<1.0.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+

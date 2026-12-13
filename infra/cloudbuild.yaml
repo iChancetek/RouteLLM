@@ -1,0 +1,68 @@
+# Google Cloud Build CI/CD Pipeline — RouteLLM (Firebase-First + Cloud Run)
+substitutions:
+  _REGION: us-central1
+  _SERVICE_NAME: routellm-gateway
+  _ARTIFACT_REPO: routellm
+
+steps:
+  # 1. Run FastAPI Multi-Tenant Isolation, RBAC & Rules Contract Test Suite
+  - id: test-gateway
+    name: python:3.12-slim
+    dir: services/gateway
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        pip install --no-cache-dir -r requirements.txt
+        pytest -v
+
+  # 2. Run Next.js Frontend Typecheck, Unit Tests & Standalone Build
+  - id: test-web
+    name: node:22-slim
+    dir: apps/web
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        npm ci
+        npm run typecheck
+        npm test
+        npm run build
+
+  # 3. Build RouteLLM FastAPI Gateway Container
+  - id: build-gateway-image
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["test-gateway"]
+    args:
+      - build
+      - -t
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_ARTIFACT_REPO}/${_SERVICE_NAME}:$COMMIT_SHA"
+      - services/gateway
+
+  # 4. Push Gateway Container Image
+  - id: push-gateway-image
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["build-gateway-image"]
+    args:
+      - push
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_ARTIFACT_REPO}/${_SERVICE_NAME}:$COMMIT_SHA"
+
+  # 5. Deploy to Google Cloud Run (Exclusive Firestore + Secret Manager)
+  - id: deploy-cloud-run
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    waitFor: ["push-gateway-image", "test-web"]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - "${_SERVICE_NAME}"
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_ARTIFACT_REPO}/${_SERVICE_NAME}:$COMMIT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --set-env-vars=ROUTELLM_ENV=production,FIREBASE_PROJECT_ID=$PROJECT_ID
+      - --set-secrets=ROUTELLM_API_KEY_PEPPER=ROUTELLM_API_KEY_PEPPER:latest
+
+images:
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_ARTIFACT_REPO}/${_SERVICE_NAME}:$COMMIT_SHA"
+

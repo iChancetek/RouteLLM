@@ -1,0 +1,44 @@
+# Environment variables & secrets (NEVER commit)
+.env
+.env.local
+.env.*.local
+.env.production
+.env.staging
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+serviceAccountKey.json
+
+# Node.js / Next.js
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+
+# Python / FastAPI
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Firebase Emulator & local debug logs
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+.firebase/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

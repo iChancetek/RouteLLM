@@ -1,0 +1,2 @@
+"""Modular provider adapter package."""
+

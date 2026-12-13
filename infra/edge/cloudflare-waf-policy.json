@@ -1,0 +1,35 @@
+{
+  "platform": "RouteLLM Global Edge Policy (Cloudflare -> Cloud Run)",
+  "tlsMode": "strict",
+  "minTlsVersion": "1.3",
+  "originProtection": {
+    "sharedEdgeHeader": "X-RouteLLM-Edge-Secret",
+    "enforceOnGatewayEnvVar": "ROUTELLM_EDGE_SHARED_SECRET",
+    "trustedClientIpHeader": "CF-Connecting-IP"
+  },
+  "wafRules": [
+    {
+      "id": "rllm-block-oversized-payload",
+      "description": "Reject HTTP payloads exceeding 10 MiB at the global edge before hitting Cloud Run",
+      "expression": "(http.request.body.size > 10485760)",
+      "action": "block"
+    },
+    {
+      "id": "rllm-protect-gateway-ingress",
+      "description": "Enforce valid Authorization header format on /v1/chat/completions, /v1/responses, /v1/embeddings",
+      "expression": "(starts_with(http.request.uri.path, \"/v1/chat/\") or starts_with(http.request.uri.path, \"/v1/responses\") or starts_with(http.request.uri.path, \"/v1/embeddings\")) and not http.request.headers[\"authorization\"][0] matches \"^Bearer .+\"",
+      "action": "block"
+    },
+    {
+      "id": "rllm-ddos-edge-rate-shield",
+      "description": "Coarse edge DDoS flood shield per IP prior to tenant-level FastAPI RPM controls",
+      "requestsPerMinutePerIp": 600,
+      "action": "managed_challenge"
+    }
+  ],
+  "envoyEvaluation": {
+    "status": "deferred",
+    "rationale": "Cloudflare Edge + Cloud Run managed HTTP/2 ingress + FastAPI TrafficProtectionController satisfy current global TLS, WAF, DDoS, rate limiting, and backpressure without introducing redundant proxy hops or operational overhead."
+  }
+}
+

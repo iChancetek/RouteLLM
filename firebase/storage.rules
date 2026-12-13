@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Verify authenticated user is an active member of the target tenant via Firestore
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isActiveTenantMember(tenantId) {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/tenants/$(tenantId)/members/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/tenants/$(tenantId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isTenantWriter(tenantId) {
+      return isActiveTenantMember(tenantId)
+        && firestore.get(/databases/(default)/documents/tenants/$(tenantId)/members/$(request.auth.uid)).data.role in ['owner', 'admin', 'developer', 'analyst'];
+    }
+
+    function isTenantAdmin(tenantId) {
+      return isActiveTenantMember(tenantId)
+        && firestore.get(/databases/(default)/documents/tenants/$(tenantId)/members/$(request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function isAllowedCategory(category) {
+      return category in ['uploads', 'datasets', 'evaluations', 'reports', 'exports', 'documents', 'artifacts'];
+    }
+
+    function isValidUploadSize() {
+      return request.resource != null && request.resource.size > 0 && request.resource.size <= 50 * 1024 * 1024;
+    }
+
+    function isAllowedContentType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('application/json')
+        || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document')
+        || request.resource.contentType.matches('text/.*')
+        || request.resource.contentType.matches('image/.*')
+        || request.resource.contentType.matches('audio/.*')
+        || request.resource.contentType.matches('video/.*')
+        || request.resource.contentType.matches('application/octet-stream');
+    }
+
+    // Strict tenant-scoped binary object isolation
+    match /tenants/{tenantId}/{category}/{fileId}/{fileName} {
+      allow read: if isAllowedCategory(category) && isActiveTenantMember(tenantId);
+      allow create, update: if isAllowedCategory(category)
+        && isTenantWriter(tenantId)
+        && isValidUploadSize()
+        && isAllowedContentType();
+      allow delete: if isAllowedCategory(category) && isTenantAdmin(tenantId);
+    }
+
+    // Default deny all other paths — prevents path guessing or traversal
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
+

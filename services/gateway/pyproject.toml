@@ -1,0 +1,11 @@
+[project]
+name = "routellm-gateway"
+version = "0.1.0"
+description = "RouteLLM Unified AI Gateway and Multi-Tenant Control Plane (ChanceTEK LLC)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+

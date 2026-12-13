@@ -1,0 +1,1237 @@
+"""Unified AI Gateway execution service with 3-layer intelligent routing, policy-safe failover, SSE streaming, and Firestore metering."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException, status
+
+from app.core.secrets import SecretStore
+from app.domain.gateway import (
+    ChatCompletionChoice,
+    ChatCompletionChoiceMessage,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatCompletionUsage,
+    EmbeddingCreateRequest,
+    EmbeddingCreateResponse,
+    EmbeddingDataItem,
+    GatewayPrincipal,
+    RequestExecutionRecord,
+    ResponsesCreateRequest,
+    ResponsesCreateResponse,
+    RouteLLMMetadataEnvelope,
+    UsageMeteringRecord,
+)
+from app.domain.intelligence import TelemetryEventRecord
+from app.domain.providers import (
+    CanonicalContentPart,
+    CanonicalMessage,
+    CanonicalRequest,
+    CanonicalResponseFormat,
+    CanonicalToolCall,
+    CanonicalToolDefinition,
+    CanonicalUsage,
+    MetadataProvenance,
+    ModelRegistryEntry,
+    ProviderConnectionRecord,
+    ProviderExecutionError,
+    ServingProvider,
+)
+from app.domain.routing import (
+    FallbackEvent,
+    RoutingDecisionRecord,
+    RoutingPolicyRecord,
+    RoutingProfile,
+)
+from app.governance.pii import detect_and_redact_pii
+from app.observability.exporter import BoundedAsyncOTLPExporter, build_otlp_trace_payload
+from app.observability.telemetry import (
+    compute_tps,
+    start_genai_span,
+    telemetry_ttl_timestamp,
+)
+from app.providers.presets import infer_model_family
+from app.providers.registry import ProviderAdapterFactory
+from app.repositories.base import RouteLLMRepository
+from app.routing.circuit_breaker import CircuitBreakerRegistry
+from app.routing.engine import IntelligentRoutingEngine, RoutingPlan
+from app.routing.intelligence import is_routing_alias
+
+_SERVING_PROVIDER_VALUES = {p.value for p in ServingProvider}
+
+
+def parse_model_selector(
+    raw_model: str, explicit_serving_provider: Optional[ServingProvider] = None
+) -> Tuple[Optional[ServingProvider], str]:
+    """Parse optional `serving_provider/model_id` syntax without mangling HF model paths."""
+    if explicit_serving_provider is not None:
+        return explicit_serving_provider, raw_model.strip()
+
+    cleaned = raw_model.strip()
+    if "/" in cleaned:
+        prefix, rest = cleaned.split("/", 1)
+        if prefix.lower() in _SERVING_PROVIDER_VALUES and rest.strip():
+            return ServingProvider(prefix.lower()), rest.strip()
+    return None, cleaned
+
+
+def calculate_verified_cost(
+    model_entry: Optional[ModelRegistryEntry], usage: CanonicalUsage
+) -> Tuple[Optional[float], MetadataProvenance]:
+    """Compute cost strictly from verified pricing metadata; never fabricate prices."""
+    if model_entry is None:
+        return None, MetadataProvenance.UNKNOWN
+    if (
+        model_entry.input_price_per_million_usd is None
+        and model_entry.output_price_per_million_usd is None
+    ):
+        return None, MetadataProvenance.UNKNOWN
+
+    in_rate = float(model_entry.input_price_per_million_usd or 0.0)
+    out_rate = float(model_entry.output_price_per_million_usd or 0.0)
+    cost = (usage.input_tokens / 1_000_000.0) * in_rate + (
+        usage.output_tokens / 1_000_000.0
+    ) * out_rate
+    return round(cost, 8), model_entry.pricing_provenance
+
+
+def translate_chat_request(
+    req: ChatCompletionRequest, resolved_model_id: str
+) -> CanonicalRequest:
+    canonical_messages: List[CanonicalMessage] = []
+    for msg in req.messages:
+        content: Any = ""
+        if isinstance(msg.content, str):
+            content = msg.content
+        elif isinstance(msg.content, list):
+            parts: List[CanonicalContentPart] = []
+            for p in msg.content:
+                ptype = p.get("type")
+                if ptype == "text":
+                    parts.append(CanonicalContentPart(type="text", text=str(p.get("text", ""))))
+                elif ptype == "image_url":
+                    img = p.get("image_url")
+                    url = img.get("url") if isinstance(img, dict) else str(img or "")
+                    parts.append(CanonicalContentPart(type="image_url", url=url))
+                elif ptype in ("audio", "video", "document"):
+                    parts.append(
+                        CanonicalContentPart(
+                            type=ptype,
+                            url=p.get("url"),
+                            base64_data=p.get("base64_data"),
+                            mime_type=p.get("mime_type"),
+                        )
+                    )
+            content = parts
+
+        tool_calls: List[CanonicalToolCall] = []
+        for tc in msg.tool_calls or []:
+            fn = tc.get("function") or {}
+            tool_calls.append(
+                CanonicalToolCall(
+                    id=str(tc.get("id") or f"call_{uuid.uuid4().hex[:8]}"),
+                    name=str(fn.get("name") or ""),
+                    arguments_json=str(fn.get("arguments") or "{}"),
+                )
+            )
+
+        canonical_messages.append(
+            CanonicalMessage(
+                role=msg.role,
+                content=content,
+                name=msg.name,
+                tool_call_id=msg.tool_call_id,
+                tool_calls=tool_calls,
+            )
+        )
+
+    tools = [
+        CanonicalToolDefinition(
+            name=t.function.name,
+            description=t.function.description,
+            parameters=t.function.parameters,
+        )
+        for t in (req.tools or [])
+    ]
+
+    resp_fmt = None
+    if req.response_format:
+        rf_type = req.response_format.get("type", "text")
+        if rf_type in ("text", "json_object", "json_schema"):
+            resp_fmt = CanonicalResponseFormat(
+                type=rf_type,
+                json_schema=req.response_format.get("json_schema"),
+            )
+
+    stop_list = [req.stop] if isinstance(req.stop, str) else req.stop
+
+    return CanonicalRequest(
+        model=resolved_model_id,
+        messages=canonical_messages,
+        temperature=req.temperature,
+        top_p=req.top_p,
+        max_tokens=req.max_tokens,
+        stop=stop_list,
+        stream=req.stream,
+        tools=tools,
+        tool_choice=req.tool_choice,
+        response_format=resp_fmt,
+        reasoning_effort=req.reasoning_effort,
+        provider_extensions=req.provider_extensions,
+        metadata=req.metadata,
+    )
+
+
+def translate_responses_request(
+    req: ResponsesCreateRequest, resolved_model_id: str
+) -> CanonicalRequest:
+    messages: List[CanonicalMessage] = []
+    if req.instructions:
+        messages.append(CanonicalMessage(role="system", content=req.instructions))
+
+    if isinstance(req.input, str):
+        messages.append(CanonicalMessage(role="user", content=req.input))
+    else:
+        for item in req.input:
+            role = item.get("role", "user")
+            if role not in ("system", "user", "assistant", "tool"):
+                role = "user"
+            raw_content = item.get("content", "")
+            if isinstance(raw_content, str):
+                messages.append(CanonicalMessage(role=role, content=raw_content))
+            elif isinstance(raw_content, list):
+                text_parts = [
+                    CanonicalContentPart(type="text", text=str(p.get("text", "")))
+                    for p in raw_content
+                    if isinstance(p, dict) and p.get("text")
+                ]
+                messages.append(CanonicalMessage(role=role, content=text_parts or ""))
+
+    tools = [
+        CanonicalToolDefinition(
+            name=t.function.name,
+            description=t.function.description,
+            parameters=t.function.parameters,
+        )
+        for t in (req.tools or [])
+    ]
+    return CanonicalRequest(
+        model=resolved_model_id,
+        messages=messages,
+        temperature=req.temperature,
+        max_tokens=req.max_output_tokens,
+        stream=req.stream,
+        tools=tools,
+        metadata=req.metadata,
+    )
+
+
+class UnifiedGatewayService:
+    """Executes Direct & Auto routed requests with policy-safe same-provider & cross-provider failover."""
+
+    def __init__(
+        self,
+        *,
+        repo: RouteLLMRepository,
+        secret_store: SecretStore,
+        adapter_factory: ProviderAdapterFactory,
+        circuit_breakers: Optional[CircuitBreakerRegistry] = None,
+        otlp_exporter: Optional[BoundedAsyncOTLPExporter] = None,
+    ) -> None:
+        self._repo = repo
+        self._secret_store = secret_store
+        self._adapter_factory = adapter_factory
+        self._circuits = circuit_breakers or CircuitBreakerRegistry()
+        self._router = IntelligentRoutingEngine(self._circuits)
+        self._otlp_exporter = otlp_exporter
+
+    def _resolve_active_policy(
+        self,
+        tenant_id: str,
+        *,
+        policy_id: Optional[str] = None,
+        application_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> Optional[RoutingPolicyRecord]:
+        if policy_id:
+            pol = self._repo.get_routing_policy(tenant_id, policy_id)
+            if pol is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Requested routing policy_id not found in this tenant.",
+                )
+            return pol
+
+        policies = [p for p in self._repo.list_routing_policies(tenant_id, limit=50) if p.enabled]
+        if agent_id:
+            for p in policies:
+                if p.agent_id == agent_id:
+                    return p
+        if application_id:
+            for p in policies:
+                if p.application_id == application_id:
+                    return p
+        for p in policies:
+            if p.is_default:
+                return p
+        return None
+
+    def build_routing_plan(
+        self,
+        principal: GatewayPrincipal,
+        *,
+        canonical_request: CanonicalRequest,
+        requested_model: str,
+        routing_profile: Optional[RoutingProfile] = None,
+        policy_id: Optional[str] = None,
+        provider_connection_id: Optional[str] = None,
+        explicit_serving_provider: Optional[ServingProvider] = None,
+        application_id: Optional[str] = None,
+        project_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        require_embedding: bool = False,
+    ) -> RoutingPlan:
+        """Resolve an explainable, Layer-1-verified routing plan for Direct or Auto mode."""
+        if principal.application_ids and application_id and application_id not in principal.application_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key is not authorized for the requested application.",
+            )
+        if principal.project_ids and project_id and project_id not in principal.project_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key is not authorized for the requested project.",
+            )
+
+        # Phase 12: Agent-aware routing permissions, model allowlists, budgets, and preferences
+        effective_principal = principal
+        effective_model = requested_model
+        effective_profile = routing_profile
+        if agent_id:
+            agent = self._repo.get_agent(principal.tenant_id, agent_id)
+            if agent is not None:
+                if agent.status != "active":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Agent '{agent.name}' is paused and cannot invoke models.",
+                    )
+                updates: Dict[str, Any] = {}
+                if agent.allowed_models:
+                    if effective_principal.allowed_models:
+                        intersected = [
+                            m
+                            for m in effective_principal.allowed_models
+                            if m in agent.allowed_models
+                        ]
+                        updates["allowed_models"] = intersected or ["__no_permitted_model__"]
+                    else:
+                        updates["allowed_models"] = list(agent.allowed_models)
+                if agent.monthly_budget_usd is not None:
+                    cap = (
+                        min(effective_principal.budget_limit_usd, agent.monthly_budget_usd)
+                        if effective_principal.budget_limit_usd is not None
+                        else agent.monthly_budget_usd
+                    )
+                    updates["budget_limit_usd"] = cap
+                if updates:
+                    effective_principal = effective_principal.model_copy(update=updates)
+                if effective_model == "auto" and agent.preferred_model_or_alias:
+                    effective_model = agent.preferred_model_or_alias
+                if effective_profile is None and effective_model == "auto":
+                    effective_profile = agent.routing_profile
+
+        connections = self._repo.list_provider_connections(principal.tenant_id, limit=100)
+        enabled_connections = [c for c in connections if c.enabled]
+        if not enabled_connections:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No enabled provider connections exist in this tenant. Connect a provider first.",
+            )
+
+        models = self._repo.list_models(principal.tenant_id, limit=250)
+        policy = self._resolve_active_policy(
+            principal.tenant_id,
+            policy_id=policy_id,
+            application_id=application_id,
+            agent_id=agent_id,
+        )
+        spent_usd = self._repo.get_tenant_spent_usd(principal.tenant_id)
+
+        auto_mode = is_routing_alias(effective_model) or effective_profile is not None
+        parsed_provider, model_id = parse_model_selector(
+            effective_model, explicit_serving_provider
+        )
+
+        # In Direct Mode, if the user invokes an explicit model ID directly on an enabled connection
+        # before running model discovery, synthesize an ephemeral candidate entry so Layer 1 still runs.
+        if not auto_mode:
+            has_registered_match = any(
+                m.model_id == model_id
+                and (provider_connection_id is None or m.connection_id == provider_connection_id)
+                and (parsed_provider is None or m.serving_provider == parsed_provider)
+                for m in models
+            )
+            if not has_registered_match:
+                synth_conns = [
+                    c
+                    for c in enabled_connections
+                    if (provider_connection_id is None or c.connection_id == provider_connection_id)
+                    and (parsed_provider is None or c.serving_provider == parsed_provider)
+                ]
+                if not synth_conns and parsed_provider is None and provider_connection_id is None:
+                    fam = infer_model_family(model_id)
+                    fam_map = {
+                        "openai": ServingProvider.OPENAI,
+                        "claude": ServingProvider.ANTHROPIC,
+                        "gemini": ServingProvider.GEMINI,
+                        "deepseek": ServingProvider.DEEPSEEK,
+                        "kimi": ServingProvider.MOONSHOT,
+                        "glm": ServingProvider.ZHIPU,
+                    }
+                    mapped = fam_map.get(fam.value)
+                    if mapped:
+                        synth_conns = [c for c in enabled_connections if c.serving_provider == mapped]
+
+                synth_conns.sort(key=lambda c: c.priority)
+                if synth_conns:
+                    c0 = synth_conns[0]
+                    is_embed = "embed" in model_id.lower()
+                    models = list(models) + [
+                        ModelRegistryEntry(
+                            entryId=f"direct__{c0.connection_id}__{model_id}",
+                            tenantId=principal.tenant_id,
+                            connectionId=c0.connection_id,
+                            connectionName=c0.name,
+                            servingProvider=c0.serving_provider,
+                            endpointUrl=c0.base_url,
+                            modelId=model_id,
+                            displayName=model_id,
+                            modelFamily=infer_model_family(model_id, c0.serving_provider),
+                            enabled=True,
+                            modalities=["embedding"] if is_embed else ["text"],
+                            supportsStreaming=not is_embed,
+                            supportsEmbeddings=is_embed,
+                            region=c0.region,
+                        )
+                    ]
+
+        return self._router.plan_route(
+            principal=effective_principal,
+            request=canonical_request,
+            requested_model_or_alias=effective_model,
+            connections=connections,
+            models=models,
+            policy=policy,
+            explicit_profile=effective_profile,
+            explicit_connection_id=provider_connection_id,
+            explicit_serving_provider=parsed_provider,
+            parsed_model_id=model_id,
+            tenant_spent_usd=spent_usd,
+            require_embedding=require_embedding,
+        )
+
+    def _resolve_secret(self, connection: ProviderConnectionRecord) -> Optional[str]:
+        if not connection.secret_ref:
+            return None
+        try:
+            return self._secret_store.resolve_secret(connection.secret_ref)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Unable to resolve provider credential from Secret Store: {exc}",
+            ) from exc
+
+    def _select_failover_candidates(
+        self, plan: RoutingPlan
+    ) -> List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]]:
+        """Filter ranked eligible candidates according to policy same-provider/cross-provider fallback rules."""
+        if not plan.ordered_candidates:
+            return []
+        primary_conn, primary_model = plan.ordered_candidates[0]
+        allow_same = plan.policy.allow_same_provider_fallback if plan.policy else True
+        allow_cross = plan.policy.allow_cross_provider_fallback if plan.policy else True
+        max_fallbacks = plan.policy.max_fallback_attempts if plan.policy else 2
+
+        chain: List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]] = [
+            (primary_conn, primary_model)
+        ]
+        for cand_conn, cand_model in plan.ordered_candidates[1:]:
+            if len(chain) - 1 >= max_fallbacks:
+                break
+            is_same = cand_conn.serving_provider == primary_conn.serving_provider
+            if is_same and not allow_same:
+                continue
+            if not is_same and not allow_cross:
+                continue
+            chain.append((cand_conn, cand_model))
+        return chain
+
+    def _persist_execution(
+        self,
+        *,
+        request_id: str,
+        principal: GatewayPrincipal,
+        endpoint: str,
+        requested_model: str,
+        resolved_model_id: str,
+        connection: ProviderConnectionRecord,
+        model_entry: Optional[ModelRegistryEntry],
+        stream: bool,
+        status_value: str,
+        latency_ms: float,
+        usage: CanonicalUsage,
+        routing_decision: Optional[RoutingDecisionRecord] = None,
+        ttft_ms: Optional[float] = None,
+        error_kind: Optional[str] = None,
+        error_message: Optional[str] = None,
+        application_id: Optional[str] = None,
+        project_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> Tuple[Optional[float], MetadataProvenance]:
+        cost_usd, pricing_prov = calculate_verified_cost(model_entry, usage)
+        family = (
+            model_entry.model_family
+            if model_entry
+            else infer_model_family(resolved_model_id, connection.serving_provider)
+        )
+
+        req_rec = RequestExecutionRecord(
+            requestId=request_id,
+            tenantId=principal.tenant_id,
+            endpoint=endpoint,  # type: ignore[arg-type]
+            authMode=principal.auth_mode,
+            actorUid=principal.actor_uid,
+            apiKeyId=principal.api_key_id,
+            applicationId=application_id,
+            projectId=project_id,
+            agentId=agent_id,
+            requestedModel=requested_model,
+            resolvedModelId=resolved_model_id,
+            connectionId=connection.connection_id,
+            servingProvider=connection.serving_provider,
+            modelFamily=family,
+            stream=stream,
+            status=status_value,  # type: ignore[arg-type]
+            errorKind=error_kind,
+            errorMessage=error_message,
+            latencyMs=round(latency_ms, 2),
+            ttftMs=round(ttft_ms, 2) if ttft_ms is not None else None,
+            inputTokens=usage.input_tokens,
+            outputTokens=usage.output_tokens,
+            totalTokens=usage.total_tokens,
+            estimatedCostUsd=cost_usd,
+            routingDecision=routing_decision,
+        )
+        usage_rec = UsageMeteringRecord(
+            usageId=request_id,
+            requestId=request_id,
+            tenantId=principal.tenant_id,
+            actorUid=principal.actor_uid,
+            apiKeyId=principal.api_key_id,
+            applicationId=application_id,
+            projectId=project_id,
+            agentId=agent_id,
+            connectionId=connection.connection_id,
+            servingProvider=connection.serving_provider,
+            modelId=resolved_model_id,
+            modelFamily=family,
+            inputTokens=usage.input_tokens,
+            outputTokens=usage.output_tokens,
+            totalTokens=usage.total_tokens,
+            cachedTokens=usage.cached_tokens,
+            reasoningTokens=usage.reasoning_tokens,
+            estimatedCostUsd=cost_usd,
+            pricingProvenance=pricing_prov,
+            latencyMs=round(latency_ms, 2),
+            status=status_value,  # type: ignore[arg-type]
+        )
+        self._repo.record_gateway_execution(principal.tenant_id, req_rec, usage_rec)
+        # Phase 6: Persist real TTL-governed provider telemetry event (TTFT, latency, TPS, errors)
+        http_code = None
+        if error_kind == "rate_limit":
+            http_code = 429
+        elif error_kind == "server_error":
+            http_code = 503
+        elif error_kind == "timeout":
+            http_code = 504
+        elif error_kind == "auth_error":
+            http_code = 401
+        tel_event = TelemetryEventRecord(
+            eventId=f"tel_{request_id}",
+            tenantId=principal.tenant_id,
+            requestId=request_id,
+            providerConnectionId=connection.connection_id,
+            servingProvider=connection.serving_provider,
+            modelId=resolved_model_id,
+            modelFamily=family,
+            status=status_value,  # type: ignore[arg-type]
+            latencyMs=round(latency_ms, 2),
+            ttftMs=round(ttft_ms, 2) if ttft_ms is not None else None,
+            tokensPerSecond=compute_tps(usage.output_tokens, latency_ms) if status_value == "succeeded" else None,
+            inputTokens=usage.input_tokens,
+            outputTokens=usage.output_tokens,
+            httpStatus=http_code,
+            errorKind=error_kind,
+            fallbackCount=len(routing_decision.fallback_events) if routing_decision else 0,
+            expiresAt=telemetry_ttl_timestamp(days=30),
+        )
+        self._repo.record_telemetry_event(principal.tenant_id, tel_event)
+
+        # Phase 15: Strictly asynchronous, bounded, failure-isolated OTLP/WYRES span enqueue.
+        # An integration outage or error NEVER affects routing, streaming, metering, or Firestore persistence.
+        if self._otlp_exporter is not None:
+            try:
+                integrations = self._repo.list_integrations(principal.tenant_id, limit=25)
+                enabled_targets = [i for i in integrations if i.enabled and i.export_traces]
+                if enabled_targets:
+                    end_ns = time.time_ns()
+                    start_ns = max(0, end_ns - int(latency_ms * 1_000_000))
+                    base_attrs: Dict[str, Any] = {
+                        "gen_ai.system": connection.serving_provider.value,
+                        "gen_ai.request.model": resolved_model_id,
+                        "routellm.requested_model": requested_model,
+                        "routellm.model_family": family.value,
+                        "routellm.endpoint": endpoint,
+                        "routellm.stream": stream,
+                        "routellm.status": status_value,
+                        "routellm.latency_ms": round(latency_ms, 2),
+                        "gen_ai.usage.input_tokens": usage.input_tokens,
+                        "gen_ai.usage.output_tokens": usage.output_tokens,
+                        "routellm.total_tokens": usage.total_tokens,
+                        "routellm.estimated_cost_usd": cost_usd,
+                        "routellm.application_id": application_id,
+                        "routellm.project_id": project_id,
+                        "routellm.agent_id": agent_id,
+                        "routellm.fallback_count": (
+                            len(routing_decision.fallback_events) if routing_decision else 0
+                        ),
+                    }
+                    if ttft_ms is not None:
+                        base_attrs["routellm.ttft_ms"] = round(ttft_ms, 2)
+                    if error_kind:
+                        base_attrs["routellm.error_kind"] = error_kind
+                    for integ in enabled_targets:
+                        payload = build_otlp_trace_payload(
+                            service_name="routellm-gateway",
+                            tenant_id=principal.tenant_id,
+                            request_id=request_id,
+                            span_name=f"routellm.gateway.{endpoint.strip('/').replace('/', '.')}",
+                            attributes=base_attrs,
+                            start_time_unix_nano=start_ns,
+                            end_time_unix_nano=end_ns,
+                            status_ok=(status_value == "succeeded"),
+                            error_message=error_message,
+                            redact_pii=integ.redact_pii,
+                        )
+                        ok_enq = self._otlp_exporter.enqueue(
+                            tenant_id=principal.tenant_id,
+                            integration_id=integ.integration_id,
+                            span_payload=payload,
+                        )
+                        if not ok_enq:
+                            self._repo.record_integration_delivery(
+                                principal.tenant_id,
+                                integ.integration_id,
+                                dropped_delta=1,
+                            )
+            except Exception:
+                pass
+
+        return cost_usd, pricing_prov
+
+    async def _invoke_with_failover(
+        self,
+        *,
+        principal: GatewayPrincipal,
+        plan: RoutingPlan,
+        canonical_template: CanonicalRequest,
+    ) -> Tuple[Any, ProviderConnectionRecord, ModelRegistryEntry, RoutingDecisionRecord]:
+        """Layer 3 execution loop with circuit breakers and policy-safe same/cross-provider failover."""
+        chain = self._select_failover_candidates(plan)
+        decision = plan.decision
+        last_exc: Optional[ProviderExecutionError] = None
+        last_conn, last_entry = chain[0]
+
+        for idx, (conn, entry) in enumerate(chain):
+            last_conn, last_entry = conn, entry
+            req_for_candidate = canonical_template.model_copy(update={"model": entry.model_id})
+            secret = self._resolve_secret(conn)
+            adapter = self._adapter_factory.get_adapter(conn)
+
+            try:
+                with start_genai_span(
+                    "routellm.provider.invoke",
+                    tenant_id=principal.tenant_id,
+                    request_id=canonical_template.metadata.get("request_id", "invoke"),
+                    attributes={
+                        "gen_ai.system": conn.serving_provider.value,
+                        "gen_ai.request.model": entry.model_id,
+                        "routellm.model_family": entry.model_family.value,
+                        "routellm.routing.mode": decision.mode,
+                    },
+                ) as span:
+                    resp = await adapter.invoke(conn, secret, req_for_candidate)
+                    span.set_attribute("gen_ai.usage.input_tokens", resp.usage.input_tokens)
+                    span.set_attribute("gen_ai.usage.output_tokens", resp.usage.output_tokens)
+                    tps = compute_tps(resp.usage.output_tokens, resp.latency_ms)
+                    if tps is not None:
+                        span.set_attribute("routellm.tps", tps)
+                self._circuits.record_success(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    latency_ms=resp.latency_ms,
+                )
+                decision.selected_connection_id = conn.connection_id
+                decision.selected_serving_provider = conn.serving_provider
+                decision.selected_model_id = entry.model_id
+                decision.selected_model_family = entry.model_family
+                return resp, conn, entry, decision
+            except ProviderExecutionError as exc:
+                last_exc = exc
+                self._circuits.record_failure(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    error_kind=exc.kind.value,
+                    retryable=exc.retryable,
+                )
+                can_failover = (
+                    exc.retryable or exc.kind.value in ("auth_error", "network_error", "timeout", "server_error", "rate_limit")
+                ) and (idx + 1 < len(chain))
+                if not can_failover:
+                    break
+                next_conn, next_entry = chain[idx + 1]
+                scope = (
+                    "same_provider"
+                    if next_conn.serving_provider == conn.serving_provider
+                    else "cross_provider"
+                )
+                decision.fallback_events.append(
+                    FallbackEvent(
+                        fromConnectionId=conn.connection_id,
+                        fromProvider=conn.serving_provider,
+                        fromModelId=entry.model_id,
+                        toConnectionId=next_conn.connection_id,
+                        toProvider=next_conn.serving_provider,
+                        toModelId=next_entry.model_id,
+                        fallbackScope=scope,
+                        errorKind=exc.kind.value,
+                        reason=exc.message,
+                    )
+                )
+
+        assert last_exc is not None
+        raise last_exc
+
+    async def execute_chat_completion(
+        self, principal: GatewayPrincipal, req: ChatCompletionRequest
+    ) -> ChatCompletionResponse:
+        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        canonical_preview = translate_chat_request(req, req.model)
+        # Phase 13: Optional tenant governance pre-provider PII redaction
+        try:
+            gov = self._repo.get_governance_policy(principal.tenant_id)
+            if gov.pii_redaction_enabled and gov.redact_before_provider:
+                redacted_msgs: List[CanonicalMessage] = []
+                for m in canonical_preview.messages:
+                    if isinstance(m.content, str):
+                        clean_text, _ = detect_and_redact_pii(m.content, gov.redact_categories)
+                        redacted_msgs.append(m.model_copy(update={"content": clean_text}))
+                    else:
+                        redacted_msgs.append(m)
+                canonical_preview = canonical_preview.model_copy(update={"messages": redacted_msgs})
+        except Exception:
+            pass
+        plan = self.build_routing_plan(
+            principal,
+            canonical_request=canonical_preview,
+            requested_model=req.model,
+            routing_profile=req.routing_profile,
+            policy_id=req.policy_id,
+            provider_connection_id=req.provider_connection_id,
+            explicit_serving_provider=req.serving_provider,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+
+        started = time.perf_counter()
+        try:
+            resp, conn, entry, decision = await self._invoke_with_failover(
+                principal=principal,
+                plan=plan,
+                canonical_template=canonical_preview,
+            )
+        except ProviderExecutionError as exc:
+            primary_conn, primary_entry = plan.ordered_candidates[0]
+            self._persist_execution(
+                request_id=request_id,
+                principal=principal,
+                endpoint="/v1/chat/completions",
+                requested_model=req.model,
+                resolved_model_id=primary_entry.model_id,
+                connection=primary_conn,
+                model_entry=primary_entry,
+                stream=False,
+                status_value="failed",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                usage=CanonicalUsage(),
+                routing_decision=plan.decision,
+                error_kind=exc.kind.value,
+                error_message=exc.message,
+                application_id=req.application_id,
+                project_id=req.project_id,
+                agent_id=req.agent_id,
+            )
+            raise HTTPException(
+                status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
+                detail={
+                    "error": {
+                        "message": exc.message,
+                        "type": exc.kind.value,
+                        "provider": exc.serving_provider,
+                        "retryable": exc.retryable,
+                        "request_id": request_id,
+                    }
+                },
+            ) from exc
+
+        cost_usd, pricing_prov = self._persist_execution(
+            request_id=request_id,
+            principal=principal,
+            endpoint="/v1/chat/completions",
+            requested_model=req.model,
+            resolved_model_id=entry.model_id,
+            connection=conn,
+            model_entry=entry,
+            stream=False,
+            status_value="succeeded",
+            latency_ms=resp.latency_ms,
+            usage=resp.usage,
+            routing_decision=decision,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+
+        formatted_tool_calls = (
+            [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.name, "arguments": tc.arguments_json},
+                }
+                for tc in resp.tool_calls
+            ]
+            if resp.tool_calls
+            else None
+        )
+
+        return ChatCompletionResponse(
+            id=f"chatcmpl-{request_id}",
+            created=int(time.time()),
+            model=resp.model,
+            choices=[
+                ChatCompletionChoice(
+                    index=0,
+                    message=ChatCompletionChoiceMessage(
+                        content=resp.content,
+                        reasoning_content=resp.reasoning_content,
+                        tool_calls=formatted_tool_calls,
+                    ),
+                    finish_reason=resp.finish_reason or "stop",
+                )
+            ],
+            usage=ChatCompletionUsage(
+                prompt_tokens=resp.usage.input_tokens,
+                completion_tokens=resp.usage.output_tokens,
+                total_tokens=resp.usage.total_tokens,
+                cached_tokens=resp.usage.cached_tokens,
+                reasoning_tokens=resp.usage.reasoning_tokens,
+            ),
+            routellm=RouteLLMMetadataEnvelope(
+                request_id=request_id,
+                tenant_id=principal.tenant_id,
+                connection_id=conn.connection_id,
+                serving_provider=conn.serving_provider,
+                model_family=entry.model_family,
+                endpoint_url=conn.base_url,
+                latency_ms=resp.latency_ms,
+                estimated_cost_usd=cost_usd,
+                pricing_provenance=pricing_prov,
+                reasoning_content=resp.reasoning_content,
+                routing_decision=decision,
+            ),
+        )
+
+    def stream_chat_completion(
+        self, principal: GatewayPrincipal, req: ChatCompletionRequest
+    ) -> Tuple[str, AsyncIterator[str]]:
+        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        canonical_preview = translate_chat_request(req, req.model)
+        plan = self.build_routing_plan(
+            principal,
+            canonical_request=canonical_preview,
+            requested_model=req.model,
+            routing_profile=req.routing_profile,
+            policy_id=req.policy_id,
+            provider_connection_id=req.provider_connection_id,
+            explicit_serving_provider=req.serving_provider,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+        conn, entry = plan.ordered_candidates[0]
+        canonical = canonical_preview.model_copy(update={"model": entry.model_id})
+        secret = self._resolve_secret(conn)
+        adapter = self._adapter_factory.get_adapter(conn)
+
+        async def _sse_generator() -> AsyncIterator[str]:
+            started = time.perf_counter()
+            ttft_ms: Optional[float] = None
+            usage = CanonicalUsage()
+            created = int(time.time())
+            status_value = "succeeded"
+            err_kind: Optional[str] = None
+            err_msg: Optional[str] = None
+
+            try:
+                async for ev in adapter.stream(conn, secret, canonical):
+                    if ev.event_type in ("text_delta", "reasoning_delta", "tool_call_delta"):
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - started) * 1000.0
+                        delta: Dict[str, Any] = {}
+                        if ev.delta_text is not None:
+                            delta["content"] = ev.delta_text
+                        if ev.reasoning_delta is not None:
+                            delta["reasoning_content"] = ev.reasoning_delta
+                        if ev.event_type == "tool_call_delta":
+                            delta["tool_calls"] = [
+                                {
+                                    "index": ev.tool_call_index or 0,
+                                    "id": ev.tool_call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": ev.tool_call_name,
+                                        "arguments": ev.tool_call_arguments_delta or "",
+                                    },
+                                }
+                            ]
+                        chunk_payload = {
+                            "id": f"chatcmpl-{request_id}",
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": entry.model_id,
+                            "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                            "routellm": {
+                                "request_id": request_id,
+                                "serving_provider": conn.serving_provider.value,
+                                "model_family": entry.model_family.value,
+                                "routing_mode": plan.decision.mode,
+                            },
+                        }
+                        yield f"data: {json.dumps(chunk_payload)}\n\n"
+                    elif ev.event_type == "usage" and ev.usage is not None:
+                        usage = ev.usage
+                    elif ev.event_type == "done" and ev.finish_reason:
+                        done_chunk = {
+                            "id": f"chatcmpl-{request_id}",
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": entry.model_id,
+                            "choices": [
+                                {"index": 0, "delta": {}, "finish_reason": ev.finish_reason}
+                            ],
+                        }
+                        yield f"data: {json.dumps(done_chunk)}\n\n"
+
+                self._circuits.record_success(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                )
+                usage_chunk = {
+                    "id": f"chatcmpl-{request_id}",
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": entry.model_id,
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": usage.input_tokens,
+                        "completion_tokens": usage.output_tokens,
+                        "total_tokens": usage.total_tokens,
+                    },
+                }
+                yield f"data: {json.dumps(usage_chunk)}\n\n"
+                yield "data: [DONE]\n\n"
+
+            except asyncio.CancelledError:
+                status_value = "cancelled"
+                raise
+            except ProviderExecutionError as exc:
+                status_value = "failed"
+                err_kind = exc.kind.value
+                err_msg = exc.message
+                self._circuits.record_failure(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    error_kind=exc.kind.value,
+                    retryable=exc.retryable,
+                )
+                err_payload = {
+                    "error": {
+                        "message": exc.message,
+                        "type": exc.kind.value,
+                        "provider": exc.serving_provider,
+                        "request_id": request_id,
+                    }
+                }
+                yield f"data: {json.dumps(err_payload)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                self._persist_execution(
+                    request_id=request_id,
+                    principal=principal,
+                    endpoint="/v1/chat/completions",
+                    requested_model=req.model,
+                    resolved_model_id=entry.model_id,
+                    connection=conn,
+                    model_entry=entry,
+                    stream=True,
+                    status_value=status_value,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    ttft_ms=ttft_ms,
+                    usage=usage,
+                    routing_decision=plan.decision,
+                    error_kind=err_kind,
+                    error_message=err_msg,
+                    application_id=req.application_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                )
+
+        return request_id, _sse_generator()
+
+    async def execute_responses(
+        self, principal: GatewayPrincipal, req: ResponsesCreateRequest
+    ) -> ResponsesCreateResponse:
+        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        canonical_preview = translate_responses_request(req, req.model)
+        plan = self.build_routing_plan(
+            principal,
+            canonical_request=canonical_preview,
+            requested_model=req.model,
+            routing_profile=req.routing_profile,
+            policy_id=req.policy_id,
+            provider_connection_id=req.provider_connection_id,
+            explicit_serving_provider=req.serving_provider,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+
+        started = time.perf_counter()
+        try:
+            resp, conn, entry, decision = await self._invoke_with_failover(
+                principal=principal,
+                plan=plan,
+                canonical_template=canonical_preview,
+            )
+        except ProviderExecutionError as exc:
+            primary_conn, primary_entry = plan.ordered_candidates[0]
+            self._persist_execution(
+                request_id=request_id,
+                principal=principal,
+                endpoint="/v1/responses",
+                requested_model=req.model,
+                resolved_model_id=primary_entry.model_id,
+                connection=primary_conn,
+                model_entry=primary_entry,
+                stream=False,
+                status_value="failed",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                usage=CanonicalUsage(),
+                routing_decision=plan.decision,
+                error_kind=exc.kind.value,
+                error_message=exc.message,
+                application_id=req.application_id,
+                project_id=req.project_id,
+                agent_id=req.agent_id,
+            )
+            raise HTTPException(
+                status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
+                detail=exc.message,
+            ) from exc
+
+        cost_usd, pricing_prov = self._persist_execution(
+            request_id=request_id,
+            principal=principal,
+            endpoint="/v1/responses",
+            requested_model=req.model,
+            resolved_model_id=entry.model_id,
+            connection=conn,
+            model_entry=entry,
+            stream=False,
+            status_value="succeeded",
+            latency_ms=resp.latency_ms,
+            usage=resp.usage,
+            routing_decision=decision,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+
+        output_items: List[Dict[str, Any]] = [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": resp.content}],
+            }
+        ]
+        for tc in resp.tool_calls:
+            output_items.append(
+                {
+                    "type": "function_call",
+                    "call_id": tc.id,
+                    "name": tc.name,
+                    "arguments": tc.arguments_json,
+                }
+            )
+
+        return ResponsesCreateResponse(
+            id=f"resp_{request_id}",
+            created_at=int(time.time()),
+            status="completed",
+            model=resp.model,
+            output=output_items,
+            output_text=resp.content,
+            usage={
+                "input_tokens": resp.usage.input_tokens,
+                "output_tokens": resp.usage.output_tokens,
+                "total_tokens": resp.usage.total_tokens,
+            },
+            routellm=RouteLLMMetadataEnvelope(
+                request_id=request_id,
+                tenant_id=principal.tenant_id,
+                connection_id=conn.connection_id,
+                serving_provider=conn.serving_provider,
+                model_family=entry.model_family,
+                endpoint_url=conn.base_url,
+                latency_ms=resp.latency_ms,
+                estimated_cost_usd=cost_usd,
+                pricing_provenance=pricing_prov,
+                reasoning_content=resp.reasoning_content,
+                routing_decision=decision,
+            ),
+        )
+
+    async def execute_embeddings(
+        self, principal: GatewayPrincipal, req: EmbeddingCreateRequest
+    ) -> EmbeddingCreateResponse:
+        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        inputs = [req.input] if isinstance(req.input, str) else req.input
+        canonical_preview = CanonicalRequest(
+            model=req.model,
+            messages=[CanonicalMessage(role="user", content=" ".join(inputs))],
+            stream=False,
+        )
+        plan = self.build_routing_plan(
+            principal,
+            canonical_request=canonical_preview,
+            requested_model=req.model,
+            provider_connection_id=req.provider_connection_id,
+            explicit_serving_provider=req.serving_provider,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            require_embedding=True,
+        )
+        conn, entry = plan.ordered_candidates[0]
+        secret = self._resolve_secret(conn)
+        adapter = self._adapter_factory.get_adapter(conn)
+
+        started = time.perf_counter()
+        try:
+            emb_resp = await adapter.embed(
+                conn,
+                secret,
+                model=entry.model_id,
+                inputs=inputs,
+                dimensions=req.dimensions,
+            )
+        except ProviderExecutionError as exc:
+            self._persist_execution(
+                request_id=request_id,
+                principal=principal,
+                endpoint="/v1/embeddings",
+                requested_model=req.model,
+                resolved_model_id=entry.model_id,
+                connection=conn,
+                model_entry=entry,
+                stream=False,
+                status_value="failed",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                usage=CanonicalUsage(),
+                routing_decision=plan.decision,
+                error_kind=exc.kind.value,
+                error_message=exc.message,
+                application_id=req.application_id,
+                project_id=req.project_id,
+            )
+            raise HTTPException(
+                status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
+                detail=exc.message,
+            ) from exc
+
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        cost_usd, pricing_prov = self._persist_execution(
+            request_id=request_id,
+            principal=principal,
+            endpoint="/v1/embeddings",
+            requested_model=req.model,
+            resolved_model_id=emb_resp.model,
+            connection=conn,
+            model_entry=entry,
+            stream=False,
+            status_value="succeeded",
+            latency_ms=latency_ms,
+            usage=emb_resp.usage,
+            routing_decision=plan.decision,
+            application_id=req.application_id,
+            project_id=req.project_id,
+        )
+
+        return EmbeddingCreateResponse(
+            data=[
+                EmbeddingDataItem(index=idx, embedding=vec)
+                for idx, vec in enumerate(emb_resp.embeddings)
+            ],
+            model=emb_resp.model,
+            usage={
+                "prompt_tokens": emb_resp.usage.input_tokens,
+                "total_tokens": emb_resp.usage.total_tokens,
+            },
+            routellm=RouteLLMMetadataEnvelope(
+                request_id=request_id,
+                tenant_id=principal.tenant_id,
+                connection_id=conn.connection_id,
+                serving_provider=conn.serving_provider,
+                model_family=infer_model_family(emb_resp.model, conn.serving_provider),
+                endpoint_url=conn.base_url,
+                latency_ms=latency_ms,
+                estimated_cost_usd=cost_usd,
+                pricing_provenance=pricing_prov,
+                routing_decision=plan.decision,
+            ),
+        )
