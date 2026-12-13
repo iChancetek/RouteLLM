@@ -16,6 +16,9 @@ export interface ChatCompletionParams {
   messages: ChatMessage[];
   temperature?: number;
   max_tokens?: number;
+  routing_profile?: string;
+  routing_strategy?: "rule_based" | "predictive" | "cascading" | "reliability_policy";
+  policy_id?: string;
   provider_connection_id?: string;
   application_id?: string;
   metadata?: Record<string, unknown>;

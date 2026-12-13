@@ -43,11 +43,14 @@ from app.domain.providers import (
     ServingProvider,
 )
 from app.domain.routing import (
+    CascadeEvent,
     FallbackEvent,
     RoutingDecisionRecord,
     RoutingPolicyRecord,
     RoutingProfile,
+    RoutingStrategy,
 )
+from app.routing.intelligence import evaluate_response_quality, is_routing_alias
 from app.governance.pii import detect_and_redact_pii
 from app.observability.exporter import BoundedAsyncOTLPExporter, build_otlp_trace_payload
 from app.observability.telemetry import (
@@ -60,7 +63,6 @@ from app.providers.registry import ProviderAdapterFactory
 from app.repositories.base import RouteLLMRepository
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.engine import IntelligentRoutingEngine, RoutingPlan
-from app.routing.intelligence import is_routing_alias
 
 _SERVING_PROVIDER_VALUES = {p.value for p in ServingProvider}
 
@@ -288,6 +290,7 @@ class UnifiedGatewayService:
         canonical_request: CanonicalRequest,
         requested_model: str,
         routing_profile: Optional[RoutingProfile] = None,
+        routing_strategy: Optional[RoutingStrategy] = None,
         policy_id: Optional[str] = None,
         provider_connection_id: Optional[str] = None,
         explicit_serving_provider: Optional[ServingProvider] = None,
@@ -362,7 +365,11 @@ class UnifiedGatewayService:
         )
         spent_usd = self._repo.get_tenant_spent_usd(principal.tenant_id)
 
-        auto_mode = is_routing_alias(effective_model) or effective_profile is not None
+        auto_mode = (
+            is_routing_alias(effective_model)
+            or effective_profile is not None
+            or routing_strategy is not None
+        )
         parsed_provider, model_id = parse_model_selector(
             effective_model, explicit_serving_provider
         )
@@ -428,6 +435,7 @@ class UnifiedGatewayService:
             models=models,
             policy=policy,
             explicit_profile=effective_profile,
+            explicit_strategy=routing_strategy,
             explicit_connection_id=provider_connection_id,
             explicit_serving_provider=parsed_provider,
             parsed_model_id=model_id,
@@ -688,10 +696,73 @@ class UnifiedGatewayService:
                     entry.model_id,
                     latency_ms=resp.latency_ms,
                 )
+
+                # Stage 4 Cascading Routing: validate cheap/fast model quality and escalate if weak/uncertain
+                if (
+                    decision.strategy == RoutingStrategy.CASCADING
+                    and idx == 0
+                    and len(chain) >= 2
+                ):
+                    min_q = plan.policy.cascade_min_quality_score if plan.policy else 0.70
+                    passed, q_score, q_reasons = evaluate_response_quality(
+                        request=req_for_candidate,
+                        response_text=resp.content,
+                        finish_reason=resp.finish_reason,
+                        analysis=plan.prompt_analysis,
+                        min_quality_score=min_q,
+                    )
+                    if not passed:
+                        next_conn, next_entry = chain[1]
+                        decision.cascade_events.append(
+                            CascadeEvent(
+                                initialConnectionId=conn.connection_id,
+                                initialProvider=conn.serving_provider,
+                                initialModelId=entry.model_id,
+                                escalated=True,
+                                escalatedToConnectionId=next_conn.connection_id,
+                                escalatedToProvider=next_conn.serving_provider,
+                                escalatedToModelId=next_entry.model_id,
+                                qualityScore=q_score,
+                                qualityPassed=False,
+                                validationReasons=q_reasons,
+                            )
+                        )
+                        continue
+                    decision.cascade_events.append(
+                        CascadeEvent(
+                            initialConnectionId=conn.connection_id,
+                            initialProvider=conn.serving_provider,
+                            initialModelId=entry.model_id,
+                            escalated=False,
+                            qualityScore=q_score,
+                            qualityPassed=True,
+                            validationReasons=[],
+                        )
+                    )
+
                 decision.selected_connection_id = conn.connection_id
                 decision.selected_serving_provider = conn.serving_provider
                 decision.selected_model_id = entry.model_id
                 decision.selected_model_family = entry.model_family
+                if decision.pipeline_stages:
+                    decision.pipeline_stages[-1] = {
+                        "stage": 4,
+                        "name": "Execute, Validate & Fallback",
+                        "status": "completed",
+                        "summary": (
+                            f"Served by {conn.serving_provider.value}/{entry.model_id} in {resp.latency_ms:.0f} ms"
+                            + (
+                                f" (escalated from {decision.cascade_events[0].initial_model_id})"
+                                if decision.cascade_events and decision.cascade_events[0].escalated
+                                else ""
+                            )
+                            + (
+                                f" ({len(decision.fallback_events)} fallback(s))"
+                                if decision.fallback_events
+                                else ""
+                            )
+                        ),
+                    }
                 return resp, conn, entry, decision
             except ProviderExecutionError as exc:
                 last_exc = exc
@@ -755,6 +826,7 @@ class UnifiedGatewayService:
             canonical_request=canonical_preview,
             requested_model=req.model,
             routing_profile=req.routing_profile,
+            routing_strategy=req.routing_strategy,
             policy_id=req.policy_id,
             provider_connection_id=req.provider_connection_id,
             explicit_serving_provider=req.serving_provider,
@@ -882,6 +954,7 @@ class UnifiedGatewayService:
             canonical_request=canonical_preview,
             requested_model=req.model,
             routing_profile=req.routing_profile,
+            routing_strategy=req.routing_strategy,
             policy_id=req.policy_id,
             provider_connection_id=req.provider_connection_id,
             explicit_serving_provider=req.serving_provider,
@@ -1034,6 +1107,7 @@ class UnifiedGatewayService:
             canonical_request=canonical_preview,
             requested_model=req.model,
             routing_profile=req.routing_profile,
+            routing_strategy=req.routing_strategy,
             policy_id=req.policy_id,
             provider_connection_id=req.provider_connection_id,
             explicit_serving_provider=req.serving_provider,

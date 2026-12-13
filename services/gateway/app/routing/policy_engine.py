@@ -13,14 +13,24 @@ from app.domain.providers import (
     CanonicalRequest,
     ModelRegistryEntry,
     ProviderConnectionRecord,
+    ServingProvider,
 )
 from app.domain.routing import (
     CandidateEvaluation,
     CircuitState,
+    PromptAnalysis,
     RoutingPolicyRecord,
 )
+
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.intelligence import estimate_input_tokens
+
+PRIVATE_SERVING_PROVIDERS = {
+    ServingProvider.SELF_HOSTED_VLLM,
+    ServingProvider.SELF_HOSTED_SGLANG,
+    ServingProvider.SELF_HOSTED_TENSORRT,
+    ServingProvider.OPENAI_COMPATIBLE,
+}
 
 
 @dataclass
@@ -78,6 +88,8 @@ def evaluate_policy_eligibility(
     policy: Optional[RoutingPolicyRecord],
     circuit_breakers: CircuitBreakerRegistry,
     tenant_spent_usd: float = 0.0,
+    prompt_analysis: Optional[PromptAnalysis] = None,
+    require_private_endpoint: bool = False,
 ) -> Tuple[List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]], List[CandidateEvaluation]]:
     """Deterministically filter every candidate against security, policy, budget, capability, and circuit rules."""
     eligible: List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]] = []
@@ -140,6 +152,17 @@ def evaluate_policy_eligibility(
                 and tenant_spent_usd >= policy.monthly_budget_usd
             ):
                 reasons.append("policy_monthly_budget_exceeded")
+
+        # 3b. Privacy Lock: block external commercial providers when sensitive PII must stay private
+        privacy_lock_active = require_private_endpoint or bool(
+            policy is not None
+            and policy.enabled
+            and policy.block_external_on_sensitive_data
+            and prompt_analysis is not None
+            and prompt_analysis.data_sensitivity == "sensitive_pii"
+        )
+        if privacy_lock_active and conn.serving_provider not in PRIVATE_SERVING_PROVIDERS:
+            reasons.append("external_provider_blocked_sensitive_data")
 
         # 4. API key budget cap
         if (

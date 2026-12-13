@@ -40,6 +40,8 @@ import {
   RoutingDecisionRecord,
   RoutingPolicyRecord,
   RoutingProfile,
+  RoutingRule,
+  RoutingStrategy,
   SemanticCacheStats,
   ServingProvider,
   TenantContextResponse,
@@ -94,6 +96,8 @@ async function request<T>(
       const errJson = await res.json();
       if (typeof errJson?.detail === "string") {
         detail = errJson.detail;
+      } else if (typeof errJson?.detail?.message === "string") {
+        detail = errJson.detail.message;
       }
     } catch {
       // ignore non-json error body
@@ -362,6 +366,9 @@ export const gatewayApi = {
       temperature?: number;
       max_tokens?: number;
       provider_connection_id?: string;
+      routing_profile?: RoutingProfile;
+      routing_strategy?: RoutingStrategy;
+      policy_id?: string;
     }
   ) {
     return request<GatewayChatResponse>("/v1/chat/completions", {
@@ -434,6 +441,11 @@ export const gatewayApi = {
       description?: string;
       isDefault: boolean;
       defaultProfile: RoutingProfile;
+      defaultStrategy?: RoutingStrategy;
+      routingRules?: RoutingRule[];
+      blockExternalOnSensitiveData?: boolean;
+      cascadeMinQualityScore?: number;
+      enableLoadBalancing?: boolean;
       allowedProviders: ServingProvider[];
       blockedProviders: ServingProvider[];
       allowSameProviderFallback: boolean;
@@ -463,6 +475,7 @@ export const gatewayApi = {
       model: string;
       messages: Array<{ role: string; content: string }>;
       routingProfile?: RoutingProfile;
+      routingStrategy?: RoutingStrategy;
       policyId?: string;
     }
   ) {

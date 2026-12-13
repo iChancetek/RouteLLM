@@ -37,13 +37,13 @@ export default function HomePage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#03050A] future-grid-bg text-slate-300 flex flex-col items-center justify-center gap-4 text-xs font-mono">
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-300 p-[1px] animate-pulse shadow-lg shadow-cyan-500/25">
-          <div className="w-full h-full rounded-[15px] bg-[#050811] flex items-center justify-center text-cyan-300 font-display font-bold text-sm">
+      <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#03050A] future-grid-bg text-slate-600 dark:text-slate-300 flex flex-col items-center justify-center gap-4 text-xs font-mono">
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 via-cyan-500 to-emerald-400 p-[1px] animate-pulse shadow-lg shadow-indigo-500/20">
+          <div className="w-full h-full rounded-[15px] bg-white dark:bg-[#050811] flex items-center justify-center text-indigo-600 dark:text-cyan-300 font-display font-bold text-sm">
             RL
           </div>
         </div>
-        <span className="tracking-wider text-slate-400">
+        <span className="tracking-wider text-slate-500 dark:text-slate-400">
           INITIALIZING NEURAL ROUTER & TENANT ISOLATION...
         </span>
       </div>

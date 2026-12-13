@@ -13,7 +13,7 @@ from app.domain.providers import (
     ModelFamily,
     ServingProvider,
 )
-from app.domain.routing import RoutingDecisionRecord, RoutingProfile
+from app.domain.routing import RoutingDecisionRecord, RoutingProfile, RoutingStrategy
 
 
 class GatewayPrincipal(BaseModel):
@@ -70,6 +70,7 @@ class ChatCompletionRequest(BaseModel):
     reasoning_effort: Optional[str] = None
     # RouteLLM provider-neutral extensions
     routing_profile: Optional[RoutingProfile] = None
+    routing_strategy: Optional[RoutingStrategy] = None
     policy_id: Optional[str] = None
     provider_connection_id: Optional[str] = None
     serving_provider: Optional[ServingProvider] = None
@@ -139,6 +140,7 @@ class ResponsesCreateRequest(BaseModel):
     tools: Optional[List[OpenAITool]] = None
     stream: bool = False
     routing_profile: Optional[RoutingProfile] = None
+    routing_strategy: Optional[RoutingStrategy] = None
     policy_id: Optional[str] = None
     provider_connection_id: Optional[str] = None
     serving_provider: Optional[ServingProvider] = None

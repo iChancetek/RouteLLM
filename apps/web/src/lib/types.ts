@@ -320,6 +320,7 @@ export interface GatewayChatResponse {
     estimated_cost_usd: number | null;
     pricing_provenance: MetadataProvenance;
     reasoning_content?: string | null;
+    routing_decision?: RoutingDecisionRecord | null;
   };
 }
 
@@ -339,6 +340,12 @@ export interface UsageMeteringRecord {
   createdAt: string;
 }
 
+export type RoutingStrategy =
+  | "rule_based"
+  | "predictive"
+  | "cascading"
+  | "reliability_policy";
+
 export type RoutingProfile =
   | "lowest_cost"
   | "highest_quality"
@@ -353,6 +360,65 @@ export type RoutingProfile =
   | "audio"
   | "custom";
 
+export interface PromptAnalysis {
+  intent: string;
+  complexityTier: "simple" | "moderate" | "complex";
+  complexityScore: number;
+  promptLengthChars: number;
+  estimatedInputTokens: number;
+  domain:
+    | "software_engineering"
+    | "mathematics_science"
+    | "finance_legal"
+    | "data_analytics"
+    | "creative_content"
+    | "general";
+  latencyNeed: "ultra_low" | "standard" | "relaxed";
+  dataSensitivity: "public" | "internal" | "sensitive_pii";
+  detectedPiiCategories: string[];
+}
+
+export interface RoutingRule {
+  name: string;
+  matchTasks: string[];
+  matchComplexity?: "simple" | "moderate" | "complex" | null;
+  matchDataSensitivity?: "public" | "internal" | "sensitive_pii" | null;
+  targetModels: string[];
+  requirePrivateEndpoint: boolean;
+}
+
+export interface CascadeEvent {
+  initialConnectionId: string;
+  initialProvider: ServingProvider;
+  initialModelId: string;
+  escalated: boolean;
+  escalatedToConnectionId?: string | null;
+  escalatedToProvider?: ServingProvider | null;
+  escalatedToModelId?: string | null;
+  qualityScore: number;
+  qualityPassed: boolean;
+  validationReasons: string[];
+}
+
+export interface FallbackEvent {
+  fromConnectionId: string;
+  fromProvider: ServingProvider;
+  fromModelId: string;
+  toConnectionId: string;
+  toProvider: ServingProvider;
+  toModelId: string;
+  fallbackScope: "same_provider" | "cross_provider";
+  errorKind: string;
+  reason: string;
+}
+
+export interface PipelineStageTrace {
+  stage: number;
+  name: string;
+  status: "completed" | "ready" | "failed" | string;
+  summary: string;
+}
+
 export interface RoutingPolicyRecord {
   policyId: string;
   tenantId: string;
@@ -362,6 +428,11 @@ export interface RoutingPolicyRecord {
   enabled: boolean;
   isDefault: boolean;
   defaultProfile: RoutingProfile;
+  defaultStrategy?: RoutingStrategy;
+  routingRules?: RoutingRule[];
+  blockExternalOnSensitiveData?: boolean;
+  cascadeMinQualityScore?: number;
+  enableLoadBalancing?: boolean;
   allowedProviders: ServingProvider[];
   blockedProviders: ServingProvider[];
   allowedModels: string[];
@@ -392,9 +463,12 @@ export interface CandidateEvaluation {
 
 export interface RoutingDecisionRecord {
   mode: "direct" | "auto";
+  strategy?: RoutingStrategy;
+  matchedRuleName?: string | null;
   requestedModelOrAlias: string;
   resolvedProfile: RoutingProfile;
   detectedTaskCategory: string;
+  promptAnalysis?: PromptAnalysis | null;
   estimatedInputTokens: number;
   requiredModalities: string[];
   requiresTools: boolean;
@@ -407,6 +481,9 @@ export interface RoutingDecisionRecord {
   selectedModelId: string;
   selectedModelFamily: ModelFamily;
   candidatesEvaluated: CandidateEvaluation[];
+  fallbackEvents?: FallbackEvent[];
+  cascadeEvents?: CascadeEvent[];
+  pipelineStages?: PipelineStageTrace[];
 }
 
 export interface CircuitBreakerSnapshot {

@@ -1,6 +1,7 @@
 import type { Config } from "tailwindcss";
 
 const config: Config = {
+  darkMode: "class",
   content: [
     "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
@@ -15,22 +16,18 @@ const config: Config = {
       },
       colors: {
         obsidian: {
-          950: "#03050A",
-          900: "#070B14",
-          850: "#0C1220",
-          800: "#121A2D",
-          700: "#1D2842",
+          950: "rgb(var(--obsidian-950) / <alpha-value>)",
+          900: "rgb(var(--obsidian-900) / <alpha-value>)",
+          850: "rgb(var(--obsidian-850) / <alpha-value>)",
+          800: "rgb(var(--obsidian-800) / <alpha-value>)",
+          700: "rgb(var(--obsidian-700) / <alpha-value>)",
         },
         brand: {
-          cyan: "#22D3EE",
+          cyan: "#06B6D4",
           indigo: "#6366F1",
-          violet: "#A855F7",
+          violet: "#8B5CF6",
           amber: "#F59E0B",
         },
-      },
-      backgroundImage: {
-        "cyber-grid":
-          "linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px)",
       },
       animation: {
         "pulse-slow": "pulse 6s cubic-bezier(0.4, 0, 0.6, 1) infinite",

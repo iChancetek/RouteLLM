@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -12,10 +13,12 @@ from app.domain.providers import (
 )
 from app.domain.routing import (
     CircuitState,
+    PromptAnalysis,
     RoutingProfile,
     ScoringWeights,
     TaskCategory,
 )
+from app.governance.pii import detect_and_redact_pii
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 
 MODEL_ALIAS_MAP: Dict[str, RoutingProfile] = {
@@ -89,6 +92,26 @@ _REASONING_PATTERNS = re.compile(
 _SUMMARY_PATTERNS = re.compile(r"(\bsummarize\b|\btl;?dr\b|\bexecutive summary\b)", re.IGNORECASE)
 _EXTRACT_PATTERNS = re.compile(r"(\bextract\b|\bjson\b|\bparse\b|\bstructured\b|\bschema\b)", re.IGNORECASE)
 _TRANSLATE_PATTERNS = re.compile(r"(\btranslate\b|\btranslation\b)", re.IGNORECASE)
+_CLASSIFY_PATTERNS = re.compile(
+    r"(\bclassify\b|\bsentiment\b|\bcategorize\b|\blabel\b|\bformat\b|\byes or no\b)",
+    re.IGNORECASE,
+)
+_FINANCE_LEGAL_PATTERNS = re.compile(
+    r"(\bcontract\b|\bcompliance\b|\bsec\b|\baudit\b|\bhipaa\b|\bgdpr\b|\bliability\b|\binvoice\b|\bportfolio\b|\bfinancial\b)",
+    re.IGNORECASE,
+)
+_INTERNAL_SENSITIVITY_PATTERNS = re.compile(
+    r"(\bconfidential\b|\bproprietary\b|\binternal only\b|\bhipaa\b|\bphi\b|\bpatient record\b|\btrade secret\b)",
+    re.IGNORECASE,
+)
+_UNCERTAINTY_PATTERNS = re.compile(
+    r"(i'?m not sure|i cannot (?:answer|verify|complete)|i don'?t know|as an ai(?: language model)?|unable to (?:verify|answer|complete)|insufficient information to answer)",
+    re.IGNORECASE,
+)
+_CODE_IMPLEMENTATION_PATTERNS = re.compile(
+    r"(```|\bdef\s+\w+\(|\bfunction\s+\w+\(|\bclass\s+\w+|=>|\bSELECT\s+.+\bFROM\b|\breturn\b|\bconst\s+\w+\s*=)",
+    re.IGNORECASE,
+)
 
 
 def is_routing_alias(model_or_alias: str) -> bool:
@@ -151,11 +174,169 @@ def classify_request_task(
         return TaskCategory.COMPLEX_REASONING
     if _EXTRACT_PATTERNS.search(text):
         return TaskCategory.DATA_EXTRACTION
+    if _CLASSIFY_PATTERNS.search(text):
+        return TaskCategory.CLASSIFICATION
     if _SUMMARY_PATTERNS.search(text):
         return TaskCategory.SUMMARIZATION
     if _TRANSLATE_PATTERNS.search(text):
         return TaskCategory.TRANSLATION
     return TaskCategory.GENERAL_CONVERSATION
+
+
+def analyze_prompt(
+    request: CanonicalRequest,
+    required_modalities: List[str],
+    resolved_profile: RoutingProfile,
+) -> PromptAnalysis:
+    """Stage 2 Prompt Analyzer: inspect complexity, intent, length, domain, latency need, and sensitivity."""
+    text = _concat_text(request)
+    est_tokens = estimate_input_tokens(request)
+    intent = classify_request_task(request, required_modalities)
+
+    # 1. Domain inference
+    if intent == TaskCategory.CODING or _CODING_PATTERNS.search(text):
+        domain = "software_engineering"
+    elif intent == TaskCategory.MATHEMATICS or _MATH_PATTERNS.search(text):
+        domain = "mathematics_science"
+    elif _FINANCE_LEGAL_PATTERNS.search(text):
+        domain = "finance_legal"
+    elif intent in (TaskCategory.DATA_EXTRACTION, TaskCategory.DOCUMENT_ANALYSIS):
+        domain = "data_analytics"
+    elif intent == TaskCategory.CREATIVE_WRITING:
+        domain = "creative_content"
+    else:
+        domain = "general"
+
+    # 2. Deterministic complexity scoring [0.0, 1.0]
+    score = 0.25
+    if intent in (TaskCategory.CLASSIFICATION, TaskCategory.TRANSLATION, TaskCategory.SUMMARIZATION):
+        score = 0.20
+    elif intent in (TaskCategory.DATA_EXTRACTION, TaskCategory.GENERAL_CONVERSATION):
+        score = 0.35
+    elif intent in (TaskCategory.CODING, TaskCategory.AGENT_TOOL_EXECUTION, TaskCategory.DOCUMENT_ANALYSIS):
+        score = 0.72
+    elif intent in (TaskCategory.COMPLEX_REASONING, TaskCategory.MATHEMATICS, TaskCategory.RESEARCH):
+        score = 0.82
+
+    if est_tokens > 3000:
+        score += 0.15
+    elif est_tokens > 600:
+        score += 0.08
+    elif est_tokens < 40 and intent in (TaskCategory.GENERAL_CONVERSATION, TaskCategory.CLASSIFICATION):
+        score -= 0.08
+
+    if request.tools:
+        score += 0.10
+    if request.response_format and request.response_format.type == "json_schema":
+        score += 0.08
+    if len(request.messages) >= 6:
+        score += 0.06
+
+    score = round(max(0.05, min(1.0, score)), 3)
+    if score < 0.38:
+        tier = "simple"
+    elif score < 0.68:
+        tier = "moderate"
+    else:
+        tier = "complex"
+
+    # 3. Latency need
+    if (
+        resolved_profile == RoutingProfile.LOWEST_LATENCY
+        or intent == TaskCategory.CLASSIFICATION
+        or (request.stream and tier == "simple")
+    ):
+        latency_need = "ultra_low"
+    elif resolved_profile in (RoutingProfile.REASONING, RoutingProfile.LONG_CONTEXT) or tier == "complex":
+        latency_need = "relaxed"
+    else:
+        latency_need = "standard"
+
+    # 4. Data sensitivity via deterministic PII/secret scanner
+    _, pii_findings = detect_and_redact_pii(text)
+    pii_cats = sorted(pii_findings.keys())
+    if pii_cats:
+        sensitivity = "sensitive_pii"
+    elif _INTERNAL_SENSITIVITY_PATTERNS.search(text):
+        sensitivity = "internal"
+    else:
+        sensitivity = "public"
+
+    return PromptAnalysis(
+        intent=intent,
+        complexityTier=tier,
+        complexityScore=score,
+        promptLengthChars=len(text),
+        estimatedInputTokens=est_tokens,
+        domain=domain,
+        latencyNeed=latency_need,
+        dataSensitivity=sensitivity,
+        detectedPiiCategories=pii_cats,
+    )
+
+
+def predictive_weights_for_analysis(analysis: PromptAnalysis) -> ScoringWeights:
+    """Dynamically interpolate cost/latency vs quality/reliability weights from prompt difficulty."""
+    c = analysis.complexity_score
+    cost_w = round(max(0.08, 0.55 - 0.45 * c), 3)
+    lat_w = round(0.30 if analysis.latency_need == "ultra_low" else max(0.10, 0.25 - 0.15 * c), 3)
+    qual_w = round(min(0.70, 0.12 + 0.58 * c), 3)
+    rel_w = 0.20
+    return ScoringWeights(
+        costWeight=cost_w,
+        latencyWeight=lat_w,
+        qualityWeight=qual_w,
+        reliabilityWeight=rel_w,
+    )
+
+
+def evaluate_response_quality(
+    *,
+    request: CanonicalRequest,
+    response_text: str,
+    finish_reason: Optional[str],
+    analysis: Optional[PromptAnalysis],
+    min_quality_score: float = 0.70,
+) -> Tuple[bool, float, List[str]]:
+    """Deterministic <1ms quality validator used by Cascading Routing to decide whether to escalate."""
+    score = 1.0
+    reasons: List[str] = []
+    cleaned = (response_text or "").strip()
+    intent = analysis.intent if analysis else TaskCategory.GENERAL_CONVERSATION
+    tier = analysis.complexity_tier if analysis else "moderate"
+
+    if not cleaned:
+        return False, 0.0, ["empty_response"]
+
+    if len(cleaned) < 12 and intent != TaskCategory.CLASSIFICATION:
+        score -= 0.55
+        reasons.append("response_too_short")
+
+    if finish_reason == "length":
+        score -= 0.45
+        reasons.append("output_truncated_max_tokens")
+
+    if _UNCERTAINTY_PATTERNS.search(cleaned):
+        score -= 0.45
+        reasons.append("low_confidence_or_refusal_marker")
+
+    if request.response_format and request.response_format.type in ("json_object", "json_schema"):
+        try:
+            json.loads(cleaned)
+        except Exception:
+            score -= 0.60
+            reasons.append("invalid_structured_json")
+
+    if (
+        intent == TaskCategory.CODING
+        and tier == "complex"
+        and not _CODE_IMPLEMENTATION_PATTERNS.search(cleaned)
+    ):
+        score -= 0.35
+        reasons.append("missing_code_implementation")
+
+    final_score = round(max(0.0, min(1.0, score)), 3)
+    return final_score >= min_quality_score, final_score, reasons
 
 
 def score_candidate(
@@ -191,28 +372,41 @@ def score_candidate(
     else:
         latency_score = 0.5
 
-    # 3. Quality & Task Suitability score (based ONLY on verifiable model capabilities & explicit tier signals)
-    quality_score = 0.55
-    if task in (TaskCategory.COMPLEX_REASONING, TaskCategory.MATHEMATICS) or profile == RoutingProfile.REASONING:
+    # 3. Quality & Task Suitability score (based ONLY on verifiable model capabilities, unsaturated [0.35, 1.0])
+    quality_score = 0.35
+    if task in (
+        TaskCategory.COMPLEX_REASONING,
+        TaskCategory.MATHEMATICS,
+        TaskCategory.CODING,
+        TaskCategory.RESEARCH,
+    ) or profile in (RoutingProfile.REASONING, RoutingProfile.CODING, RoutingProfile.RESEARCH):
         if model.supports_reasoning:
             quality_score += 0.35
-    if task == TaskCategory.DOCUMENT_ANALYSIS or profile == RoutingProfile.LONG_CONTEXT:
+        if model.supports_tools:
+            quality_score += 0.08
         if model.context_window and max_context_window > 0:
-            quality_score += 0.35 * min(1.0, model.context_window / max_context_window)
-    if task == TaskCategory.AGENT_TOOL_EXECUTION and model.supports_tools:
-        quality_score += 0.25
-    if task == TaskCategory.IMAGE_UNDERSTANDING and model.supports_vision:
-        quality_score += 0.25
-    # Higher verified capability richness + priority tie-breaker for quality profile
-    if profile == RoutingProfile.HIGHEST_QUALITY:
+            quality_score += 0.12 * min(1.0, model.context_window / max_context_window)
+    elif task == TaskCategory.DOCUMENT_ANALYSIS or profile == RoutingProfile.LONG_CONTEXT:
+        if model.context_window and max_context_window > 0:
+            quality_score += 0.45 * min(1.0, model.context_window / max_context_window)
+    elif task == TaskCategory.AGENT_TOOL_EXECUTION:
+        if model.supports_tools:
+            quality_score += 0.35
         if model.supports_reasoning:
-            quality_score += 0.15
+            quality_score += 0.12
+    elif task == TaskCategory.IMAGE_UNDERSTANDING:
+        if model.supports_vision:
+            quality_score += 0.35
+    elif profile == RoutingProfile.HIGHEST_QUALITY or weights.quality_weight >= 0.50:
+        if model.supports_reasoning:
+            quality_score += 0.30
         if model.supports_tools:
             quality_score += 0.10
         if model.context_window and max_context_window > 0:
-            quality_score += 0.15 * (model.context_window / max_context_window)
-    # Connection priority tie-breaker (priority 1 is highest, 1000 lowest)
-    priority_bonus = max(0.0, (1000 - connection.priority) / 10000.0)
+            quality_score += 0.15 * min(1.0, model.context_window / max_context_window)
+
+    # Subtle connection priority tie-breaker (priority 1 highest, 1000 lowest; max 0.01)
+    priority_bonus = max(0.0, (1000 - connection.priority) / 100000.0)
     quality_score = min(1.0, quality_score + priority_bonus)
 
     # 4. Reliability score from real circuit breaker & health status

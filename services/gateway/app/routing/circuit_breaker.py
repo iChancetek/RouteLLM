@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -39,6 +40,17 @@ class CircuitBreakerRegistry:
         self._degraded_threshold = degraded_threshold
         self._cooldown_seconds = cooldown_seconds
         self._circuits: Dict[Tuple[str, str, str], _CandidateCircuit] = {}
+        self._rr_lock = threading.Lock()
+        self._rr_counters: Dict[str, int] = {}
+
+    def next_round_robin_offset(self, key: str, pool_size: int) -> int:
+        """Return the next thread-safe round-robin index for load balancing tied healthy endpoints."""
+        if pool_size <= 1:
+            return 0
+        with self._rr_lock:
+            current = self._rr_counters.get(key, 0)
+            self._rr_counters[key] = current + 1
+            return current % pool_size
 
     def _get(
         self,
