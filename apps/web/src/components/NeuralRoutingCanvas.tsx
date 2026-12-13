@@ -194,14 +194,20 @@ export function NeuralRoutingCanvas({
             fill={hubInnerBg}
             stroke={hubPillStroke}
           />
+          <g transform="translate(22, 17) scale(0.32)">
+            <path d="M9 38.5 C4.5 31.5 16.5 19.5 34 15 C49 11.2 59.5 15.8 56.8 24.5" stroke="#2563EB" strokeWidth="2.6" strokeLinecap="round" opacity="0.5" fill="none" />
+            <path d="M18.5 12 H37.5 C45.2 12 49.5 16.2 49.5 22.5 C49.5 27.6 46.2 31.3 40.6 32.8 L51 51.5 H40.8 L30.8 33.4 C29.8 31.6 30.8 29.5 32.8 29.1 L36.6 28.4 C39.3 27.9 40.8 26.2 40.8 23.6 C40.8 21 39.1 19.4 36.2 19.4 H18.5 C16.6 19.4 15.5 17.8 15.5 15.7 C15.5 13.6 16.6 12 18.5 12 Z" fill={isLight ? "#1D4ED8" : "#38BDF8"} />
+            <rect x="16" y="23.5" width="9.8" height="28" rx="4.9" fill={isLight ? "#7C3AED" : "#A855F7"} />
+            <path d="M7.5 33.5 C5.2 42.5 19.5 48.2 37.5 42.6 C51.5 38.2 59.5 29.8 56.8 23.5" stroke={isLight ? "#4F46E5" : "#22D3EE"} strokeWidth="3.6" strokeLinecap="round" fill="none" />
+          </g>
           <text
-            x="80"
-            y="34"
+            x="92"
+            y="32"
             textAnchor="middle"
             fill={hubHeading}
             fontSize="9.5"
             fontWeight="700"
-            letterSpacing="1.6"
+            letterSpacing="1.4"
             fontFamily="var(--font-jetbrains-mono), monospace"
           >
             ROUTELLM CORE

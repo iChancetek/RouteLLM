@@ -46,7 +46,8 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { ThemeToggle } from "@/context/ThemeContext";
-import { RouteLLMLogo } from "@/components/RouteLLMLogo";
+import { RouteLLMLogo, RouteLLMMark } from "@/components/RouteLLMLogo";
+import { InstallAppButton } from "@/components/PwaManager";
 import {
   NAV_GROUPS,
   NavItem,
@@ -181,7 +182,7 @@ export function ConsoleShell({
     <div className="flex flex-col h-full bg-white/90 dark:bg-[#050811]/90 backdrop-blur-2xl border-r border-slate-900/[0.08] dark:border-white/[0.06] transition-colors duration-200">
       {/* Brand Header */}
       <div className="px-4 h-16 border-b border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between shrink-0">
-        <RouteLLMLogo size="sm" subtitle="ChanceTEK Cloud" />
+        <RouteLLMLogo size="sm" showTagline />
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
@@ -377,6 +378,7 @@ export function ConsoleShell({
             >
               <Menu className="w-5 h-5" />
             </button>
+            <RouteLLMMark className="w-6 h-6 lg:hidden shrink-0" />
             <div className="flex items-center gap-2 text-xs min-w-0">
               <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">
                 {currentNav?.group ?? "Control Plane"}
@@ -405,6 +407,7 @@ export function ConsoleShell({
               </kbd>
             </button>
 
+            <InstallAppButton compact />
             <ThemeToggle compact />
 
             {isPlatformAdmin && (
@@ -455,7 +458,7 @@ export function ConsoleShell({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] flex items-center gap-3">
-              <Search className="w-4 h-4 text-indigo-600 dark:text-cyan-400 shrink-0" />
+              <RouteLLMMark className="w-5 h-5 shrink-0" />
               <input
                 type="text"
                 autoFocus

@@ -39,11 +39,7 @@ export default function HomePage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#03050A] future-grid-bg text-slate-600 dark:text-slate-300 flex flex-col items-center justify-center gap-4 text-xs font-mono">
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500/35 via-cyan-400/35 to-violet-500/35 p-[1px] animate-pulse shadow-lg shadow-indigo-500/20">
-          <div className="w-full h-full rounded-[15px] bg-white dark:bg-[#070B14] flex items-center justify-center">
-            <RouteLLMMark className="w-8 h-8" />
-          </div>
-        </div>
+        <RouteLLMMark className="w-16 h-16 drop-shadow-[0_6px_24px_rgba(37,99,235,0.28)] animate-pulse" />
         <span className="tracking-wider text-slate-500 dark:text-slate-400">
           INITIALIZING NEURAL ROUTER & TENANT ISOLATION...
         </span>

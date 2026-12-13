@@ -20,6 +20,7 @@ import { useAuthTenant } from "@/context/AuthTenantContext";
 import { ThemeToggle } from "@/context/ThemeContext";
 import { NeuralRoutingCanvas } from "@/components/NeuralRoutingCanvas";
 import { RouteLLMLogo, RouteLLMMark } from "@/components/RouteLLMLogo";
+import { InstallAppButton } from "@/components/PwaManager";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ??
@@ -157,8 +158,8 @@ const res = await client.chatCompletions({
       <header className="sticky top-0 z-40 border-b border-slate-900/[0.07] dark:border-white/[0.06] bg-white/80 dark:bg-[#03050A]/75 backdrop-blur-2xl">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <RouteLLMLogo />
-            <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.09] text-slate-600 dark:text-slate-300">
+            <RouteLLMLogo showTagline />
+            <span className="hidden lg:inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-slate-100/80 dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.09] text-slate-600 dark:text-slate-300">
               ChanceTEK Cloud
             </span>
           </div>
@@ -179,6 +180,7 @@ const res = await client.chatCompletions({
           </nav>
 
           <div className="flex items-center gap-2.5">
+            <InstallAppButton compact />
             <ThemeToggle compact />
             <button
               type="button"
@@ -571,6 +573,16 @@ const res = await client.chatCompletions({
         </section>
       </main>
 
+      {/* Seamless Brand Footer */}
+      <footer className="relative z-10 border-t border-slate-900/[0.07] dark:border-white/[0.06] bg-white/50 dark:bg-[#03050A]/60 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <RouteLLMLogo size="sm" showTagline />
+          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            © {new Date().getFullYear()} ChanceTEK LLC · Multi-Tenant Enterprise AI Gateway
+          </p>
+        </div>
+      </footer>
+
       {/* Glassmorphic Authentication Modal */}
       {authOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 dark:bg-black/75 backdrop-blur-md">
@@ -584,12 +596,8 @@ const res = await client.chatCompletions({
               <X className="w-4 h-4" />
             </button>
 
-            <div className="flex items-center gap-2.5 mb-5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/35 via-cyan-400/35 to-violet-500/35 p-[1px] shadow-md shadow-indigo-500/15 shrink-0">
-                <div className="w-full h-full rounded-[11px] bg-white dark:bg-[#070B14] flex items-center justify-center">
-                  <RouteLLMMark className="w-6 h-6" />
-                </div>
-              </div>
+            <div className="flex items-center gap-3 mb-5">
+              <RouteLLMMark className="w-9 h-9 shrink-0 drop-shadow-[0_2px_10px_rgba(37,99,235,0.22)]" />
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
                   {mode === "signin" ? "Sign in to RouteLLM" : "Create Private Workspace"}
