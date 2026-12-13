@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { AuthGate } from "@/components/AuthGate";
 import { ConsoleShell } from "@/components/ConsoleShell";
+import { RouteLLMMark } from "@/components/RouteLLMLogo";
 import { getNavItemById } from "@/lib/navigation";
 import { OverviewView } from "@/components/views/OverviewView";
 import { AiGatewayView } from "@/components/views/AiGatewayView";
@@ -38,9 +39,9 @@ export default function HomePage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#03050A] future-grid-bg text-slate-600 dark:text-slate-300 flex flex-col items-center justify-center gap-4 text-xs font-mono">
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 via-cyan-500 to-emerald-400 p-[1px] animate-pulse shadow-lg shadow-indigo-500/20">
-          <div className="w-full h-full rounded-[15px] bg-white dark:bg-[#050811] flex items-center justify-center text-indigo-600 dark:text-cyan-300 font-display font-bold text-sm">
-            RL
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500/35 via-cyan-400/35 to-violet-500/35 p-[1px] animate-pulse shadow-lg shadow-indigo-500/20">
+          <div className="w-full h-full rounded-[15px] bg-white dark:bg-[#070B14] flex items-center justify-center">
+            <RouteLLMMark className="w-8 h-8" />
           </div>
         </div>
         <span className="tracking-wider text-slate-500 dark:text-slate-400">

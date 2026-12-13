@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { ThemeToggle } from "@/context/ThemeContext";
+import { RouteLLMLogo } from "@/components/RouteLLMLogo";
 import {
   NAV_GROUPS,
   NavItem,
@@ -180,21 +181,7 @@ export function ConsoleShell({
     <div className="flex flex-col h-full bg-white/90 dark:bg-[#050811]/90 backdrop-blur-2xl border-r border-slate-900/[0.08] dark:border-white/[0.06] transition-colors duration-200">
       {/* Brand Header */}
       <div className="px-4 h-16 border-b border-slate-900/[0.07] dark:border-white/[0.06] flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-cyan-500 to-emerald-400 p-[1px] shadow-md shadow-indigo-500/20">
-            <div className="w-full h-full rounded-[10px] bg-white dark:bg-[#050811] flex items-center justify-center">
-              <Layers className="w-4 h-4 text-indigo-600 dark:text-cyan-300" />
-            </div>
-          </div>
-          <div>
-            <p className="font-display text-sm font-semibold text-slate-950 dark:text-white tracking-tight">
-              Route<span className="text-indigo-600 dark:text-cyan-400">LLM</span>
-            </p>
-            <p className="text-[9.5px] font-mono uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
-              ChanceTEK Cloud
-            </p>
-          </div>
-        </div>
+        <RouteLLMLogo size="sm" subtitle="ChanceTEK Cloud" />
         <button
           type="button"
           onClick={() => setMobileOpen(false)}

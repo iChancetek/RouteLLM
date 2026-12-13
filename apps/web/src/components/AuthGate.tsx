@@ -9,7 +9,6 @@ import {
   Copy,
   Cpu,
   GitFork,
-  Layers,
   Lock,
   ShieldCheck,
   Sparkles,
@@ -20,6 +19,7 @@ import {
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { ThemeToggle } from "@/context/ThemeContext";
 import { NeuralRoutingCanvas } from "@/components/NeuralRoutingCanvas";
+import { RouteLLMLogo, RouteLLMMark } from "@/components/RouteLLMLogo";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ??
@@ -157,19 +157,10 @@ const res = await client.chatCompletions({
       <header className="sticky top-0 z-40 border-b border-slate-900/[0.07] dark:border-white/[0.06] bg-white/80 dark:bg-[#03050A]/75 backdrop-blur-2xl">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-cyan-500 to-emerald-400 p-[1px] shadow-md shadow-indigo-500/20">
-              <div className="w-full h-full rounded-[11px] bg-white dark:bg-[#050811] flex items-center justify-center">
-                <Layers className="w-4 h-4 text-indigo-600 dark:text-cyan-300" />
-              </div>
-            </div>
-            <div>
-              <span className="font-display text-base font-semibold tracking-tight text-slate-950 dark:text-white">
-                Route<span className="text-indigo-600 dark:text-cyan-400">LLM</span>
-              </span>
-              <span className="hidden sm:inline-block ml-2.5 px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.09] text-slate-600 dark:text-slate-300">
-                ChanceTEK Cloud
-              </span>
-            </div>
+            <RouteLLMLogo />
+            <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.09] text-slate-600 dark:text-slate-300">
+              ChanceTEK Cloud
+            </span>
           </div>
 
           <nav className="hidden md:flex items-center gap-7 text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -594,8 +585,10 @@ const res = await client.chatCompletions({
             </button>
 
             <div className="flex items-center gap-2.5 mb-5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 flex items-center justify-center text-white">
-                <Layers className="w-4 h-4" />
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/35 via-cyan-400/35 to-violet-500/35 p-[1px] shadow-md shadow-indigo-500/15 shrink-0">
+                <div className="w-full h-full rounded-[11px] bg-white dark:bg-[#070B14] flex items-center justify-center">
+                  <RouteLLMMark className="w-6 h-6" />
+                </div>
               </div>
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
