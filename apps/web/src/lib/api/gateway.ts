@@ -21,6 +21,8 @@ import {
   GovernancePolicyRecord,
   KnowledgeCollectionRecord,
   MarketplaceModelDetail,
+  McpServerRecord,
+  McpToolInvokeResponse,
   ModelFamily,
   ModelPromotionRecord,
   ModelRegistryEntry,
@@ -994,6 +996,58 @@ export const gatewayApi = {
   },
   deleteIntegration(token: string, tenantId: string, integrationId: string) {
     return request<void>(`/v1/integrations/${integrationId}`, {
+      method: "DELETE",
+      token,
+      tenantId,
+    });
+  },
+  // Central MCP Tool Gateway
+  listMcpServers(token: string, tenantId: string) {
+    return request<McpServerRecord[]>("/v1/mcp/servers", { token, tenantId });
+  },
+  registerMcpServer(
+    token: string,
+    tenantId: string,
+    payload: {
+      name: string;
+      description?: string;
+      endpointUrl: string;
+      transport?: "http_jsonrpc" | "sse";
+      apiKey?: string;
+      allowedTools?: string[];
+      allowedAgentIds?: string[];
+      rateLimitRpm?: number;
+    }
+  ) {
+    return request<McpServerRecord>("/v1/mcp/servers", {
+      method: "POST",
+      token,
+      tenantId,
+      body: payload,
+    });
+  },
+  discoverMcpTools(token: string, tenantId: string, serverId: string) {
+    return request<McpServerRecord>(`/v1/mcp/servers/${serverId}/discover`, {
+      method: "POST",
+      token,
+      tenantId,
+    });
+  },
+  invokeMcpTool(
+    token: string,
+    tenantId: string,
+    serverId: string,
+    payload: { toolName: string; arguments?: Record<string, unknown>; agentId?: string }
+  ) {
+    return request<McpToolInvokeResponse>(`/v1/mcp/servers/${serverId}/invoke`, {
+      method: "POST",
+      token,
+      tenantId,
+      body: payload,
+    });
+  },
+  deleteMcpServer(token: string, tenantId: string, serverId: string) {
+    return request<void>(`/v1/mcp/servers/${serverId}`, {
       method: "DELETE",
       token,
       tenantId,

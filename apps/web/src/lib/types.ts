@@ -874,3 +874,41 @@ export interface AdaptiveRecommendation {
   evidence: Record<string, unknown>;
   requiresHumanApproval: boolean;
 }
+
+export interface McpToolDescriptor {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpServerRecord {
+  serverId: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  endpointUrl: string;
+  transport: "http_jsonrpc" | "sse";
+  authHeaderName: string;
+  authSchemePrefix: string;
+  secretRef?: string | null;
+  maskedKey: string;
+  allowedTools: string[];
+  allowedAgentIds: string[];
+  discoveredTools: McpToolDescriptor[];
+  rateLimitRpm?: number | null;
+  enabled: boolean;
+  invocationsCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpToolInvokeResponse {
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  status: "succeeded" | "failed";
+  latencyMs: number;
+  result?: unknown;
+  error?: string | null;
+}

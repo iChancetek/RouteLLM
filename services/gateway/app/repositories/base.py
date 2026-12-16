@@ -10,6 +10,8 @@ from app.domain.enterprise import (
     AgentRecord,
     GovernancePolicyRecord,
     GovernancePolicyUpdateRequest,
+    McpServerRecord,
+    McpToolDescriptor,
     ObservabilityIntegrationRecord,
     PipelineCreateRequest,
     PipelineExecutionRecord,
@@ -774,5 +776,38 @@ class RouteLLMRepository(ABC):
         last_error: Optional[str] = None,
         clear_error: bool = False,
     ) -> Optional[ObservabilityIntegrationRecord]:
+        ...
+
+    # --- Central MCP Tool Gateway ---
+
+    @abstractmethod
+    def upsert_mcp_server(
+        self, tenant_id: str, actor_uid: str, record: McpServerRecord
+    ) -> McpServerRecord:
+        ...
+
+    @abstractmethod
+    def list_mcp_servers(self, tenant_id: str, limit: int = 50) -> List[McpServerRecord]:
+        ...
+
+    @abstractmethod
+    def get_mcp_server(self, tenant_id: str, server_id: str) -> Optional[McpServerRecord]:
+        ...
+
+    @abstractmethod
+    def delete_mcp_server(
+        self, tenant_id: str, actor_uid: str, server_id: str
+    ) -> Optional[McpServerRecord]:
+        ...
+
+    @abstractmethod
+    def record_mcp_invocation(
+        self,
+        tenant_id: str,
+        server_id: str,
+        *,
+        discovered_tools: Optional[List[McpToolDescriptor]] = None,
+        increment_invocations: bool = False,
+    ) -> Optional[McpServerRecord]:
         ...
 

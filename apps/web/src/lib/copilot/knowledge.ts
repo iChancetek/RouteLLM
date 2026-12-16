@@ -119,7 +119,7 @@ export const ROUTELLM_KNOWLEDGE_CATALOG: KnowledgeCatalogItem[] = [
     url: "https://routellm.us",
     tags: ["multi-tenant", "isolation", "rbac", "api keys", "hmac", "pii", "security", "organizations", "platform admin"],
     content:
-      "Every registered Firebase user gets an isolated Personal Tenant (`personal_{uid}`) and can create or join Organization Tenants (`org_{id}`) with role-based permissions (`owner`, `admin`, `developer`, `analyst`, `billing`, `viewer`). Every Firestore collection and Firebase Storage path is strictly scoped under `tenants/{tenantId}/...`. Because Firebase Admin SDK bypasses Firestore Security Rules, FastAPI independently verifies Firebase ID tokens (`check_revoked=True`), resolves tenant membership server-side, enforces RBAC permissions, and isolates every query and background job. API keys use `rllm_live_*` prefixes hashed with HMAC-SHA256 + Secret Manager pepper, supporting per-key scopes, allowed providers/models, RPM limits, and budget caps. Governance includes deterministic PII detection & redaction (email, SSN, phone, credit cards, API tokens), Privacy Lock, retention controls, and tenant data export.",
+      "Every registered Firebase user gets an isolated Personal Tenant (`personal_{uid}`) and can create or join Organization Tenants (`org_{id}`) with role-based permissions (`owner`, `admin`, `developer`, `analyst`, `billing`, `viewer`). Every Firestore collection and Firebase Storage path is strictly scoped under `tenants/{tenantId}/...`. Because Firebase Admin SDK bypasses Firestore Security Rules, FastAPI independently verifies Firebase ID tokens (`check_revoked=True`), resolves tenant membership server-side, enforces RBAC permissions, and isolates every query and background job. Virtual API keys use `rllm_live_*` prefixes hashed with HMAC-SHA256 + Secret Manager pepper, supporting per-key scopes, allowed providers/models, RPM limits, and budget caps. RouteLLM also includes a Central MCP Tool Gateway (`/v1/mcp/servers`, `/v1/mcp/servers/{id}/discover`, `/v1/mcp/servers/{id}/invoke`) to route virtual-key and agent traffic to MCP tools behind central allowlists, rate limits, and Firestore audit trails, plus 1-command self-hosting via `docker-compose.selfhost.yml` so keys and prompts stay inside your own infrastructure.",
   },
   {
     id: "routellm-30-modules",
@@ -269,8 +269,8 @@ async function queryFirestoreVectorKnowledge(
             typeof d.embedding?.toArray === "function"
               ? (d.embedding.toArray() as number[])
               : Array.isArray(d.embedding)
-              ? (d.embedding as number[])
-              : null;
+                ? (d.embedding as number[])
+                : null;
           if (!rawVec) continue;
           const sim = cosineSimilarity(embedding, rawVec);
           if (sim >= 0.25) {

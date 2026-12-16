@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   GitBranch,
   Play,
+  Plug,
   Plus,
+  RefreshCw,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -14,6 +16,8 @@ import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import {
   AgentRecord,
+  McpServerRecord,
+  McpToolInvokeResponse,
   PipelineExecutionRecord,
   PipelineRecord,
   RoutingProfile,
@@ -22,13 +26,22 @@ import {
 export function AgentsPipelinesView({
   initialTab = "agents",
 }: {
-  initialTab?: "agents" | "pipelines";
+  initialTab?: "agents" | "pipelines" | "mcp";
 }) {
   const { activeTenantId, permissions, getIdToken } = useAuthTenant();
-  const [tab, setTab] = useState<"agents" | "pipelines">(initialTab);
+  const [tab, setTab] = useState<"agents" | "pipelines" | "mcp">(initialTab);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [pipelines, setPipelines] = useState<PipelineRecord[]>([]);
   const [executions, setExecutions] = useState<PipelineExecutionRecord[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpKey, setMcpKey] = useState("");
+  const [mcpAllowedTools, setMcpAllowedTools] = useState("");
+  const [mcpRpm, setMcpRpm] = useState("60");
+  const [mcpInvokeToolName, setMcpInvokeToolName] = useState("");
+  const [mcpInvokeArgs, setMcpInvokeArgs] = useState("{}");
+  const [mcpLastResult, setMcpLastResult] = useState<McpToolInvokeResponse | null>(null);
 
   // Agent form
   const [agentName, setAgentName] = useState("");
@@ -61,14 +74,16 @@ export function AgentsPipelinesView({
     setError(null);
     try {
       const token = await getIdToken();
-      const [aList, pList, eList] = await Promise.all([
+      const [aList, pList, eList, mList] = await Promise.all([
         gatewayApi.listAgents(token, activeTenantId),
         gatewayApi.listPipelines(token, activeTenantId),
         gatewayApi.listPipelineExecutions(token, activeTenantId),
+        gatewayApi.listMcpServers(token, activeTenantId).catch(() => [] as McpServerRecord[]),
       ]);
       setAgents(aList);
       setPipelines(pList);
       setExecutions(eList);
+      setMcpServers(mList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load orchestration state.");
     }
@@ -214,29 +229,113 @@ export function AgentsPipelinesView({
     }
   }
 
+  async function handleRegisterMcp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeTenantId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.registerMcpServer(token, activeTenantId, {
+        name: mcpName,
+        endpointUrl: mcpUrl,
+        apiKey: mcpKey.trim() || undefined,
+        allowedTools: mcpAllowedTools
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        rateLimitRpm: Number(mcpRpm) || 60,
+      });
+      setMcpName("");
+      setMcpUrl("");
+      setMcpKey("");
+      setMcpAllowedTools("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to register MCP server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDiscoverMcp(serverId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.discoverMcpTools(token, activeTenantId, serverId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "MCP tools/list discovery failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleInvokeMcp(serverId: string) {
+    if (!activeTenantId || !mcpInvokeToolName.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const parsedArgs = JSON.parse(mcpInvokeArgs || "{}") as Record<string, unknown>;
+      const token = await getIdToken();
+      const res = await gatewayApi.invokeMcpTool(token, activeTenantId, serverId, {
+        toolName: mcpInvokeToolName.trim(),
+        arguments: parsedArgs,
+      });
+      setMcpLastResult(res);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "MCP tool invocation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteMcp(serverId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.deleteMcpServer(token, activeTenantId, serverId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete MCP server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-white">
-            Agent-Aware Routing & Multi-Agent Pipelines
+            Agents, Pipelines &amp; Central MCP Gateway
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Register isolated agent identities with model allowlists & budgets, and orchestrate
-            sequential, parallel, conditional, consensus, and human-approval workflows.
+            Register isolated agent identities, multi-agent HITL pipelines, and governed MCP tool
+            servers with virtual-key permissions, tool allowlists, and audit trails.
           </p>
         </div>
         <div className="flex gap-1.5 bg-obsidian-900 p-1 rounded-xl border border-slate-800 text-xs">
-          {(["agents", "pipelines"] as const).map((t) => (
+          {(
+            [
+              { id: "agents", label: "Agents" },
+              { id: "pipelines", label: "Pipelines" },
+              { id: "mcp", label: "MCP Gateway" },
+            ] as const
+          ).map((t) => (
             <button
-              key={t}
+              key={t.id}
               type="button"
-              onClick={() => setTab(t)}
-              className={`px-3 py-1.5 rounded-lg capitalize font-medium ${
-                tab === t ? "bg-indigo-500 text-white" : "text-slate-400 hover:text-white"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 rounded-lg font-medium ${
+                tab === t.id ? "bg-indigo-500 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
-              {t}
+              {t.label}
             </button>
           ))}
         </div>
@@ -552,6 +651,191 @@ export function AgentsPipelinesView({
                   )}
                 </div>
               ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "mcp" && (
+        <div className="space-y-4">
+          {canWrite && (
+            <form
+              onSubmit={handleRegisterMcp}
+              className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <Plug className="w-4 h-4 text-cyan-400" />
+                <h2 className="text-sm font-semibold text-white">
+                  Register MCP Server Behind Central Gateway
+                </h2>
+              </div>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={mcpName}
+                  onChange={(e) => setMcpName(e.target.value)}
+                  placeholder="Server name (e.g. Stripe MCP or Internal CRM)"
+                  className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                />
+                <input
+                  type="url"
+                  required
+                  value={mcpUrl}
+                  onChange={(e) => setMcpUrl(e.target.value)}
+                  placeholder="https://mcp.internal.example.com/rpc"
+                  className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
+                />
+                <input
+                  type="password"
+                  value={mcpKey}
+                  onChange={(e) => setMcpKey(e.target.value)}
+                  placeholder="Optional MCP auth token (stored in Secret Store)"
+                  className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
+                />
+                <input
+                  type="text"
+                  value={mcpAllowedTools}
+                  onChange={(e) => setMcpAllowedTools(e.target.value)}
+                  placeholder="Allowed tool names (comma-separated, blank = all)"
+                  className="sm:col-span-2 px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  value={mcpRpm}
+                  onChange={(e) => setMcpRpm(e.target.value)}
+                  placeholder="Rate limit RPM (60)"
+                  className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Register Governed MCP Server
+              </button>
+            </form>
+          )}
+
+          <div className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-3">
+            <h2 className="text-sm font-semibold text-white">
+              Registered MCP Tool Servers ({mcpServers.length})
+            </h2>
+            {mcpServers.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No MCP servers registered yet. Add any remote or private MCP JSON-RPC endpoint above
+                to enforce virtual-key permissions, tool allowlists, RPM limits, and Firestore audit
+                trails via <code className="text-cyan-300">POST /v1/mcp/servers/:id/invoke</code>.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {mcpServers.map((srv) => (
+                  <div
+                    key={srv.serverId}
+                    className="p-4 rounded-xl bg-obsidian-950 border border-slate-800 space-y-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-white font-semibold">
+                          {srv.name}{" "}
+                          <span className="font-mono text-[10px] text-cyan-400">
+                            ({srv.serverId})
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                          {srv.endpointUrl} · auth: {srv.maskedKey} · RPM: {srv.rateLimitRpm ?? 60} ·
+                          calls: {srv.invocationsCount}
+                          {srv.allowedTools.length > 0
+                            ? ` · allowed tools: ${srv.allowedTools.join(", ")}`
+                            : ""}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {canWrite && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDiscoverMcp(srv.serverId)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Discover Tools
+                          </button>
+                        )}
+                        {canWrite && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteMcp(srv.serverId)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {srv.discoveredTools.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {srv.discoveredTools.map((t) => (
+                          <button
+                            key={t.name}
+                            type="button"
+                            onClick={() => setMcpInvokeToolName(t.name)}
+                            className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-[10.5px]"
+                            title={t.description}
+                          >
+                            {t.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {canInvoke && (
+                      <div className="grid sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
+                        <input
+                          type="text"
+                          value={mcpInvokeToolName}
+                          onChange={(e) => setMcpInvokeToolName(e.target.value)}
+                          placeholder="Tool name (e.g. search_docs)"
+                          className="px-2.5 py-1.5 rounded-lg bg-obsidian-900 border border-slate-700 text-xs text-white font-mono"
+                        />
+                        <input
+                          type="text"
+                          value={mcpInvokeArgs}
+                          onChange={(e) => setMcpInvokeArgs(e.target.value)}
+                          placeholder='{"query": "routellm"}'
+                          className="px-2.5 py-1.5 rounded-lg bg-obsidian-900 border border-slate-700 text-xs text-white font-mono"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !mcpInvokeToolName.trim()}
+                          onClick={() => void handleInvokeMcp(srv.serverId)}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                        >
+                          <Play className="w-3 h-3" />
+                          Invoke MCP Tool
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mcpLastResult && (
+              <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 text-xs font-mono">
+                <p className="text-emerald-300 mb-1">
+                  MCP Result ({mcpLastResult.serverName} / {mcpLastResult.toolName} ·{" "}
+                  {mcpLastResult.latencyMs} ms · {mcpLastResult.status})
+                </p>
+                <pre className="text-slate-300 whitespace-pre-wrap overflow-x-auto text-[11px]">
+                  {JSON.stringify(mcpLastResult.result ?? mcpLastResult.error, null, 2)}
+                </pre>
+              </div>
             )}
           </div>
         </div>

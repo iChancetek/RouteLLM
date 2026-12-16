@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
+from app.core.config import get_settings
 from app.core.secrets import SecretStore
 from app.domain.gateway import (
     ChatCompletionChoice,
@@ -695,134 +696,166 @@ class UnifiedGatewayService:
             req_for_candidate = canonical_template.model_copy(update={"model": entry.model_id})
             secret = self._resolve_secret(conn)
             adapter = self._adapter_factory.get_adapter(conn)
+            retries_used = 0
+            # Automatic bounded retry on transient 429/timeout/5xx hiccups on sole or last deployment
+            max_local_retries = 1 if idx == len(chain) - 1 else 0
+            resp = None
 
-            try:
-                with start_genai_span(
-                    "routellm.provider.invoke",
-                    tenant_id=principal.tenant_id,
-                    request_id=canonical_template.metadata.get("request_id", "invoke"),
-                    attributes={
-                        "gen_ai.system": conn.serving_provider.value,
-                        "gen_ai.request.model": entry.model_id,
-                        "routellm.model_family": entry.model_family.value,
-                        "routellm.routing.mode": decision.mode,
-                    },
-                ) as span:
-                    resp = await adapter.invoke(conn, secret, req_for_candidate)
-                    span.set_attribute("gen_ai.usage.input_tokens", resp.usage.input_tokens)
-                    span.set_attribute("gen_ai.usage.output_tokens", resp.usage.output_tokens)
-                    tps = compute_tps(resp.usage.output_tokens, resp.latency_ms)
-                    if tps is not None:
-                        span.set_attribute("routellm.tps", tps)
-                self._circuits.record_success(
-                    principal.tenant_id,
-                    conn.connection_id,
-                    conn.serving_provider,
-                    entry.model_id,
-                    latency_ms=resp.latency_ms,
-                )
-
-                # Stage 4 Cascading Routing: validate cheap/fast model quality and escalate if weak/uncertain
-                if (
-                    decision.strategy == RoutingStrategy.CASCADING
-                    and idx == 0
-                    and len(chain) >= 2
-                ):
-                    min_q = plan.policy.cascade_min_quality_score if plan.policy else 0.70
-                    passed, q_score, q_reasons = evaluate_response_quality(
-                        request=req_for_candidate,
-                        response_text=resp.content,
-                        finish_reason=resp.finish_reason,
-                        analysis=plan.prompt_analysis,
-                        min_quality_score=min_q,
+            while True:
+                try:
+                    with start_genai_span(
+                        "routellm.provider.invoke",
+                        tenant_id=principal.tenant_id,
+                        request_id=canonical_template.metadata.get("request_id", "invoke"),
+                        attributes={
+                            "gen_ai.system": conn.serving_provider.value,
+                            "gen_ai.request.model": entry.model_id,
+                            "routellm.model_family": entry.model_family.value,
+                            "routellm.routing.mode": decision.mode,
+                            "routellm.retry_attempt": retries_used,
+                        },
+                    ) as span:
+                        resp = await adapter.invoke(conn, secret, req_for_candidate)
+                        span.set_attribute("gen_ai.usage.input_tokens", resp.usage.input_tokens)
+                        span.set_attribute("gen_ai.usage.output_tokens", resp.usage.output_tokens)
+                        tps = compute_tps(resp.usage.output_tokens, resp.latency_ms)
+                        if tps is not None:
+                            span.set_attribute("routellm.tps", tps)
+                    break
+                except ProviderExecutionError as exc:
+                    is_transient = exc.retryable or exc.kind.value in (
+                        "rate_limit",
+                        "timeout",
+                        "server_error",
+                        "network_error",
                     )
-                    if not passed:
-                        next_conn, next_entry = chain[1]
-                        decision.cascade_events.append(
-                            CascadeEvent(
-                                initialConnectionId=conn.connection_id,
-                                initialProvider=conn.serving_provider,
-                                initialModelId=entry.model_id,
-                                escalated=True,
-                                escalatedToConnectionId=next_conn.connection_id,
-                                escalatedToProvider=next_conn.serving_provider,
-                                escalatedToModelId=next_entry.model_id,
-                                qualityScore=q_score,
-                                qualityPassed=False,
-                                validationReasons=q_reasons,
-                            )
+                    if is_transient and retries_used < max_local_retries:
+                        retries_used += 1
+                        backoff = (
+                            0.0
+                            if get_settings().environment == "test"
+                            else min(exc.retry_after_seconds or (0.25 * retries_used), 1.5)
                         )
+                        if backoff > 0:
+                            await asyncio.sleep(backoff)
                         continue
+                    last_exc = exc
+                    self._circuits.record_failure(
+                        principal.tenant_id,
+                        conn.connection_id,
+                        conn.serving_provider,
+                        entry.model_id,
+                        error_kind=exc.kind.value,
+                        retryable=exc.retryable,
+                    )
+                    can_failover = (
+                        exc.retryable
+                        or exc.kind.value
+                        in ("auth_error", "network_error", "timeout", "server_error", "rate_limit")
+                    ) and (idx + 1 < len(chain))
+                    if not can_failover:
+                        raise last_exc
+                    next_conn, next_entry = chain[idx + 1]
+                    scope = (
+                        "same_provider"
+                        if next_conn.serving_provider == conn.serving_provider
+                        else "cross_provider"
+                    )
+                    decision.fallback_events.append(
+                        FallbackEvent(
+                            fromConnectionId=conn.connection_id,
+                            fromProvider=conn.serving_provider,
+                            fromModelId=entry.model_id,
+                            toConnectionId=next_conn.connection_id,
+                            toProvider=next_conn.serving_provider,
+                            toModelId=next_entry.model_id,
+                            fallbackScope=scope,
+                            errorKind=exc.kind.value,
+                            reason=exc.message,
+                        )
+                    )
+                    resp = None
+                    break
+
+            if resp is None:
+                continue
+
+            self._circuits.record_success(
+                principal.tenant_id,
+                conn.connection_id,
+                conn.serving_provider,
+                entry.model_id,
+                latency_ms=resp.latency_ms,
+            )
+
+            # Stage 4 Cascading Routing: validate cheap/fast model quality and escalate if weak/uncertain
+            if (
+                decision.strategy == RoutingStrategy.CASCADING
+                and idx == 0
+                and len(chain) >= 2
+            ):
+                min_q = plan.policy.cascade_min_quality_score if plan.policy else 0.70
+                passed, q_score, q_reasons = evaluate_response_quality(
+                    request=req_for_candidate,
+                    response_text=resp.content,
+                    finish_reason=resp.finish_reason,
+                    analysis=plan.prompt_analysis,
+                    min_quality_score=min_q,
+                )
+                if not passed:
+                    next_conn, next_entry = chain[1]
                     decision.cascade_events.append(
                         CascadeEvent(
                             initialConnectionId=conn.connection_id,
                             initialProvider=conn.serving_provider,
                             initialModelId=entry.model_id,
-                            escalated=False,
+                            escalated=True,
+                            escalatedToConnectionId=next_conn.connection_id,
+                            escalatedToProvider=next_conn.serving_provider,
+                            escalatedToModelId=next_entry.model_id,
                             qualityScore=q_score,
-                            qualityPassed=True,
-                            validationReasons=[],
+                            qualityPassed=False,
+                            validationReasons=q_reasons,
                         )
                     )
-
-                decision.selected_connection_id = conn.connection_id
-                decision.selected_serving_provider = conn.serving_provider
-                decision.selected_model_id = entry.model_id
-                decision.selected_model_family = entry.model_family
-                if decision.pipeline_stages:
-                    decision.pipeline_stages[-1] = {
-                        "stage": 4,
-                        "name": "Execute, Validate & Fallback",
-                        "status": "completed",
-                        "summary": (
-                            f"Served by {conn.serving_provider.value}/{entry.model_id} in {resp.latency_ms:.0f} ms"
-                            + (
-                                f" (escalated from {decision.cascade_events[0].initial_model_id})"
-                                if decision.cascade_events and decision.cascade_events[0].escalated
-                                else ""
-                            )
-                            + (
-                                f" ({len(decision.fallback_events)} fallback(s))"
-                                if decision.fallback_events
-                                else ""
-                            )
-                        ),
-                    }
-                return resp, conn, entry, decision
-            except ProviderExecutionError as exc:
-                last_exc = exc
-                self._circuits.record_failure(
-                    principal.tenant_id,
-                    conn.connection_id,
-                    conn.serving_provider,
-                    entry.model_id,
-                    error_kind=exc.kind.value,
-                    retryable=exc.retryable,
-                )
-                can_failover = (
-                    exc.retryable or exc.kind.value in ("auth_error", "network_error", "timeout", "server_error", "rate_limit")
-                ) and (idx + 1 < len(chain))
-                if not can_failover:
-                    break
-                next_conn, next_entry = chain[idx + 1]
-                scope = (
-                    "same_provider"
-                    if next_conn.serving_provider == conn.serving_provider
-                    else "cross_provider"
-                )
-                decision.fallback_events.append(
-                    FallbackEvent(
-                        fromConnectionId=conn.connection_id,
-                        fromProvider=conn.serving_provider,
-                        fromModelId=entry.model_id,
-                        toConnectionId=next_conn.connection_id,
-                        toProvider=next_conn.serving_provider,
-                        toModelId=next_entry.model_id,
-                        fallbackScope=scope,
-                        errorKind=exc.kind.value,
-                        reason=exc.message,
+                    continue
+                decision.cascade_events.append(
+                    CascadeEvent(
+                        initialConnectionId=conn.connection_id,
+                        initialProvider=conn.serving_provider,
+                        initialModelId=entry.model_id,
+                        escalated=False,
+                        qualityScore=q_score,
+                        qualityPassed=True,
+                        validationReasons=[],
                     )
                 )
+
+            decision.selected_connection_id = conn.connection_id
+            decision.selected_serving_provider = conn.serving_provider
+            decision.selected_model_id = entry.model_id
+            decision.selected_model_family = entry.model_family
+            if decision.pipeline_stages:
+                decision.pipeline_stages[-1] = {
+                    "stage": 4,
+                    "name": "Execute, Validate & Fallback",
+                    "status": "completed",
+                    "summary": (
+                        f"Served by {conn.serving_provider.value}/{entry.model_id} in {resp.latency_ms:.0f} ms"
+                        + (f" ({retries_used} retry)" if retries_used else "")
+                        + (
+                            f" (escalated from {decision.cascade_events[0].initial_model_id})"
+                            if decision.cascade_events and decision.cascade_events[0].escalated
+                            else ""
+                        )
+                        + (
+                            f" ({len(decision.fallback_events)} fallback(s))"
+                            if decision.fallback_events
+                            else ""
+                        )
+                    ),
+                }
+            return resp, conn, entry, decision
 
         assert last_exc is not None
         raise last_exc

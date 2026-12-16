@@ -19,6 +19,7 @@ from app.api.v1 import (
     health,
     integrations,
     intelligence,
+    mcp,
     models,
     orchestration,
     overview,
@@ -148,6 +149,7 @@ def create_app(
     application.include_router(rag.router, prefix=v1_prefix)
     application.include_router(studio.router, prefix=v1_prefix)
     application.include_router(orchestration.router, prefix=v1_prefix)
+    application.include_router(mcp.router, prefix=v1_prefix)
     application.include_router(governance.router, prefix=v1_prefix)
     application.include_router(integrations.router, prefix=v1_prefix)
 

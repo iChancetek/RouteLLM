@@ -11,6 +11,8 @@ from app.domain.enterprise import (
     AgentRecord,
     GovernancePolicyRecord,
     GovernancePolicyUpdateRequest,
+    McpServerRecord,
+    McpToolDescriptor,
     ObservabilityIntegrationRecord,
     PipelineCreateRequest,
     PipelineExecutionRecord,
@@ -144,6 +146,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         self.pipeline_executions: Dict[str, Dict[str, PipelineExecutionRecord]] = {}
         self.governance_policies: Dict[str, GovernancePolicyRecord] = {}
         self.integrations: Dict[str, Dict[str, ObservabilityIntegrationRecord]] = {}
+        self.mcp_servers: Dict[str, Dict[str, McpServerRecord]] = {}
 
     def bootstrap_user(self, user: AuthenticatedUser) -> BootstrapResponse:
         personal_id = f"personal_{user.uid}"
@@ -1731,5 +1734,66 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             upd["last_error"] = last_error
         updated = existing.model_copy(update=upd)
         self.integrations[tenant_id][integration_id] = updated
+        return updated
+
+    # --- Central MCP Tool Gateway ---
+
+    def upsert_mcp_server(
+        self, tenant_id: str, actor_uid: str, record: McpServerRecord
+    ) -> McpServerRecord:
+        self.mcp_servers.setdefault(tenant_id, {})[record.server_id] = record
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "mcp_server.upserted",
+            "mcp_server",
+            record.server_id,
+            {"name": record.name, "endpointUrl": record.endpoint_url},
+        )
+        return record
+
+    def list_mcp_servers(self, tenant_id: str, limit: int = 50) -> List[McpServerRecord]:
+        items = list(self.mcp_servers.get(tenant_id, {}).values())
+        items.sort(key=lambda x: x.updated_at, reverse=True)
+        return items[:limit]
+
+    def get_mcp_server(self, tenant_id: str, server_id: str) -> Optional[McpServerRecord]:
+        return self.mcp_servers.get(tenant_id, {}).get(server_id)
+
+    def delete_mcp_server(
+        self, tenant_id: str, actor_uid: str, server_id: str
+    ) -> Optional[McpServerRecord]:
+        bucket = self.mcp_servers.get(tenant_id, {})
+        existing = bucket.pop(server_id, None)
+        if existing is None:
+            return None
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "mcp_server.deleted",
+            "mcp_server",
+            server_id,
+            {"name": existing.name},
+        )
+        return existing
+
+    def record_mcp_invocation(
+        self,
+        tenant_id: str,
+        server_id: str,
+        *,
+        discovered_tools: Optional[List[McpToolDescriptor]] = None,
+        increment_invocations: bool = False,
+    ) -> Optional[McpServerRecord]:
+        existing = self.mcp_servers.get(tenant_id, {}).get(server_id)
+        if existing is None:
+            return None
+        upd: Dict[str, Any] = {"updated_at": utc_now()}
+        if discovered_tools is not None:
+            upd["discovered_tools"] = discovered_tools
+        if increment_invocations:
+            upd["invocations_count"] = existing.invocations_count + 1
+        updated = existing.model_copy(update=upd)
+        self.mcp_servers[tenant_id][server_id] = updated
         return updated
 

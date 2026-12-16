@@ -15,6 +15,8 @@ from app.domain.enterprise import (
     AgentRecord,
     GovernancePolicyRecord,
     GovernancePolicyUpdateRequest,
+    McpServerRecord,
+    McpToolDescriptor,
     ObservabilityIntegrationRecord,
     PipelineCreateRequest,
     PipelineExecutionRecord,
@@ -2440,6 +2442,81 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             upd["last_error"] = None
         elif last_error is not None:
             upd["last_error"] = last_error
+        updated = existing.model_copy(update=upd)
+        ref.set(updated.model_dump(by_alias=True))
+        return updated
+
+    # --- Central MCP Tool Gateway ---
+
+    def upsert_mcp_server(
+        self, tenant_id: str, actor_uid: str, record: McpServerRecord
+    ) -> McpServerRecord:
+        self._tenant_ref(tenant_id).collection("mcpServers").document(record.server_id).set(
+            record.model_dump(by_alias=True)
+        )
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "mcp_server.upserted",
+            "mcp_server",
+            record.server_id,
+            {"name": record.name, "endpointUrl": record.endpoint_url},
+        )
+        return record
+
+    def list_mcp_servers(self, tenant_id: str, limit: int = 50) -> List[McpServerRecord]:
+        docs = (
+            self._tenant_ref(tenant_id)
+            .collection("mcpServers")
+            .order_by("updatedAt", direction=firestore.Query.DESCENDING)
+            .limit(_clamp_limit(limit))
+            .stream()
+        )
+        return [McpServerRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
+
+    def get_mcp_server(self, tenant_id: str, server_id: str) -> Optional[McpServerRecord]:
+        snap = self._tenant_ref(tenant_id).collection("mcpServers").document(server_id).get()
+        if not snap.exists:
+            return None
+        return McpServerRecord.model_validate(snap.to_dict())
+
+    def delete_mcp_server(
+        self, tenant_id: str, actor_uid: str, server_id: str
+    ) -> Optional[McpServerRecord]:
+        ref = self._tenant_ref(tenant_id).collection("mcpServers").document(server_id)
+        snap = ref.get()
+        if not snap.exists:
+            return None
+        existing = McpServerRecord.model_validate(snap.to_dict())
+        ref.delete()
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "mcp_server.deleted",
+            "mcp_server",
+            server_id,
+            {"name": existing.name},
+        )
+        return existing
+
+    def record_mcp_invocation(
+        self,
+        tenant_id: str,
+        server_id: str,
+        *,
+        discovered_tools: Optional[List[McpToolDescriptor]] = None,
+        increment_invocations: bool = False,
+    ) -> Optional[McpServerRecord]:
+        ref = self._tenant_ref(tenant_id).collection("mcpServers").document(server_id)
+        snap = ref.get()
+        if not snap.exists:
+            return None
+        existing = McpServerRecord.model_validate(snap.to_dict())
+        upd: Dict[str, Any] = {"updated_at": utc_now()}
+        if discovered_tools is not None:
+            upd["discovered_tools"] = discovered_tools
+        if increment_invocations:
+            upd["invocations_count"] = existing.invocations_count + 1
         updated = existing.model_copy(update=upd)
         ref.set(updated.model_dump(by_alias=True))
         return updated

@@ -1,0 +1,63 @@
+# RouteLLM Turnkey Self-Hosting Stack
+# Runs both the FastAPI AI/MCP Gateway and Next.js Web Console inside your own infrastructure
+# so your API keys, virtual keys, MCP tool tokens, and prompts stay inside your environment.
+#
+# Quickstart:
+#   docker compose -f docker-compose.selfhost.yml up -d --build
+#
+# With local private open-weight LLM server (Ollama OpenAI-compatible endpoint):
+#   docker compose -f docker-compose.selfhost.yml --profile local-llm up -d --build
+
+services:
+  routellm-gateway:
+    build:
+      context: ./services/gateway
+      dockerfile: Dockerfile
+    container_name: routellm-gateway
+    restart: unless-stopped
+    ports:
+      - "${ROUTELLM_GATEWAY_PORT:-8000}:8080"
+    env_file:
+      - .env.local
+    environment:
+      PORT: "8080"
+      ROUTELLM_ENV: "${ROUTELLM_ENV:-production}"
+      ROUTELLM_USE_GCP_SECRET_MANAGER: "${ROUTELLM_USE_GCP_SECRET_MANAGER:-false}"
+      ROUTELLM_CORS_ORIGINS: "${ROUTELLM_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  routellm-web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: routellm-web
+    restart: unless-stopped
+    depends_on:
+      routellm-gateway:
+        condition: service_healthy
+    ports:
+      - "${ROUTELLM_WEB_PORT:-3000}:3000"
+    env_file:
+      - .env.local
+    environment:
+      NEXT_PUBLIC_GATEWAY_URL: "${NEXT_PUBLIC_GATEWAY_URL:-http://localhost:8000}"
+      ROUTELLM_BASE_URL: "http://routellm-gateway:8080/v1"
+
+  # Optional private open-weight inference server for 100% air-gapped / PII Privacy Lock routing
+  local-llm:
+    image: ollama/ollama:latest
+    container_name: routellm-local-llm
+    profiles: ["local-llm"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - routellm_ollama_models:/root/.ollama
+
+volumes:
+  routellm_ollama_models:
+

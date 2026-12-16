@@ -225,3 +225,79 @@ class AdaptiveRecommendation(BaseModel):
     evidence: Dict[str, Any] = Field(default_factory=dict)
     requires_human_approval: bool = Field(default=True, alias="requiresHumanApproval")
 
+
+# =============================================================================
+# Central MCP Tool Gateway — Governed Model Context Protocol Routing
+# =============================================================================
+
+
+class McpToolDescriptor(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    description: str = ""
+    input_schema: Dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
+
+
+class McpServerCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str = Field(min_length=2, max_length=100)
+    description: str = Field(default="", max_length=500)
+    endpoint_url: str = Field(min_length=8, max_length=500, alias="endpointUrl")
+    transport: Literal["http_jsonrpc", "sse"] = "http_jsonrpc"
+    auth_header_name: str = Field(default="Authorization", alias="authHeaderName")
+    auth_scheme_prefix: str = Field(default="Bearer ", alias="authSchemePrefix")
+    api_key: Optional[str] = Field(default=None, alias="apiKey")
+    allowed_tools: List[str] = Field(default_factory=list, alias="allowedTools")
+    allowed_agent_ids: List[str] = Field(default_factory=list, alias="allowedAgentIds")
+    rate_limit_rpm: Optional[int] = Field(default=60, ge=1, le=6000, alias="rateLimitRpm")
+    enabled: bool = True
+
+
+class McpServerRecord(BaseModel):
+    """Firestore record for a governed MCP server behind the central RouteLLM gateway."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    server_id: str = Field(alias="serverId")
+    tenant_id: str = Field(alias="tenantId")
+    name: str
+    description: str = ""
+    endpoint_url: str = Field(alias="endpointUrl")
+    transport: Literal["http_jsonrpc", "sse"] = "http_jsonrpc"
+    auth_header_name: str = Field(default="Authorization", alias="authHeaderName")
+    auth_scheme_prefix: str = Field(default="Bearer ", alias="authSchemePrefix")
+    secret_ref: Optional[str] = Field(default=None, alias="secretRef")
+    masked_key: str = Field(default="none", alias="maskedKey")
+    allowed_tools: List[str] = Field(default_factory=list, alias="allowedTools")
+    allowed_agent_ids: List[str] = Field(default_factory=list, alias="allowedAgentIds")
+    discovered_tools: List[McpToolDescriptor] = Field(default_factory=list, alias="discoveredTools")
+    rate_limit_rpm: Optional[int] = Field(default=60, alias="rateLimitRpm")
+    enabled: bool = True
+    invocations_count: int = Field(default=0, alias="invocationsCount")
+    created_by: str = Field(alias="createdBy")
+    created_at: datetime = Field(default_factory=utc_now, alias="createdAt")
+    updated_at: datetime = Field(default_factory=utc_now, alias="updatedAt")
+
+
+class McpToolInvokeRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    tool_name: str = Field(min_length=1, max_length=150, alias="toolName")
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    agent_id: Optional[str] = Field(default=None, alias="agentId")
+
+
+class McpToolInvokeResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    server_id: str = Field(alias="serverId")
+    server_name: str = Field(alias="serverName")
+    tool_name: str = Field(alias="toolName")
+    status: Literal["succeeded", "failed"] = "succeeded"
+    latency_ms: float = Field(alias="latencyMs")
+    result: Any = None
+    error: Optional[str] = None
+
+
