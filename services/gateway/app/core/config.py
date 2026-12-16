@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     cors_origins_raw: str = Field(
         default=(
             "https://routellm.us,https://www.routellm.us,"
+            "https://ichancetek.com,https://www.ichancetek.com,"
             "https://routellm--routellm221.us-east4.hosted.app,"
             "https://routellm221.web.app,https://routellm221.firebaseapp.com,"
             "http://localhost:3000,http://127.0.0.1:3000"
@@ -67,7 +68,11 @@ class Settings(BaseSettings):
         alias="ROUTELLM_CORS_ORIGINS",
     )
     cors_origin_regex: str | None = Field(
-        default=r"^https://([a-z0-9-]+\.)?routellm\.us$|^https://[a-z0-9-]+--routellm221\.[a-z0-9-]+\.hosted\.app$",
+        default=(
+            r"^https://([a-z0-9-]+\.)?routellm\.us$"
+            r"|^https://([a-z0-9-]+\.)?ichancetek\.com$"
+            r"|^https://[a-z0-9-]+--routellm221\.[a-z0-9-]+\.hosted\.app$"
+        ),
         alias="ROUTELLM_CORS_ORIGIN_REGEX",
     )
     platform_admin_emails_raw: str = Field(

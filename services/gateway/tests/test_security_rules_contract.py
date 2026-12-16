@@ -35,8 +35,10 @@ def test_firestore_indexes_valid_json_and_include_vector_and_ttl():
         for idx in raw["indexes"]
         if any("vectorConfig" in f for f in idx.get("fields", []))
     ]
-    assert len(vector_indexes) == 1
-    assert vector_indexes[0]["collectionGroup"] == "chunks"
+    assert len(vector_indexes) >= 2
+    vector_collections = {idx["collectionGroup"] for idx in vector_indexes}
+    assert "chunks" in vector_collections
+    assert "platform_copilot_knowledge" in vector_collections
     ttl_fields = [fo["fieldPath"] for fo in raw.get("fieldOverrides", []) if fo.get("ttl")]
     assert "expiresAt" in ttl_fields
 

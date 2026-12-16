@@ -170,3 +170,40 @@ def test_edge_origin_secret_and_payload_size_guards():
     )
     assert oversized.status_code == 413
 
+
+def test_cors_allows_ichancetek_and_routellm_origins():
+    app = create_app(
+        repository=InMemoryRouteLLMRepository(),
+        token_verifier=verifier,
+        secret_store=LocalEncryptedSecretStore("edge-cors-test"),
+        settings=Settings(ROUTELLM_ENV="production", FIREBASE_PROJECT_ID="routellm221"),
+    )
+    c = TestClient(app)
+
+    for origin in (
+        "https://ichancetek.com",
+        "https://www.ichancetek.com",
+        "https://app.ichancetek.com",
+        "https://routellm.us",
+    ):
+        res = c.options(
+            "/v1/chat/completions",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert res.status_code == 200
+        assert res.headers.get("access-control-allow-origin") == origin
+
+    blocked = c.options(
+        "/v1/chat/completions",
+        headers={
+            "Origin": "https://evil-domain.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert blocked.headers.get("access-control-allow-origin") is None
+
+
