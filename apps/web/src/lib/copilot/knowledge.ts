@@ -1,6 +1,6 @@
 import { getFirestoreAdmin } from "./firestore-admin";
 import { getCopilotModels } from "./model-router";
-import { getOpenAiClient, hasLiveOpenAiKey } from "./openai-client";
+import { getCopilotGatewayClient, hasLiveInferenceKey } from "./openai-client";
 
 export type KnowledgeDomain =
   | "overview"
@@ -189,10 +189,10 @@ function lexicalScore(query: string, item: KnowledgeCatalogItem, domains: string
 }
 
 async function embedQuery1536(query: string): Promise<number[] | null> {
-  if (!hasLiveOpenAiKey()) return null;
+  if (!hasLiveInferenceKey()) return null;
   try {
     const models = getCopilotModels();
-    const client = getOpenAiClient();
+    const client = getCopilotGatewayClient();
     const res = await client.embeddings.create({
       model: models.embeddings,
       input: query.slice(0, 6000),
@@ -222,7 +222,7 @@ async function queryFirestoreVectorKnowledge(
   query: string,
   topK = 5
 ): Promise<FirestoreVectorHit[]> {
-  if (!hasLiveOpenAiKey()) return [];
+  if (!hasLiveInferenceKey()) return [];
 
   const db = await getFirestoreAdmin();
   if (!db) return [];
@@ -303,13 +303,13 @@ export async function seedFirestoreCopilotKnowledge(): Promise<{
   skipped: boolean;
 }> {
   const db = await getFirestoreAdmin();
-  if (!db || !hasLiveOpenAiKey()) {
+  if (!db || !hasLiveInferenceKey()) {
     return { seeded: 0, skipped: true };
   }
 
   const fsMod = await import("firebase-admin/firestore");
   const models = getCopilotModels();
-  const client = getOpenAiClient();
+  const client = getCopilotGatewayClient();
 
   const embRes = await client.embeddings.create({
     model: models.embeddings,

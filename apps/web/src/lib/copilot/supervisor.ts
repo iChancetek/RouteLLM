@@ -13,7 +13,7 @@ import {
   resolveResponsesFallbackChain,
 } from "./model-router";
 import { withWyresSpan } from "./observability";
-import { getOpenAiClient, hasLiveOpenAiKey } from "./openai-client";
+import { getCopilotGatewayClient, hasLiveInferenceKey } from "./openai-client";
 import { wrapUntrustedBlock } from "./security";
 import { isLiveWebSearchConfigured, runLiveWebSearch } from "./web-search";
 
@@ -269,10 +269,10 @@ async function routeIntentWithNlp(
   forceWebSearch?: boolean
 ): Promise<RouterDecision> {
   const fallback = deterministicRouteFallback(message, hasImage, forceWebSearch);
-  if (!hasLiveOpenAiKey()) return fallback;
+  if (!hasLiveInferenceKey()) return fallback;
 
   const models = getCopilotModels();
-  const client = getOpenAiClient();
+  const client = getCopilotGatewayClient();
 
   const routerPrompt = `Analyze the user's message and conversation context and return a strict JSON object selecting 1 to 3 RouteLLM specialist agents.
 Available agent IDs:
@@ -354,7 +354,7 @@ async function runSpecialistAgent(
 ): Promise<{ agentId: SpecialistAgentId; analysis: string }> {
   const def = SPECIALIST_AGENTS[agentId];
   const models = getCopilotModels();
-  const client = getOpenAiClient();
+  const client = getCopilotGatewayClient();
 
   const chosenModel = imageDataUri
     ? models.vision_multimodal
@@ -487,7 +487,7 @@ export async function* runCopilotSupervisorStream(
   };
 
   // Offline / Missing Key Graceful Answer
-  if (!hasLiveOpenAiKey()) {
+  if (!hasLiveInferenceKey()) {
     const fallbackAnswer = [
       "**RouteLLM AI Copilot (Local Knowledge Mode — `OPENAI_API_KEY` not set on server)**\n",
       "Here is the grounded answer from RouteLLM's authoritative platform catalog:\n",
@@ -585,7 +585,7 @@ Strict Grounding & Safety Rules:
       ]
     : synthesisUserText;
 
-  const client = getOpenAiClient();
+  const client = getCopilotGatewayClient();
   const primarySynthModel = hasImage
     ? models.vision_multimodal
     : route.agents.some((a) => SPECIALIST_AGENTS[a].usesTechnicalAnalystModel) &&

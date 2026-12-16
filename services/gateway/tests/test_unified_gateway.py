@@ -338,3 +338,58 @@ def test_gateway_api_key_restrictions_and_cross_tenant_isolation(gateway_env):
     assert c.get(f"/v1/requests/{alice_req_id}", headers=hdr(bob_key)).status_code == 404
     assert c.get("/v1/usage", headers=hdr(bob_key)).json() == []
 
+
+def test_responses_sse_streaming_vision_and_json_format(gateway_env):
+    c: TestClient = gateway_env["client"]
+    akey = gateway_env["alice_key"]
+
+    # 1. /v1/responses SSE streaming emits OpenAI Responses API events (response.output_text.delta + response.completed)
+    with c.stream(
+        "POST",
+        "/v1/responses",
+        headers=hdr(akey),
+        json={
+            "model": "anthropic/claude-sonnet-4-20250514",
+            "stream": True,
+            "instructions": "Be helpful.",
+            "input": "Stream via Responses API",
+        },
+    ) as stream_res:
+        assert stream_res.status_code == 200
+        assert "text/event-stream" in stream_res.headers["content-type"]
+        raw_sse = "".join(stream_res.iter_text())
+    assert "event: response.created" in raw_sse
+    assert "event: response.output_text.delta" in raw_sse
+    assert "Claude SSE" in raw_sse
+    assert "event: response.completed" in raw_sse
+
+    # 2. /v1/responses Vision input_image + text.format JSON mode translation
+    r_json_vis = c.post(
+        "/v1/responses",
+        headers=hdr(akey),
+        json={
+            "model": "openai/gpt-4o-mini",
+            "instructions": "Return JSON describing the screenshot.",
+            "text": {"format": {"type": "json_object"}},
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Inspect this JSON payload"},
+                        {
+                            "type": "input_image",
+                            "image_url": "data:image/jpeg;base64,ZmFrZQ==",
+                            "detail": "high",
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+    assert r_json_vis.status_code == 200, r_json_vis.text
+    body = r_json_vis.json()
+    assert body["output_text"] == "Hello from OpenAI"
+    assert "image" in body["routellm"]["routing_decision"]["requiredModalities"]
+    assert body["routellm"]["routing_decision"]["requiresStructuredOutputs"] is True
+
+

@@ -139,14 +139,46 @@ async def create_response(
     principal: GatewayPrincipal = Depends(get_gateway_principal),
     protection: TrafficProtectionController = Depends(get_traffic_protection),
     service: UnifiedGatewayService = Depends(_build_gateway_service),
-) -> ResponsesCreateResponse:
-    """Responses-API-compatible unified execution endpoint (Direct + Auto)."""
+):
+    """Responses-API-compatible unified execution endpoint (Direct + Auto + SSE + Vision)."""
     subject_id = principal.api_key_id or principal.actor_uid or "anonymous"
     rl = protection.enforce_rate_limit(
         principal.tenant_id, subject_id, limit_rpm=principal.rate_limit_rpm
     )
-    response.headers["X-RateLimit-Limit"] = str(rl.limit)
-    response.headers["X-RateLimit-Remaining"] = str(rl.remaining)
+    rate_headers = {
+        "X-RateLimit-Limit": str(rl.limit),
+        "X-RateLimit-Remaining": str(rl.remaining),
+        "X-RateLimit-Reset": str(rl.reset_seconds),
+    }
+
+    if req.stream:
+        await protection.concurrency.acquire(principal.tenant_id)
+        try:
+            request_id, raw_gen = service.stream_responses(principal, req)
+        except Exception:
+            await protection.concurrency.release(principal.tenant_id)
+            raise
+
+        async def _guarded_resp_stream():
+            try:
+                async for chunk in raw_gen:
+                    yield chunk
+            finally:
+                await protection.concurrency.release(principal.tenant_id)
+
+        return StreamingResponse(
+            _guarded_resp_stream(),
+            media_type="text/event-stream",
+            headers={
+                **rate_headers,
+                "X-RouteLLM-Request-Id": request_id,
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    for k, v in rate_headers.items():
+        response.headers[k] = v
 
     payload_hash = None
     if idempotency_key:

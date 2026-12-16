@@ -207,12 +207,25 @@ def translate_responses_request(
             if isinstance(raw_content, str):
                 messages.append(CanonicalMessage(role=role, content=raw_content))
             elif isinstance(raw_content, list):
-                text_parts = [
-                    CanonicalContentPart(type="text", text=str(p.get("text", "")))
-                    for p in raw_content
-                    if isinstance(p, dict) and p.get("text")
-                ]
-                messages.append(CanonicalMessage(role=role, content=text_parts or ""))
+                parts: List[CanonicalContentPart] = []
+                for p in raw_content:
+                    if not isinstance(p, dict):
+                        continue
+                    p_type = p.get("type", "")
+                    if p_type in ("input_text", "text") and p.get("text"):
+                        parts.append(CanonicalContentPart(type="text", text=str(p["text"])))
+                    elif p_type in ("input_image", "image_url") and p.get("image_url"):
+                        img_val = p["image_url"]
+                        img_url = (
+                            img_val.get("url")
+                            if isinstance(img_val, dict)
+                            else str(img_val)
+                        )
+                        if img_url:
+                            parts.append(CanonicalContentPart(type="image_url", image_url=img_url))
+                    elif p.get("text"):
+                        parts.append(CanonicalContentPart(type="text", text=str(p["text"])))
+                messages.append(CanonicalMessage(role=role, content=parts or ""))
 
     tools = [
         CanonicalToolDefinition(
@@ -222,6 +235,17 @@ def translate_responses_request(
         )
         for t in (req.tools or [])
     ]
+
+    resp_fmt = None
+    if isinstance(req.text, dict) and isinstance(req.text.get("format"), dict):
+        fmt = req.text["format"]
+        rf_type = fmt.get("type", "text")
+        if rf_type in ("text", "json_object", "json_schema"):
+            resp_fmt = CanonicalResponseFormat(
+                type=rf_type,
+                json_schema=fmt.get("schema") or fmt.get("json_schema"),
+            )
+
     return CanonicalRequest(
         model=resolved_model_id,
         messages=messages,
@@ -229,6 +253,7 @@ def translate_responses_request(
         max_tokens=req.max_output_tokens,
         stream=req.stream,
         tools=tools,
+        response_format=resp_fmt,
         metadata=req.metadata,
     )
 
@@ -1210,6 +1235,167 @@ class UnifiedGatewayService:
                 routing_decision=decision,
             ),
         )
+
+    def stream_responses(
+        self, principal: GatewayPrincipal, req: ResponsesCreateRequest
+    ) -> Tuple[str, AsyncIterator[str]]:
+        """OpenAI Responses API SSE streaming endpoint (`response.output_text.delta` + `response.completed`)."""
+        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        canonical_preview = translate_responses_request(req, req.model)
+        canonical_preview = canonical_preview.model_copy(update={"stream": True})
+        plan = self.build_routing_plan(
+            principal,
+            canonical_request=canonical_preview,
+            requested_model=req.model,
+            routing_profile=req.routing_profile,
+            routing_strategy=req.routing_strategy,
+            policy_id=req.policy_id,
+            provider_connection_id=req.provider_connection_id,
+            explicit_serving_provider=req.serving_provider,
+            application_id=req.application_id,
+            project_id=req.project_id,
+            agent_id=req.agent_id,
+        )
+        conn, entry = plan.ordered_candidates[0]
+        canonical = canonical_preview.model_copy(update={"model": entry.model_id, "stream": True})
+        secret = self._resolve_secret(conn)
+        adapter = self._adapter_factory.get_adapter(conn)
+
+        async def _sse_generator() -> AsyncIterator[str]:
+            started = time.perf_counter()
+            ttft_ms: Optional[float] = None
+            usage = CanonicalUsage()
+            status_value = "succeeded"
+            err_kind: Optional[str] = None
+            err_msg: Optional[str] = None
+            full_text = ""
+            created_at = int(time.time())
+            resp_id = f"resp_{request_id}"
+
+            created_ev = {
+                "type": "response.created",
+                "response": {
+                    "id": resp_id,
+                    "object": "response",
+                    "created_at": created_at,
+                    "status": "in_progress",
+                    "model": entry.model_id,
+                },
+            }
+            yield f"event: response.created\ndata: {json.dumps(created_ev)}\n\n"
+
+            try:
+                async for ev in adapter.stream(conn, secret, canonical):
+                    if ev.event_type == "usage" and ev.usage:
+                        usage = ev.usage
+                        continue
+                    if ev.event_type == "text_delta" and ev.delta_text:
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - started) * 1000.0
+                        full_text += ev.delta_text
+                        delta_ev = {
+                            "type": "response.output_text.delta",
+                            "item_id": f"msg_{request_id}",
+                            "output_index": 0,
+                            "content_index": 0,
+                            "delta": ev.delta_text,
+                        }
+                        yield f"event: response.output_text.delta\ndata: {json.dumps(delta_ev)}\n\n"
+
+                self._circuits.record_success(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                )
+                done_text_ev = {
+                    "type": "response.output_text.done",
+                    "item_id": f"msg_{request_id}",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "text": full_text,
+                }
+                yield f"event: response.output_text.done\ndata: {json.dumps(done_text_ev)}\n\n"
+
+                completed_ev = {
+                    "type": "response.completed",
+                    "response": {
+                        "id": resp_id,
+                        "object": "response",
+                        "created_at": created_at,
+                        "status": "completed",
+                        "model": entry.model_id,
+                        "output_text": full_text,
+                        "output": [
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": full_text}],
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": usage.input_tokens,
+                            "output_tokens": usage.output_tokens,
+                            "total_tokens": usage.total_tokens,
+                        },
+                        "routellm": {
+                            "request_id": request_id,
+                            "tenant_id": principal.tenant_id,
+                            "serving_provider": conn.serving_provider.value,
+                            "model_family": entry.model_family.value,
+                        },
+                    },
+                }
+                yield f"event: response.completed\ndata: {json.dumps(completed_ev)}\n\n"
+            except asyncio.CancelledError:
+                status_value = "cancelled"
+                raise
+            except ProviderExecutionError as exc:
+                status_value = "failed"
+                err_kind = exc.kind.value
+                err_msg = exc.message
+                self._circuits.record_failure(
+                    principal.tenant_id,
+                    conn.connection_id,
+                    conn.serving_provider,
+                    entry.model_id,
+                    error_kind=exc.kind.value,
+                    retryable=exc.retryable,
+                )
+                err_ev = {
+                    "type": "error",
+                    "error": {
+                        "message": exc.message,
+                        "type": exc.kind.value,
+                        "provider": exc.serving_provider,
+                        "request_id": request_id,
+                    },
+                }
+                yield f"event: error\ndata: {json.dumps(err_ev)}\n\n"
+            finally:
+                self._persist_execution(
+                    request_id=request_id,
+                    principal=principal,
+                    endpoint="/v1/responses",
+                    requested_model=req.model,
+                    resolved_model_id=entry.model_id,
+                    connection=conn,
+                    model_entry=entry,
+                    stream=True,
+                    status_value=status_value,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    ttft_ms=ttft_ms,
+                    usage=usage,
+                    routing_decision=plan.decision,
+                    error_kind=err_kind,
+                    error_message=err_msg,
+                    application_id=req.application_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                )
+
+        return request_id, _sse_generator()
 
     async def execute_embeddings(
         self, principal: GatewayPrincipal, req: EmbeddingCreateRequest

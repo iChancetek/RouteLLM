@@ -9,7 +9,11 @@ import {
   SUPPORTED_VOICES,
   getCopilotModels,
 } from "@/lib/copilot/model-router";
-import { hasLiveOpenAiKey } from "@/lib/copilot/openai-client";
+import {
+  hasLiveInferenceKey,
+  hasLiveOpenAiKey,
+  isRoutedViaRouteLlmGateway,
+} from "@/lib/copilot/openai-client";
 import { isLiveWebSearchConfigured } from "@/lib/copilot/web-search";
 
 export const runtime = "nodejs";
@@ -29,6 +33,8 @@ export async function GET() {
       },
       status: {
         openaiConfigured: hasLiveOpenAiKey(),
+        inferenceConfigured: hasLiveInferenceKey(),
+        routedViaRouteLlmGateway: isRoutedViaRouteLlmGateway(),
         liveWebSearchConfigured: isLiveWebSearchConfigured(),
         vectorStore: "Google Cloud Firestore Vector Search (1536D)",
         vectorCollection: COPILOT_FIRESTORE_COLLECTION,
