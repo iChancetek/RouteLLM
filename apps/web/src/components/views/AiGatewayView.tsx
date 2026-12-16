@@ -515,9 +515,28 @@ const res = await client.chatCompletions({
           "Click any active model row below to inspect its dedicated traffic, cost, latency, and live execution traces.",
         accentColor: "#dc2626",
         kpis: [
-          { label: "Active Models", value: String(analytics.models.length) },
-          { label: "Active Providers", value: String(analytics.providers.length) },
-          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
+          {
+            label: "Active Models",
+            value: String(analytics.models.length),
+            hint: "Browse Model Registry",
+            onClick: () => {
+              onNavigate?.("model-registry");
+              setDeepDive(null);
+            },
+          },
+          {
+            label: "Active Providers",
+            value: String(analytics.providers.length),
+            hint: "Inspect providers",
+            onClick: () =>
+              handleNodeSelect({ kind: "provider", id: "all", label: "Active Providers" }),
+          },
+          {
+            label: "Total Requests",
+            value: analytics.totalRequests.toLocaleString(),
+            hint: "Inspect live calls",
+            onClick: () => openGatewayMetricDeepDive("requests"),
+          },
         ],
         itemsTitle: "Active Models Currently Serving Traffic",
         items: analytics.models.map((m) => ({
@@ -549,8 +568,20 @@ const res = await client.chatCompletions({
         "Click any request below to load its full 8-stage processing lifecycle directly into the inspector.",
       accentColor: metricId === "cost" ? "#eab308" : metricId === "tokens" ? "#dc2626" : "#2563eb",
       kpis: [
-        { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
-        { label: "Total Tokens", value: analytics.totalTokens.toLocaleString() },
+        {
+          label: "Total Requests",
+          value: analytics.totalRequests.toLocaleString(),
+          hint: "Inspect Stage 1 ingress",
+          onClick: () =>
+            handleNodeSelect({ kind: "stage", id: "stage-1", label: "Stage 1" }),
+        },
+        {
+          label: "Total Tokens",
+          value: analytics.totalTokens.toLocaleString(),
+          hint: "Inspect Stage 2 tokens",
+          onClick: () =>
+            handleNodeSelect({ kind: "stage", id: "stage-2", label: "Stage 2" }),
+        },
         {
           label: metricId === "cost" ? "Est. Cost" : "Avg Latency",
           value:
@@ -559,6 +590,9 @@ const res = await client.chatCompletions({
               : analytics.avgLatencyMs != null
                 ? `${analytics.avgLatencyMs} ms`
                 : "—",
+          hint: "Inspect Stage 4 execution",
+          onClick: () =>
+            handleNodeSelect({ kind: "stage", id: "stage-4", label: "Stage 4" }),
         },
       ],
       bars: {
@@ -570,6 +604,7 @@ const res = await client.chatCompletions({
           [],
           metricId === "tokens" ? "tokens" : "latency"
         ),
+        onBarClick: (b) => openGatewayModelDeepDive(b.id),
       },
       itemsTitle: "Recent Requests (Click to Load into 8-Stage Lifecycle)",
       items: activityFeedRows.slice(0, 15).map((r) => ({
@@ -701,12 +736,25 @@ const res = await client.chatCompletions({
           {
             label: "Connected Platforms",
             value: String(applications.filter((a) => a.status === "active").length),
+            hint: "Inspect Stage 1 platforms",
+            onClick: () =>
+              handleNodeSelect({ kind: "stage", id: "stage-1", label: "Stage 1" }),
           },
           {
             label: "Active Virtual Keys",
             value: String(apiKeys.filter((k) => k.status === "active").length),
+            hint: "Manage API keys",
+            onClick: () => {
+              onNavigate?.("api-management");
+              setDeepDive(null);
+            },
           },
-          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
+          {
+            label: "Total Requests",
+            value: analytics.totalRequests.toLocaleString(),
+            hint: "Inspect live calls",
+            onClick: () => openGatewayMetricDeepDive("requests"),
+          },
         ],
         itemsTitle: "Recent Inbound Requests (Click to Load into 8-Stage Lifecycle)",
         items: [

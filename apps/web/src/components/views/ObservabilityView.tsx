@@ -114,19 +114,112 @@ export function ObservabilityView({ onNavigate }: ObservabilityViewProps) {
   );
 
   function inspectModelSummary(s: ProviderModelTelemetrySummary) {
+    const matchedUsage = usage.filter(
+      (u) => u.servingProvider === s.servingProvider && u.modelId === s.modelId
+    );
+    const failedUsage = matchedUsage.filter((u) => u.status !== "succeeded");
+    const slowestUsage = [...matchedUsage].sort((a, b) => b.latencyMs - a.latencyMs);
+    const toUsageRow = (u: UsageMeteringRecord) => ({
+      id: `obs-u-${u.usageId}`,
+      title: `${u.servingProvider}/${u.modelId}`,
+      subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Req ${u.requestId} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+      badge: u.status,
+      badgeTone: (u.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
+      metric: `${Math.round(u.latencyMs)} ms`,
+    });
+
     setDeepDive({
       eyebrow: "Telemetry Deep Dive",
       title: `${s.servingProvider}/${s.modelId}`,
-      subtitle: `Connection: ${s.connectionId}`,
+      subtitle: `Connection: ${s.connectionId} · ${s.sampleCount} measured samples`,
       accentColor: getProviderPalette(s.servingProvider).hex,
       kpis: [
-        { label: "Avg Latency", value: `${Math.round(s.avgLatencyMs)} ms` },
-        { label: "Success Rate", value: `${(s.successRate * 100).toFixed(1)}%` },
-        { label: "Avg TPS", value: s.avgTps != null ? `${s.avgTps} tok/s` : "—" },
-        { label: "Avg TTFT", value: s.avgTtftMs != null ? `${s.avgTtftMs} ms` : "—" },
-        { label: "429 / 5xx", value: `${s.rateLimit429Count} / ${s.server5xxCount}` },
-        { label: "Failovers", value: String(s.failoverCount) },
+        {
+          label: "Avg Latency",
+          value: `${Math.round(s.avgLatencyMs)} ms`,
+          hint: "Slowest calls first",
+          detail: {
+            eyebrow: "Telemetry · Latency Ranking",
+            title: `${s.modelId} Slowest Calls`,
+            subtitle: `Measured mean RTT: ${Math.round(s.avgLatencyMs)} ms`,
+            accentColor: "#2563eb",
+            itemsTitle: "Sorted by Highest Latency",
+            items: slowestUsage.slice(0, 20).map(toUsageRow),
+          },
+        },
+        {
+          label: "Success Rate",
+          value: `${(s.successRate * 100).toFixed(1)}%`,
+          hint: `${failedUsage.length} failed`,
+          detail: {
+            eyebrow: "Telemetry · Execution Outcomes",
+            title: `${s.modelId} Outcomes (${(s.successRate * 100).toFixed(1)}% ok)`,
+            subtitle: "Failed executions listed first for diagnostics.",
+            accentColor: failedUsage.length > 0 ? "#dc2626" : "#10b981",
+            itemsTitle: "Recent Samples",
+            items: [...failedUsage, ...matchedUsage.filter((u) => u.status === "succeeded")]
+              .slice(0, 20)
+              .map(toUsageRow),
+          },
+        },
+        {
+          label: "Avg TPS",
+          value: s.avgTps != null ? `${s.avgTps} tok/s` : "—",
+          hint: "Output throughput",
+          detail: {
+            eyebrow: "Telemetry · Token Throughput",
+            title: `${s.modelId} Highest Token Calls`,
+            subtitle: "Sorted by output token generation volume.",
+            accentColor: "#0284c7",
+            itemsTitle: "Largest Output Calls",
+            items: [...matchedUsage]
+              .sort((a, b) => b.outputTokens - a.outputTokens)
+              .slice(0, 20)
+              .map(toUsageRow),
+          },
+        },
+        {
+          label: "Avg TTFT",
+          value: s.avgTtftMs != null ? `${s.avgTtftMs} ms` : "—",
+          hint: "First-token latency",
+          detail: {
+            eyebrow: "Telemetry · Time to First Token",
+            title: `${s.modelId} Recent Executions`,
+            subtitle: `Average TTFT: ${s.avgTtftMs != null ? `${s.avgTtftMs} ms` : "Non-streaming"}`,
+            accentColor: "#eab308",
+            itemsTitle: "Recent Samples",
+            items: matchedUsage.slice(0, 20).map(toUsageRow),
+          },
+        },
+        {
+          label: "429 / 5xx",
+          value: `${s.rateLimit429Count} / ${s.server5xxCount}`,
+          hint: "Upstream error counters",
+          detail: {
+            eyebrow: "Telemetry · Error Diagnostics",
+            title: `${s.modelId} Failed Executions (${failedUsage.length})`,
+            subtitle: `HTTP 429: ${s.rateLimit429Count} · HTTP 5xx: ${s.server5xxCount}`,
+            accentColor: "#dc2626",
+            itemsTitle: "Failed Calls",
+            items: failedUsage.slice(0, 20).map(toUsageRow),
+          },
+        },
+        {
+          label: "Failovers",
+          value: String(s.failoverCount),
+          hint: "Automatic switches",
+          detail: {
+            eyebrow: "Telemetry · Circuit & Failover",
+            title: `${s.modelId} Failover Summary (${s.failoverCount})`,
+            subtitle: `Connection ID: ${s.connectionId}`,
+            accentColor: "#eab308",
+            itemsTitle: "Recent Executions",
+            items: matchedUsage.slice(0, 20).map(toUsageRow),
+          },
+        },
       ],
+      itemsTitle: `Recent Executions for ${s.modelId} (${matchedUsage.length})`,
+      items: matchedUsage.slice(0, 12).map(toUsageRow),
       actionLabel: "Open AI Gateway",
       actionSection: "ai-gateway",
     });

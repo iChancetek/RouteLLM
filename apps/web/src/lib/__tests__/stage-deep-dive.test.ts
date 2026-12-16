@@ -249,12 +249,32 @@ describe("buildCoreStageDeepDive", () => {
     );
     expect(new Set(kpiSets).size).toBe(4);
 
-    // Stage 1: Auth, Virtual Keys & Connected Platforms
+    // Stage 1: Auth, Virtual Keys & Connected Platforms — AND every KPI card drills deeper!
     expect(s1.kpis?.[0].label).toBe("Active Virtual Keys");
     expect(s1.kpis?.[0].value).toBe("1");
+    expect(s1.kpis?.[0].detail?.title).toContain("Tenant Virtual Keys");
+    expect(s1.kpis?.[0].detail?.items?.length).toBeGreaterThan(0);
+
+    expect(s1.kpis?.[1].label).toBe("Connected Platforms");
     expect(s1.kpis?.[1].value).toBe("1");
+    expect(s1.kpis?.[1].detail?.title).toContain("Connected Platforms");
+    expect(s1.kpis?.[1].detail?.items?.some((i) => i.title.includes("ichancetek.com"))).toBe(true);
+
+    expect(s1.kpis?.[2].label).toBe("Verified Ingress Calls");
+    expect(s1.kpis?.[2].detail?.title).toContain("Verified Ingress Calls");
+    expect(s1.kpis?.[2].detail?.kpis?.[0].detail?.title).toContain("Virtual API Key Calls");
+
     expect(s1.donut?.data.length).toBeGreaterThan(0);
+    expect(Object.keys(s1.donut?.detailById ?? {}).length).toBeGreaterThan(0);
     expect(s1.items?.some((i) => i.title.includes("iChanceTEK.com"))).toBe(true);
+
+    // Every single KPI card across Stages 1-4 supports nested deep-dive drill-down
+    for (const stage of [s1, s2, s3, s4]) {
+      for (const kpi of stage.kpis ?? []) {
+        expect(kpi.detail, `Missing nested detail on ${stage.title} -> ${kpi.label}`).toBeDefined();
+        expect(kpi.detail?.title.length).toBeGreaterThan(0);
+      }
+    }
 
     // Stage 2: Prompt, Complexity & Modality Analysis
     expect(s2.kpis?.[0].label).toBe("Avg Prompt / Output");
@@ -291,5 +311,8 @@ describe("buildCoreStageDeepDive", () => {
     expect(dive.kpis?.[1].hint).toContain("$0.0072");
     expect(dive.items).toHaveLength(1);
     expect(dive.items?.[0].title).toContain("ichancetek.com");
+    for (const kpi of dive.kpis ?? []) {
+      expect(kpi.detail).toBeDefined();
+    }
   });
 });
