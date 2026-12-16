@@ -2,6 +2,7 @@ import {
   AdaptiveRecommendation,
   AgentRecord,
   ApiKeyCreateResponse,
+  ApiKeyIntrospectResponse,
   ApiKeyRecord,
   ApplicationRecord,
   AuditLogRecord,
@@ -188,12 +189,34 @@ export const gatewayApi = {
     payload: {
       name: string;
       description: string;
+      projectId?: string;
       defaultRoutingProfile: string;
+      allowedModels?: string[];
       monthlyBudgetUsd?: number;
     }
   ) {
     return request<ApplicationRecord>("/v1/applications", {
       method: "POST",
+      token,
+      tenantId,
+      body: payload,
+    });
+  },
+  updateApplication(
+    token: string,
+    tenantId: string,
+    applicationId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      defaultRoutingProfile?: string;
+      allowedModels?: string[];
+      monthlyBudgetUsd?: number;
+      status?: "active" | "paused";
+    }
+  ) {
+    return request<ApplicationRecord>(`/v1/applications/${applicationId}`, {
+      method: "PATCH",
       token,
       tenantId,
       body: payload,
@@ -214,6 +237,9 @@ export const gatewayApi = {
     tenantId: string,
     payload: {
       label: string;
+      projectIds?: string[];
+      applicationIds?: string[];
+      allowedModels?: string[];
       allowedProviders: string[];
       rateLimitRpm?: number;
       budgetLimitUsd?: number;
@@ -224,6 +250,27 @@ export const gatewayApi = {
       token,
       tenantId,
       body: payload,
+    });
+  },
+  introspectVirtualKey(secretKey: string) {
+    return request<ApiKeyIntrospectResponse>("/v1/api-keys/introspect", {
+      token: secretKey,
+    });
+  },
+  invokeChatWithVirtualKey(
+    secretKey: string,
+    payload: {
+      model: string;
+      messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+      max_tokens?: number;
+      routing_profile?: RoutingProfile;
+      routing_strategy?: RoutingStrategy;
+    }
+  ) {
+    return request<GatewayChatResponse>("/v1/chat/completions", {
+      method: "POST",
+      token: secretKey,
+      body: { ...payload, stream: false },
     });
   },
   revokeApiKey(token: string, tenantId: string, keyId: string) {

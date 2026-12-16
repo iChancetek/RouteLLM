@@ -3,8 +3,10 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   KeyRound,
   Layers,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -12,6 +14,10 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import {
+  detectProviderUrlMismatch,
+  sanitizeProviderApiKey,
+} from "@/lib/app-setup";
 import {
   ProviderConnectionRecord,
   ProviderPresetDescriptor,
@@ -31,11 +37,14 @@ export function ProvidersView() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [newRotateKey, setNewRotateKey] = useState("");
+  const [keyCleanNote, setKeyCleanNote] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const canWrite = permissions.includes("providers:write");
   const activePreset = presets.find((p) => p.servingProvider === selectedProvider);
+  const urlWarning = detectProviderUrlMismatch(baseUrl, activePreset);
 
   async function load() {
     if (!activeTenantId) return;
@@ -74,22 +83,47 @@ export function ProvidersView() {
     if (!activeTenantId) return;
     setError(null);
     setFeedback(null);
+    setSubmitting(true);
     try {
       const token = await getIdToken();
-      await gatewayApi.createProvider(token, activeTenantId, {
+      const sanitized = sanitizeProviderApiKey(apiKey);
+      const created = await gatewayApi.createProvider(token, activeTenantId, {
         name: name.trim() || activePreset?.displayName || selectedProvider,
         servingProvider: selectedProvider,
         baseUrl: baseUrl.trim() || undefined,
         region: region.trim() || undefined,
-        apiKey: apiKey.trim() || undefined,
+        apiKey: sanitized.cleaned || undefined,
         priority: Number(priority) || 100,
       });
+
+      const testRes = await gatewayApi.testProvider(token, activeTenantId, created.connectionId);
+      let discoveredCount = 0;
+      if (testRes.status === "healthy") {
+        try {
+          const disc = await gatewayApi.discoverProviderModels(
+            token,
+            activeTenantId,
+            created.connectionId
+          );
+          discoveredCount = disc.discoveredCount;
+        } catch {
+          // provider is healthy even if model listing differs
+        }
+      }
+
       setName("");
       setApiKey("");
-      setFeedback("Provider connected securely (secret stored in Secret Store, never Firestore).");
+      setKeyCleanNote(null);
+      setFeedback(
+        testRes.status === "healthy"
+          ? `${created.name} connected securely, verified healthy (${testRes.latencyMs ?? 0} ms), and synced ${discoveredCount} live models into Firestore.`
+          : `${created.name} saved in Secret Store, but health check returned "${testRes.status}": ${testRes.errorMessage ?? "check endpoint URL or API key."}`
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to connect provider.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -153,10 +187,16 @@ export function ProvidersView() {
     setError(null);
     try {
       const token = await getIdToken();
-      await gatewayApi.rotateProviderSecret(token, activeTenantId, connectionId, newRotateKey);
+      const sanitized = sanitizeProviderApiKey(newRotateKey);
+      await gatewayApi.rotateProviderSecret(token, activeTenantId, connectionId, sanitized.cleaned);
+      const testRes = await gatewayApi.testProvider(token, activeTenantId, connectionId);
       setRotatingId(null);
       setNewRotateKey("");
-      setFeedback("Provider credential rotated in Secret Store.");
+      setFeedback(
+        testRes.status === "healthy"
+          ? `Provider credential rotated & verified healthy (${testRes.latencyMs ?? 0} ms).`
+          : `Provider credential rotated, health status: ${testRes.status} — ${testRes.errorMessage ?? "verify key."}`
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Credential rotation failed.");
@@ -279,7 +319,12 @@ export function ProvidersView() {
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[11px] text-slate-400 mb-1">Endpoint Base URL</label>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                AI Provider API Base URL{" "}
+                <span className="text-slate-500">
+                  (leave default for OpenAI/Anthropic/Gemini — do not enter your app domain)
+                </span>
+              </label>
               <input
                 type="url"
                 required={Boolean(activePreset?.isSelfHosted)}
@@ -288,6 +333,21 @@ export function ProvidersView() {
                 placeholder={activePreset?.defaultBaseUrl ?? "https://vllm.internal.example.com/v1"}
                 className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
               />
+              {urlWarning && (
+                <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                    {urlWarning.message}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBaseUrl(urlWarning.expectedUrl)}
+                    className="px-2.5 py-1 rounded bg-amber-400 text-slate-950 font-semibold shrink-0"
+                  >
+                    Reset to Default
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -298,10 +358,17 @@ export function ProvidersView() {
                 type="password"
                 required={Boolean(activePreset?.requiresApiKey)}
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={activePreset?.requiresApiKey ? "sk-..." : "Optional for self-hosted"}
+                onChange={(e) => {
+                  const res = sanitizeProviderApiKey(e.target.value);
+                  setApiKey(res.cleaned);
+                  setKeyCleanNote(res.wasSanitized ? (res.note ?? null) : null);
+                }}
+                placeholder={activePreset?.requiresApiKey ? "sk-... (paste raw key)" : "Optional for self-hosted"}
                 className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
               />
+              {keyCleanNote && (
+                <p className="mt-1 text-[10.5px] text-emerald-400">{keyCleanNote}</p>
+              )}
             </div>
           </div>
 
@@ -324,9 +391,11 @@ export function ProvidersView() {
             </div>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 text-xs font-semibold"
+              disabled={submitting}
+              className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
             >
-              Add Provider Connection
+              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Connect, Test & Discover Models
             </button>
           </div>
         </form>

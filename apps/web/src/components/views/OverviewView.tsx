@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Box,
   Check,
+  CheckCircle2,
   Columns2,
   Copy,
   Cpu,
@@ -17,6 +18,7 @@ import {
   Layers,
   Plug,
   RefreshCw,
+  Rocket,
   ShieldCheck,
   Sparkles,
   Store,
@@ -184,14 +186,24 @@ resp = client.chat.completions.create(
 
   const quickActions = [
     {
+      id: "applications",
+      title: "Setup Your Application",
+      desc: "60-second wizard: register your app, mint a scoped virtual key, copy .env + SDK code, and test live.",
+      icon: Rocket,
+      cta: "Launch Wizard",
+      accent:
+        "text-indigo-700 dark:text-cyan-300 bg-indigo-50 dark:bg-cyan-500/15 border-indigo-200 dark:border-cyan-400/30",
+      hoverBorder: "hover:border-indigo-400/60 dark:hover:border-cyan-400/50",
+    },
+    {
       id: "providers",
       title: "Connect AI Providers",
       desc: "OpenAI, Anthropic Claude, Gemini, DeepSeek, Kimi, GLM, Groq/Together/Llama & vLLM/SGLang.",
       icon: Plug,
       cta: "Add Provider",
       accent:
-        "text-sky-700 dark:text-cyan-300 bg-sky-50 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30",
-      hoverBorder: "hover:border-sky-400/60 dark:hover:border-cyan-400/50",
+        "text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-500/15 border-sky-200 dark:border-sky-400/30",
+      hoverBorder: "hover:border-sky-400/60 dark:hover:border-sky-400/50",
     },
     {
       id: "model-marketplace",
@@ -226,24 +238,51 @@ resp = client.chat.completions.create(
     {
       id: "intelligent-router",
       title: "Intelligent Router",
-      desc: "Orchestrate 3-layer deterministic policies, circuit breakers, and cross-provider failover.",
+      desc: "Orchestrate 4-stage policies, automatic retries, circuit breakers, and cross-provider failover.",
       icon: GitFork,
       cta: "Tune Router",
       accent:
         "text-cyan-700 dark:text-sky-300 bg-cyan-50 dark:bg-sky-500/15 border-cyan-200 dark:border-sky-400/30",
       hoverBorder: "hover:border-cyan-400/60 dark:hover:border-sky-400/50",
     },
+  ];
+
+  const onboardingSteps = [
     {
-      id: "api-management",
-      title: "Unified API Keys",
-      desc: "Mint scoped HMAC-hashed rllm_live_* keys compatible with OpenAI SDKs & agent frameworks.",
-      icon: KeyRound,
-      cta: "Issue API Key",
-      accent:
-        "text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30",
-      hoverBorder: "hover:border-amber-400/60 dark:hover:border-amber-400/50",
+      step: 1,
+      title: "Connect an AI Provider",
+      detail:
+        (metrics?.activeProviders ?? 0) > 0
+          ? `${metrics?.activeProviders} active · ${metrics?.availableModels ?? 0} models synced`
+          : "Add OpenAI, Claude, Gemini, or self-hosted vLLM",
+      done: (metrics?.activeProviders ?? 0) > 0,
+      target: "providers",
+      cta: "Connect Provider",
+    },
+    {
+      step: 2,
+      title: "Register App & Mint Virtual Key",
+      detail:
+        (metrics?.applicationsCount ?? 0) > 0 && (metrics?.activeApiKeysCount ?? 0) > 0
+          ? `${metrics?.applicationsCount} app(s) · ${metrics?.activeApiKeysCount} active key(s)`
+          : "Use the 1-click wizard for .env + SDK code",
+      done: (metrics?.applicationsCount ?? 0) > 0 && (metrics?.activeApiKeysCount ?? 0) > 0,
+      target: "applications",
+      cta: "Setup Application",
+    },
+    {
+      step: 3,
+      title: "Verify Live Gateway Traffic",
+      detail:
+        (metrics?.totalRequests ?? 0) > 0
+          ? `${metrics?.totalRequests.toLocaleString()} live requests routed`
+          : "Click Verify Live in Applications or AI Playground",
+      done: (metrics?.totalRequests ?? 0) > 0,
+      target: "applications",
+      cta: "Verify Connection",
     },
   ];
+  const completedOnboarding = onboardingSteps.filter((s) => s.done).length;
 
   const resources = [
     { label: "Projects", value: metrics?.projectsCount ?? 0, icon: FolderKanban },
@@ -287,10 +326,18 @@ resp = client.chat.completions.create(
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => onNavigate?.("providers")}
+            onClick={() => onNavigate?.("applications")}
             className="keep-white px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:brightness-110 text-white font-semibold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-indigo-500/20 transition"
           >
-            <Plug className="w-3.5 h-3.5" />
+            <Rocket className="w-3.5 h-3.5" />
+            Setup Application
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.("providers")}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-sm dark:shadow-none transition"
+          >
+            <Plug className="w-3.5 h-3.5 text-indigo-600 dark:text-cyan-400" />
             Connect Provider
           </button>
           <button
@@ -304,6 +351,58 @@ resp = client.chat.completions.create(
           </button>
         </div>
       </div>
+
+      {/* Interactive 3-Step Customer Quickstart Bar */}
+      {metrics && completedOnboarding < 3 && (
+        <div className="future-glass rounded-2xl p-4 sm:p-5 border border-indigo-200/80 dark:border-cyan-400/20 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Rocket className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
+              <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                Application Quickstart ({completedOnboarding}/3 complete)
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              Go from zero to routed production traffic in 60 seconds
+            </span>
+          </div>
+          <div className="grid md:grid-cols-3 gap-3">
+            {onboardingSteps.map((s) => (
+              <button
+                key={s.step}
+                type="button"
+                onClick={() => onNavigate?.(s.target)}
+                className={`text-left p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${
+                  s.done
+                    ? "bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-400/30"
+                    : "bg-white/80 dark:bg-obsidian-950/70 border-slate-200 dark:border-white/[0.08] hover:border-indigo-400 dark:hover:border-cyan-400/50"
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    {s.done ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {s.step}
+                      </span>
+                    )}
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {s.title}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">{s.detail}</p>
+                </div>
+                {!s.done && (
+                  <span className="text-[11px] font-semibold text-indigo-600 dark:text-cyan-300 shrink-0">
+                    {s.cta} →
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">

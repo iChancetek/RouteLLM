@@ -105,7 +105,7 @@ export default function HomePage() {
       case "organizations":
         return <OrganizationsView />;
       case "applications":
-        return <ApplicationsView />;
+        return <ApplicationsView onNavigate={setActiveSection} />;
       case "api-management":
         return <ApiManagementView />;
       case "audit-logs":

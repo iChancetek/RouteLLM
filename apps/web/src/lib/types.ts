@@ -120,6 +120,8 @@ export interface ApiKeyRecord {
   label: string;
   keyPrefix: string;
   scopes: string[];
+  projectIds?: string[];
+  applicationIds?: string[];
   allowedModels: string[];
   allowedProviders: string[];
   rateLimitRpm?: number | null;
@@ -129,6 +131,18 @@ export interface ApiKeyRecord {
   createdAt: string;
   lastUsedAt?: string | null;
   revokedAt?: string | null;
+}
+
+export interface ApiKeyIntrospectResponse {
+  keyId: string;
+  tenantId: string;
+  scopes: string[];
+  projectIds: string[];
+  applicationIds: string[];
+  allowedModels: string[];
+  allowedProviders: string[];
+  rateLimitRpm?: number | null;
+  budgetLimitUsd?: number | null;
 }
 
 export interface ApiKeyCreateResponse {
