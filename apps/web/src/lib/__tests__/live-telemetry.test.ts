@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildModelPerformanceBars,
+  buildProviderConnectionLinks,
   buildProviderDistribution,
   buildWorkloadChannels,
   classifyModelIdToWorkload,
@@ -8,7 +9,13 @@ import {
   computeTrafficShareAnalytics,
   filterByTimeInterval,
 } from "../live-telemetry";
-import { ApplicationRecord, ModelRegistryEntry, UsageMeteringRecord } from "../types";
+import {
+  ApiKeyRecord,
+  ApplicationRecord,
+  ModelRegistryEntry,
+  ProviderConnectionRecord,
+  UsageMeteringRecord,
+} from "../types";
 
 const SAMPLE_MODELS: ModelRegistryEntry[] = [
   {
@@ -280,6 +287,115 @@ describe("live-telemetry analytics", () => {
     expect(ichance.lastActivityAt).toBe("2026-12-16T00:01:00Z");
     expect(elite.requests).toBe(0);
     expect(elite.costUsd).toBeNull();
+  });
+
+  it("maps each provider connection to its live platforms, ready apps, virtual keys, and unhealthy state", () => {
+    const healthyConn: ProviderConnectionRecord = {
+      connectionId: "conn_live",
+      tenantId: "t1",
+      name: "OpenAI",
+      servingProvider: "openai",
+      protocol: "openai_compatible",
+      baseUrl: "https://api.openai.com/v1",
+      authType: "bearer",
+      maskedKey: "••••_live",
+      enabled: true,
+      priority: 100,
+      healthStatus: "healthy",
+      lastLatencyMs: 1098,
+      discoveredModelsCount: 94,
+      notes: "",
+      createdBy: "u1",
+      createdAt: "2026-12-16T00:00:00Z",
+      updatedAt: "2026-12-16T00:00:00Z",
+    };
+    const unhealthyConn: ProviderConnectionRecord = {
+      ...healthyConn,
+      connectionId: "conn_broken",
+      maskedKey: "••••_bad1",
+      healthStatus: "unhealthy",
+      discoveredModelsCount: 0,
+      lastError: "401 Incorrect API key provided",
+    };
+
+    const apps: ApplicationRecord[] = [
+      {
+        applicationId: "app_ichancetek",
+        tenantId: "t1",
+        name: "ichancetek.com",
+        slug: "ichancetek-com",
+        description: "Primary website copilot",
+        defaultRoutingProfile: "balanced",
+        allowedModels: [],
+        status: "active",
+        createdBy: "u1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+      },
+      {
+        applicationId: "app_sydney",
+        tenantId: "t1",
+        name: "iSydney",
+        slug: "isydney",
+        description: "Ready platform",
+        defaultRoutingProfile: "balanced",
+        allowedModels: [],
+        status: "active",
+        createdBy: "u1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+      },
+    ];
+
+    const keys: ApiKeyRecord[] = [
+      {
+        keyId: "key_1",
+        tenantId: "t1",
+        label: "ichancetek.com Virtual Key",
+        keyPrefix: "rllm_live_8375da52",
+        scopes: ["gateway:invoke"],
+        applicationIds: ["app_ichancetek"],
+        allowedModels: [],
+        allowedProviders: [],
+        status: "active",
+        createdBy: "u1",
+        createdAt: "2026-12-16T00:00:00Z",
+      },
+    ];
+
+    const liveUsage: UsageMeteringRecord[] = [
+      {
+        ...SAMPLE_USAGE[0],
+        connectionId: "conn_live",
+        applicationId: "app_ichancetek",
+      },
+    ];
+
+    const liveLink = buildProviderConnectionLinks(healthyConn, {
+      applications: apps,
+      apiKeys: keys,
+      usage: liveUsage,
+    });
+    expect(liveLink.isServing).toBe(true);
+    expect(liveLink.routedRequestsCount).toBe(1);
+    expect(liveLink.livePlatforms).toEqual([
+      { id: "app_ichancetek", name: "ichancetek.com", requests: 1 },
+    ]);
+    expect(liveLink.authorizedPlatforms).toEqual([{ id: "app_sydney", name: "iSydney" }]);
+    expect(liveLink.boundApiKeys).toHaveLength(1);
+    expect(liveLink.activeModels).toEqual([{ modelId: "gpt-4o-mini", requests: 1 }]);
+
+    const brokenLink = buildProviderConnectionLinks(unhealthyConn, {
+      applications: apps,
+      apiKeys: keys,
+      usage: liveUsage,
+    });
+    expect(brokenLink.isServing).toBe(false);
+    expect(brokenLink.routedRequestsCount).toBe(0);
+    expect(brokenLink.livePlatforms).toHaveLength(0);
+    expect(brokenLink.authorizedPlatforms).toHaveLength(0);
+    expect(brokenLink.boundApiKeys).toHaveLength(0);
+    expect(brokenLink.errorSummary).toContain("401");
   });
 });
 

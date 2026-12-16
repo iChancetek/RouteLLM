@@ -40,6 +40,7 @@ import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import {
   AgentRecord,
+  ApiKeyRecord,
   ApplicationRecord,
   McpServerRecord,
   ModelRegistryEntry,
@@ -56,12 +57,13 @@ import {
 } from "@/components/NeuralRoutingCanvas";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { TrafficShareSection } from "@/components/TrafficShareSection";
-import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
+import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
   CopilotCapabilitiesSnapshot,
   WorkloadChannelId,
   WorkloadChannelSummary,
   buildModelPerformanceBars,
+  buildProviderConnectionLinks,
   buildProviderDistribution,
   buildWorkloadChannels,
   classifyUsageRecordToWorkload,
@@ -99,6 +101,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [usage, setUsage] = useState<UsageMeteringRecord[]>([]);
   const [telemetry, setTelemetry] = useState<ProviderModelTelemetrySummary[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [pipelines, setPipelines] = useState<PipelineRecord[]>([]);
   const [pipelineExecutions, setPipelineExecutions] = useState<PipelineExecutionRecord[]>([]);
@@ -131,6 +134,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           usageList,
           telList,
           appList,
+          keyList,
           agentList,
           pipeList,
           pipeExecs,
@@ -143,6 +147,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           gatewayApi.listUsage(token, activeTenantId, 250).catch(() => [] as UsageMeteringRecord[]),
           gatewayApi.getProviderTelemetry(token, activeTenantId).catch(() => [] as ProviderModelTelemetrySummary[]),
           gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+          gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
           gatewayApi.listAgents(token, activeTenantId).catch(() => [] as AgentRecord[]),
           gatewayApi.listPipelines(token, activeTenantId).catch(() => [] as PipelineRecord[]),
           gatewayApi.listPipelineExecutions(token, activeTenantId).catch(() => [] as PipelineExecutionRecord[]),
@@ -158,6 +163,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setUsage(usageList);
         setTelemetry(telList);
         setApplications(appList);
+        setApiKeys(keyList);
         setAgents(agentList);
         setPipelines(pipeList);
         setPipelineExecutions(pipeExecs);
@@ -361,21 +367,89 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     });
   }
 
+  function buildProviderDeepDiveItem(p: ProviderConnectionRecord) {
+    const link = buildProviderConnectionLinks(p, {
+      applications,
+      apiKeys,
+      agents,
+      usage,
+    });
+    const tags: DeepDiveTag[] = [];
+    for (const lp of link.livePlatforms.slice(0, 4)) {
+      tags.push({ label: `Live App: ${lp.name} (${lp.requests} req)`, tone: "emerald" });
+    }
+    for (const ap of link.authorizedPlatforms.slice(0, 4)) {
+      tags.push({ label: `Connected App: ${ap.name}`, tone: "indigo" });
+    }
+    for (const k of link.boundApiKeys.slice(0, 3)) {
+      tags.push({ label: `Key: ${k.label} (${k.keyPrefix}_••)`, tone: "cyan" });
+    }
+    for (const m of link.activeModels.slice(0, 4)) {
+      tags.push({ label: `Active Model: ${m.modelId} (${m.requests})`, tone: "amber" });
+    }
+    if (link.boundAgents.length > 0) {
+      tags.push({
+        label: `Agents: ${link.boundAgents
+          .slice(0, 2)
+          .map((a) => a.name)
+          .join(", ")}`,
+        tone: "indigo",
+      });
+    }
+    if (tags.length === 0) {
+      tags.push({
+        label: link.isServing ? "No apps or keys bound yet" : "0 apps connected (bypassed)",
+        tone: link.isServing ? "slate" : "rose",
+      });
+    }
+
+    return {
+      id: p.connectionId,
+      title: `${p.name} (${p.servingProvider})`,
+      subtitle: link.upstreamSummary,
+      badge: p.enabled ? p.healthStatus : "disabled",
+      badgeTone: (!p.enabled
+        ? "slate"
+        : p.healthStatus === "healthy"
+          ? "emerald"
+          : p.healthStatus === "unhealthy"
+            ? "rose"
+            : "amber") as "emerald" | "rose" | "amber" | "slate",
+      metric:
+        p.lastLatencyMs != null
+          ? `${Math.round(p.lastLatencyMs)} ms · ${link.routedRequestsCount} req`
+          : `${link.routedRequestsCount} req`,
+      detailLines: [
+        `Connected To: ${link.connectionSummary}`,
+        `Connection ID: ${p.connectionId}${p.region ? ` · Region: ${p.region}` : ""} · Priority: ${p.priority}`,
+      ],
+      tags,
+      errorNote: link.errorSummary ? `Last Error: ${link.errorSummary}` : null,
+      onClick: onNavigate
+        ? () => {
+            onNavigate("providers");
+            setDeepDive(null);
+          }
+        : undefined,
+    };
+  }
+
   function openKpiDeepDive(kpiId: string) {
     if (kpiId === "providers") {
       setDeepDive({
         eyebrow: "Connected Serving Infrastructure",
         title: `Active Providers (${providers.length})`,
-        subtitle: "Live BYOK & self-hosted endpoints connected to your isolated tenant.",
-        accentColor: "#4f46e5",
+        subtitle:
+          "Each card shows its upstream API target, masked key, and exactly which Connected Platforms, Virtual Keys, Agents, and Active Models route through it.",
+        accentColor: "#2563eb",
         kpis: [
           {
             label: "Healthy",
             value: String(providers.filter((p) => p.healthStatus === "healthy").length),
           },
           {
-            label: "Total Models",
-            value: String(models.filter((m) => m.enabled).length),
+            label: "Connected Platforms",
+            value: String(applications.filter((a) => a.status === "active").length),
           },
           {
             label: "Total Traffic",
@@ -388,19 +462,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           data: providerDist.data,
         },
         itemsTitle: "Connected Tenant Providers",
-        items: providers.map((p) => ({
-          id: p.connectionId,
-          title: `${p.name} (${p.servingProvider})`,
-          subtitle: `${p.baseUrl} · ${p.discoveredModelsCount} discovered models`,
-          badge: p.healthStatus,
-          badgeTone:
-            p.healthStatus === "healthy"
-              ? "emerald"
-              : p.healthStatus === "unhealthy"
-                ? "rose"
-                : "amber",
-          metric: p.lastLatencyMs != null ? `${Math.round(p.lastLatencyMs)} ms` : undefined,
-        })),
+        items: providers.map((p) => buildProviderDeepDiveItem(p)),
         actionLabel: "Manage Providers",
         actionSection: "providers",
       });
@@ -509,7 +571,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         title: `${node.label} Pipeline Node`,
         subtitle:
           matchedProviders.length > 0
-            ? `${matchedProviders.length} connected endpoint(s) · ${matchedModels.length} enabled models`
+            ? `${matchedProviders.length} connected endpoint(s) · ${matchedModels.length} enabled models · showing connected platforms, keys & active models`
             : "Supported RouteLLM provider — connect your BYOK key to activate.",
         accentColor: pal.hex,
         kpis: [
@@ -517,14 +579,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           { label: "Enabled Models", value: String(matchedModels.length) },
           { label: "Recent Calls", value: String(matchedUsage.length) },
         ],
-        itemsTitle: matchedModels.length > 0 ? "Active Models on Provider" : "Provider Status",
-        items: matchedModels.slice(0, 25).map((m) => ({
-          id: m.entryId,
-          title: m.modelId,
-          subtitle: `Modalities: ${m.modalities.join(", ")} · Family: ${m.modelFamily}`,
-          badge: m.enabled ? "enabled" : "disabled",
-          badgeTone: "emerald",
-        })),
+        itemsTitle:
+          matchedProviders.length > 0 ? "Provider Endpoints & Connected Sources" : "Provider Status",
+        items: matchedProviders.map((p) => buildProviderDeepDiveItem(p)),
         actionLabel: "Configure Providers",
         actionSection: "providers",
       });

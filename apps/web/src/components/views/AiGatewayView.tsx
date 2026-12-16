@@ -25,6 +25,7 @@ import {
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import {
+  ApiKeyRecord,
   ApplicationRecord,
   ModelRegistryEntry,
   ProviderConnectionRecord,
@@ -39,8 +40,9 @@ import {
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { RequestLifecyclePanel } from "@/components/RequestLifecyclePanel";
 import { TrafficShareSection } from "@/components/TrafficShareSection";
-import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
+import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
+  buildProviderConnectionLinks,
   computeTrafficShareAnalytics,
   getProviderPalette,
 } from "@/lib/live-telemetry";
@@ -74,6 +76,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [usageList, setUsageList] = useState<UsageMeteringRecord[]>([]);
   const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
 
   const [selectedTrace, setSelectedTrace] = useState<RequestTraceRecord | null>(null);
   const [liveProcessingStage, setLiveProcessingStage] = useState<number | null>(null);
@@ -114,12 +117,13 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       if (!silent) setLoading(true);
       try {
         const token = await getIdToken();
-        const [pList, mList, uList, rList, aList] = await Promise.all([
+        const [pList, mList, uList, rList, aList, kList] = await Promise.all([
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId),
           gatewayApi.listUsage(token, activeTenantId, 250),
           gatewayApi.listRequestTraces(token, activeTenantId, 200).catch(() => [] as RequestTraceRecord[]),
           gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+          gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
         ]);
         const enabled = mList.filter((m) => m.enabled);
         setProviders(pList);
@@ -127,6 +131,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         setUsageList(uList);
         setRequestTraces(rList);
         setApplications(aList);
+        setApiKeys(kList);
         setSelectedModel((prev) =>
           prev || (enabled.length > 0 ? `${enabled[0].servingProvider}/${enabled[0].modelId}` : "")
         );
@@ -422,25 +427,76 @@ const res = await client.chatCompletions({
 
   function handleNodeSelect(node: TopologyNodeSelection) {
     if (node.kind === "provider") {
+      const matchedProviders = providers.filter(
+        (p) => node.id === "all" || p.servingProvider === node.id
+      );
       const activeForProv = analytics.models.filter(
         (m) => node.id === "all" || m.provider === node.id
       );
       setDeepDive({
         eyebrow: "Active Provider Inspection",
         title: node.label,
-        subtitle: `${activeForProv.length} actively used model(s) handling real traffic`,
+        subtitle: `${matchedProviders.length} provider endpoint(s) · ${activeForProv.length} actively used model(s) · showing connected platforms, keys & upstream targets`,
         accentColor: getProviderPalette(node.id).hex,
-        itemsTitle: "Active Models Processing Traffic",
-        items: activeForProv.map((m) => ({
-          id: m.key,
-          title: `${m.provider}/${m.modelId}`,
-          subtitle: `${m.requests} req · ${m.totalTokens.toLocaleString()} tok · ${
-            m.costUsd != null ? `$${m.costUsd.toFixed(5)} est.` : "Cost N/A"
-          }`,
-          badge: `${m.trafficSharePct.toFixed(1)}% share`,
-          badgeTone: "cyan",
-          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
-        })),
+        itemsTitle: "Connected Tenant Providers & Sources",
+        items: matchedProviders.map((p) => {
+          const link = buildProviderConnectionLinks(p, {
+            applications,
+            apiKeys,
+            usage: usageList,
+          });
+          const tags: DeepDiveTag[] = [
+            ...link.livePlatforms.slice(0, 4).map((lp) => ({
+              label: `Live App: ${lp.name} (${lp.requests} req)`,
+              tone: "emerald" as const,
+            })),
+            ...link.authorizedPlatforms.slice(0, 4).map((ap) => ({
+              label: `Connected App: ${ap.name}`,
+              tone: "indigo" as const,
+            })),
+            ...link.boundApiKeys.slice(0, 3).map((k) => ({
+              label: `Key: ${k.label} (${k.keyPrefix}_••)`,
+              tone: "cyan" as const,
+            })),
+            ...link.activeModels.slice(0, 4).map((m) => ({
+              label: `Active Model: ${m.modelId} (${m.requests})`,
+              tone: "amber" as const,
+            })),
+          ];
+          return {
+            id: p.connectionId,
+            title: `${p.name} (${p.servingProvider})`,
+            subtitle: link.upstreamSummary,
+            badge: p.enabled ? p.healthStatus : "disabled",
+            badgeTone: !p.enabled
+              ? "slate"
+              : p.healthStatus === "healthy"
+                ? "emerald"
+                : p.healthStatus === "unhealthy"
+                  ? "rose"
+                  : "amber",
+            metric:
+              p.lastLatencyMs != null
+                ? `${Math.round(p.lastLatencyMs)} ms · ${link.routedRequestsCount} req`
+                : `${link.routedRequestsCount} req`,
+            detailLines: [
+              `Connected To: ${link.connectionSummary}`,
+              `Connection ID: ${p.connectionId}`,
+            ],
+            tags:
+              tags.length > 0
+                ? tags
+                : [
+                    {
+                      label: link.isServing
+                        ? "No apps bound yet"
+                        : "0 apps connected (unhealthy/bypassed)",
+                      tone: link.isServing ? "slate" : "rose",
+                    },
+                  ],
+            errorNote: link.errorSummary ? `Last Error: ${link.errorSummary}` : null,
+          };
+        }),
         actionLabel: "Manage Providers",
         actionSection: "providers",
       });

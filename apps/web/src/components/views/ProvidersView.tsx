@@ -4,9 +4,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Box,
   CheckCircle2,
+  Cpu,
   KeyRound,
   Layers,
+  Link2,
   Loader2,
   Plus,
   RefreshCw,
@@ -19,8 +22,14 @@ import {
   detectProviderUrlMismatch,
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
-import { computeTrafficShareAnalytics } from "@/lib/live-telemetry";
 import {
+  buildProviderConnectionLinks,
+  computeTrafficShareAnalytics,
+} from "@/lib/live-telemetry";
+import {
+  AgentRecord,
+  ApiKeyRecord,
+  ApplicationRecord,
   ProviderConnectionRecord,
   ProviderPresetDescriptor,
   ServingProvider,
@@ -34,6 +43,9 @@ export function ProvidersView() {
   const [presets, setPresets] = useState<ProviderPresetDescriptor[]>([]);
   const [connections, setConnections] = useState<ProviderConnectionRecord[]>([]);
   const [usageRecords, setUsageRecords] = useState<UsageMeteringRecord[]>([]);
+  const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ServingProvider>("openai");
   const [name, setName] = useState("");
   const [region, setRegion] = useState("");
@@ -59,14 +71,20 @@ export function ProvidersView() {
     setError(null);
     try {
       const token = await getIdToken();
-      const [presetList, connList, usageList] = await Promise.all([
+      const [presetList, connList, usageList, appList, keyList, agentList] = await Promise.all([
         gatewayApi.listProviderPresets(token),
         gatewayApi.listProviders(token, activeTenantId),
         gatewayApi.listUsage(token, activeTenantId, 500).catch(() => [] as UsageMeteringRecord[]),
+        gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+        gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
+        gatewayApi.listAgents(token, activeTenantId).catch(() => [] as AgentRecord[]),
       ]);
       setPresets(presetList);
       setConnections(connList);
       setUsageRecords(usageList);
+      setApplications(appList);
+      setApiKeys(keyList);
+      setAgents(agentList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load providers.");
     }
@@ -594,6 +612,12 @@ export function ProvidersView() {
           <div className="space-y-3">
             {displayedConnections.map((conn) => {
               const liveStats = providerAnalyticsMap.get(conn.servingProvider);
+              const link = buildProviderConnectionLinks(conn, {
+                applications,
+                apiKeys,
+                agents,
+                usage: usageRecords,
+              });
               return (
                 <div
                   key={conn.connectionId}
@@ -620,15 +644,20 @@ export function ProvidersView() {
                             Disabled
                           </span>
                         )}
-                        {liveStats && (
+                        {link.routedRequestsCount > 0 ? (
                           <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-mono">
-                            {liveStats.requests} req · {liveStats.trafficSharePct.toFixed(1)}% share
+                            {link.routedRequestsCount} routed req
+                            {liveStats ? ` · ${liveStats.trafficSharePct.toFixed(1)}% provider share` : ""}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-xs font-mono">
+                            0 routed req on this endpoint
                           </span>
                         )}
                       </div>
                       <p className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">
-                        {conn.baseUrl} · key: {conn.maskedKey} · models:{" "}
-                        {conn.discoveredModelsCount}
+                        Upstream: {conn.baseUrl} · key: {conn.maskedKey} · id: {conn.connectionId} ·
+                        models: {conn.discoveredModelsCount}
                         {conn.lastLatencyMs != null ? ` · ${conn.lastLatencyMs} ms` : ""}
                       </p>
                       {conn.lastError && (
@@ -712,6 +741,63 @@ export function ProvidersView() {
                         )}
                       </div>
                     )}
+                  </div>
+
+                  {/* Connected To: Platforms, Virtual Keys, Active Models & Agents */}
+                  <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                        Connected To:
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-400">
+                        {link.connectionSummary}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {link.livePlatforms.map((lp) => (
+                        <span
+                          key={`live-${lp.id}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-medium"
+                        >
+                          <Box className="w-3 h-3" />
+                          {lp.name} ({lp.requests} live req)
+                        </span>
+                      ))}
+                      {link.authorizedPlatforms.map((ap) => (
+                        <span
+                          key={`auth-${ap.id}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 text-xs font-medium"
+                        >
+                          <Box className="w-3 h-3" />
+                          {ap.name} (ready)
+                        </span>
+                      ))}
+                      {link.boundApiKeys.slice(0, 4).map((k) => (
+                        <span
+                          key={k.keyId}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200 dark:border-cyan-500/30 text-cyan-800 dark:text-cyan-300 text-xs font-mono"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          {k.label} ({k.keyPrefix}_••)
+                        </span>
+                      ))}
+                      {link.activeModels.slice(0, 5).map((m) => (
+                        <span
+                          key={m.modelId}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-mono"
+                        >
+                          <Cpu className="w-3 h-3" />
+                          {m.modelId} ({m.requests})
+                        </span>
+                      ))}
+                      {!link.isServing && link.livePlatforms.length === 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                          Orphaned / Bypassed — no active platforms connected (safe to delete or rotate key)
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {rotatingId === conn.connectionId && (

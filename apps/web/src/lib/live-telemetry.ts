@@ -1,5 +1,6 @@
 import {
   AgentRecord,
+  ApiKeyRecord,
   ApplicationRecord,
   McpServerRecord,
   ModelRegistryEntry,
@@ -1069,6 +1070,155 @@ export function buildModelPerformanceBars(
   }
 
   return [];
+}
+
+export interface ProviderConnectionLinkage {
+  connectionId: string;
+  isServing: boolean;
+  routedRequestsCount: number;
+  routedTokens: number;
+  livePlatforms: Array<{ id: string; name: string; requests: number }>;
+  authorizedPlatforms: Array<{ id: string; name: string }>;
+  boundApiKeys: Array<{ keyId: string; label: string; keyPrefix: string }>;
+  boundAgents: Array<{ agentId: string; name: string }>;
+  activeModels: Array<{ modelId: string; requests: number }>;
+  upstreamSummary: string;
+  connectionSummary: string;
+  errorSummary?: string | null;
+}
+
+/**
+ * Resolves exactly what a tenant provider connection is connecting to:
+ * upstream endpoint/key identity + incoming platforms, virtual API keys,
+ * agents, and active models routing through that specific connectionId.
+ */
+export function buildProviderConnectionLinks(
+  provider: ProviderConnectionRecord,
+  ctx: {
+    applications?: ApplicationRecord[];
+    apiKeys?: ApiKeyRecord[];
+    agents?: AgentRecord[];
+    usage?: UsageMeteringRecord[];
+  }
+): ProviderConnectionLinkage {
+  const applications = ctx.applications ?? [];
+  const apiKeys = ctx.apiKeys ?? [];
+  const agents = ctx.agents ?? [];
+  const usage = ctx.usage ?? [];
+
+  const appById = new Map(applications.map((a) => [a.applicationId, a]));
+  const isServing = provider.enabled && provider.healthStatus !== "unhealthy";
+
+  // 1. Exact usage records routed through THIS connectionId
+  const connUsage = usage.filter((u) => u.connectionId === provider.connectionId);
+  const platformReqCounts = new Map<string, { id: string; name: string; requests: number }>();
+  const modelReqCounts = new Map<string, number>();
+  const liveAgentIds = new Set<string>();
+  let routedTokens = 0;
+
+  for (const u of connUsage) {
+    routedTokens += u.totalTokens || 0;
+    const pId = u.applicationId || "__console__";
+    const pName = u.applicationId
+      ? (appById.get(u.applicationId)?.name ?? u.applicationId)
+      : "RouteLLM Console / Playground";
+    const cur = platformReqCounts.get(pId) ?? { id: pId, name: pName, requests: 0 };
+    cur.requests += 1;
+    platformReqCounts.set(pId, cur);
+
+    modelReqCounts.set(u.modelId, (modelReqCounts.get(u.modelId) ?? 0) + 1);
+    if (u.agentId) liveAgentIds.add(u.agentId);
+  }
+
+  const livePlatforms = Array.from(platformReqCounts.values()).sort(
+    (a, b) => b.requests - a.requests
+  );
+  const activeModels = Array.from(modelReqCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([modelId, requests]) => ({ modelId, requests }));
+
+  // 2. Active virtual keys & platforms authorized to route through this connection
+  const boundApiKeys = isServing
+    ? apiKeys
+        .filter(
+          (k) =>
+            k.status === "active" &&
+            (k.allowedProviders.length === 0 ||
+              k.allowedProviders.includes(provider.servingProvider))
+        )
+        .map((k) => ({
+          keyId: k.keyId,
+          label: k.label,
+          keyPrefix: k.keyPrefix,
+        }))
+    : [];
+
+  const livePlatformIds = new Set(livePlatforms.map((p) => p.id));
+  const authorizedPlatforms = isServing
+    ? applications
+        .filter((a) => a.status === "active" && !livePlatformIds.has(a.applicationId))
+        .map((a) => ({ id: a.applicationId, name: a.name }))
+    : [];
+
+  // 3. Agents linked via live usage or configured default/preferred provider
+  const boundAgents = isServing
+    ? agents
+        .filter(
+          (ag) =>
+            liveAgentIds.has(ag.agentId) ||
+            ag.status === "active"
+        )
+        .map((ag) => ({ agentId: ag.agentId, name: ag.name }))
+    : agents
+        .filter((ag) => liveAgentIds.has(ag.agentId))
+        .map((ag) => ({ agentId: ag.agentId, name: ag.name }));
+
+  const upstreamSummary = `${provider.baseUrl} · key ${provider.maskedKey || "none"} · ${provider.discoveredModelsCount} discovered models`;
+
+  let connectionSummary: string;
+  if (!provider.enabled) {
+    connectionSummary = "Disabled — skipped by router (0 platforms connected)";
+  } else if (provider.healthStatus === "unhealthy") {
+    connectionSummary =
+      connUsage.length > 0
+        ? `Unhealthy — ${connUsage.length} historical req, currently bypassed by router`
+        : "Unhealthy — 0 platforms or requests connected (safe to fix key or remove)";
+  } else if (livePlatforms.length > 0) {
+    const names = livePlatforms
+      .slice(0, 3)
+      .map((p) => `${p.name} (${p.requests} req)`)
+      .join(", ");
+    connectionSummary = `Serving live traffic from ${names}${
+      authorizedPlatforms.length > 0 ? ` + ${authorizedPlatforms.length} ready platform(s)` : ""
+    }`;
+  } else if (authorizedPlatforms.length > 0 || boundApiKeys.length > 0) {
+    const readyNames = authorizedPlatforms
+      .slice(0, 3)
+      .map((p) => p.name)
+      .join(", ");
+    connectionSummary = readyNames
+      ? `Connected & ready for ${readyNames}${
+          boundApiKeys.length > 0 ? ` (${boundApiKeys.length} active key${boundApiKeys.length === 1 ? "" : "s"})` : ""
+        }`
+      : `Connected & ready for ${boundApiKeys.length} active virtual key(s)`;
+  } else {
+    connectionSummary = "Healthy upstream endpoint · awaiting connected platform traffic";
+  }
+
+  return {
+    connectionId: provider.connectionId,
+    isServing,
+    routedRequestsCount: connUsage.length,
+    routedTokens,
+    livePlatforms,
+    authorizedPlatforms,
+    boundApiKeys,
+    boundAgents,
+    activeModels,
+    upstreamSummary,
+    connectionSummary,
+    errorSummary: provider.lastError ?? null,
+  };
 }
 
 export function buildModelShareDonut(usage: UsageMeteringRecord[]): ChartDatum[] {

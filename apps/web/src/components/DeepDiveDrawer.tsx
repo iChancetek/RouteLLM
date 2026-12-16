@@ -16,6 +16,11 @@ import { InteractiveBarChart, InteractiveDonutChart } from "@/components/charts/
 import { ChartDatum } from "@/lib/live-telemetry";
 import { RequestTraceRecord } from "@/lib/types";
 
+export interface DeepDiveTag {
+  label: string;
+  tone?: "emerald" | "indigo" | "amber" | "rose" | "cyan" | "slate";
+}
+
 export interface DeepDiveItem {
   id: string;
   title: string;
@@ -23,6 +28,9 @@ export interface DeepDiveItem {
   badge?: string;
   badgeTone?: "emerald" | "indigo" | "amber" | "rose" | "cyan" | "slate";
   metric?: string;
+  detailLines?: string[];
+  tags?: DeepDiveTag[];
+  errorNote?: string | null;
   onClick?: () => void;
 }
 
@@ -294,35 +302,69 @@ export function DeepDiveDrawer({ content, onClose, onNavigate }: DeepDiveDrawerP
                         key={item.id}
                         type={item.onClick ? "button" : undefined}
                         onClick={item.onClick}
-                        className={`w-full text-left p-3 rounded-xl bg-white dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 transition ${item.onClick
-                            ? "hover:border-indigo-400 dark:hover:border-cyan-400/50 cursor-pointer"
+                        className={`w-full text-left p-3.5 rounded-xl bg-white dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.07] space-y-2 transition ${item.onClick
+                            ? "hover:border-blue-500 dark:hover:border-cyan-400/50 cursor-pointer"
                             : ""
                           }`}
                       >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate font-mono">
-                              {item.title}
-                            </span>
-                            {item.badge && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-mono uppercase ${BADGE_TONE_MAP[item.badgeTone ?? "slate"]
-                                  }`}
-                              >
-                                {item.badge}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white font-mono">
+                                {item.title}
                               </span>
+                              {item.badge && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[11px] font-mono uppercase ${BADGE_TONE_MAP[item.badgeTone ?? "slate"]
+                                    }`}
+                                >
+                                  {item.badge}
+                                </span>
+                              )}
+                            </div>
+                            {item.subtitle && (
+                              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 break-words">
+                                {item.subtitle}
+                              </p>
                             )}
                           </div>
-                          {item.subtitle && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                              {item.subtitle}
-                            </p>
+                          {item.metric && (
+                            <span className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-200 shrink-0">
+                              {item.metric}
+                            </span>
                           )}
                         </div>
-                        {item.metric && (
-                          <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 shrink-0">
-                            {item.metric}
-                          </span>
+
+                        {item.detailLines && item.detailLines.length > 0 && (
+                          <div className="space-y-0.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                            {item.detailLines.map((line, i) => (
+                              <p
+                                key={`${item.id}-d-${i}`}
+                                className="text-xs text-slate-700 dark:text-slate-300 leading-snug break-words"
+                              >
+                                {line}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+
+                        {item.tags && item.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {item.tags.map((tag, i) => (
+                              <span
+                                key={`${item.id}-t-${i}`}
+                                className={`px-2 py-0.5 rounded-md border text-[11px] font-medium ${BADGE_TONE_MAP[tag.tone ?? "slate"]}`}
+                              >
+                                {tag.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {item.errorNote && (
+                          <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-lg px-2.5 py-1.5 break-words">
+                            {item.errorNote}
+                          </p>
                         )}
                       </Comp>
                     );
