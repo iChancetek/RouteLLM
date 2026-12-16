@@ -32,6 +32,7 @@ from app.domain.models import (
     ApiKeyContext,
     ApiKeyCreateRequest,
     ApiKeyRecord,
+    ApiKeyRotateRequest,
     ApplicationCreateRequest,
     ApplicationRecord,
     ApplicationUpdateRequest,
@@ -197,6 +198,22 @@ class RouteLLMRepository(ABC):
         ...
 
     @abstractmethod
+    def rotate_api_key(
+        self,
+        tenant_id: str,
+        actor_uid: str,
+        key_id: str,
+        req: ApiKeyRotateRequest,
+        new_key_prefix: str,
+        new_key_hash: str,
+    ) -> Optional[ApiKeyRecord]:
+        ...
+
+    @abstractmethod
+    def delete_api_key(self, tenant_id: str, actor_uid: str, key_id: str) -> str:
+        """Delete a revoked or expired key record. Returns 'deleted', 'not_found', or 'active_must_revoke'."""
+
+    @abstractmethod
     def resolve_api_key_by_hash(self, key_hash: str) -> Optional[ApiKeyContext]:
         ...
 
@@ -347,6 +364,12 @@ class RouteLLMRepository(ABC):
     def get_request_record(
         self, tenant_id: str, request_id: str
     ) -> Optional[RequestExecutionRecord]:
+        ...
+
+    @abstractmethod
+    def list_request_records(
+        self, tenant_id: str, limit: int = 100
+    ) -> List[RequestExecutionRecord]:
         ...
 
     @abstractmethod

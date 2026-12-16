@@ -396,11 +396,17 @@ class UnifiedGatewayService:
                 detail="No enabled provider connections exist in this tenant. Connect a provider first.",
             )
 
+        effective_app_id = application_id or (
+            principal.application_ids[0] if len(principal.application_ids) == 1 else None
+        )
+        effective_proj_id = project_id or (
+            principal.project_ids[0] if len(principal.project_ids) == 1 else None
+        )
         models = self._repo.list_models(principal.tenant_id, limit=250)
         policy = self._resolve_active_policy(
             principal.tenant_id,
             policy_id=policy_id,
-            application_id=application_id,
+            application_id=effective_app_id,
             agent_id=agent_id,
         )
         spent_usd = self._repo.get_tenant_spent_usd(principal.tenant_id)
@@ -588,6 +594,13 @@ class UnifiedGatewayService:
             else infer_model_family(resolved_model_id, connection.serving_provider)
         )
 
+        effective_application_id = application_id or (
+            principal.application_ids[0] if len(principal.application_ids) == 1 else None
+        )
+        effective_project_id = project_id or (
+            principal.project_ids[0] if len(principal.project_ids) == 1 else None
+        )
+
         req_rec = RequestExecutionRecord(
             requestId=request_id,
             tenantId=principal.tenant_id,
@@ -595,8 +608,8 @@ class UnifiedGatewayService:
             authMode=principal.auth_mode,
             actorUid=principal.actor_uid,
             apiKeyId=principal.api_key_id,
-            applicationId=application_id,
-            projectId=project_id,
+            applicationId=effective_application_id,
+            projectId=effective_project_id,
             agentId=agent_id,
             requestedModel=requested_model,
             resolvedModelId=resolved_model_id,
@@ -621,8 +634,8 @@ class UnifiedGatewayService:
             tenantId=principal.tenant_id,
             actorUid=principal.actor_uid,
             apiKeyId=principal.api_key_id,
-            applicationId=application_id,
-            projectId=project_id,
+            applicationId=effective_application_id,
+            projectId=effective_project_id,
             agentId=agent_id,
             connectionId=connection.connection_id,
             servingProvider=connection.serving_provider,

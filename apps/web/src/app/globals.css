@@ -290,8 +290,88 @@ html.light main select {
 html.light main input:focus,
 html.light main textarea:focus,
 html.light main select:focus {
-  border-color: #4f46e5;
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+/* ==========================================================================
+   Enterprise Typography & Readability Scale Across All 30 Console Views
+   Enforces readable headings (28-36px / 20-24px), 14-16px body, 12-14px labels
+   ========================================================================== */
+
+main h1 {
+  font-size: clamp(1.8rem, 2.3vw, 2.25rem);
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+}
+
+main h2 {
+  font-size: clamp(1.18rem, 1.45vw, 1.42rem);
+  line-height: 1.28;
+  letter-spacing: -0.018em;
+}
+
+main h3 {
+  font-size: 1.0625rem;
+  line-height: 1.35;
+}
+
+main .text-xs {
+  font-size: 0.875rem;
+  line-height: 1.48;
+}
+
+main .text-\[11px\],
+main .text-\[11\.5px\] {
+  font-size: 0.8125rem;
+  line-height: 1.42;
+}
+
+main .text-\[10\.5px\],
+main .text-\[10px\],
+main .text-\[9\.5px\] {
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+main input:not([type="checkbox"]):not([type="radio"]),
+main select,
+main textarea {
+  font-size: 0.875rem;
+}
+
+main table th {
+  font-size: 0.78rem;
+  letter-spacing: 0.05em;
+  padding-top: 0.7rem;
+  padding-bottom: 0.7rem;
+}
+
+main table td {
+  font-size: 0.875rem;
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+
+/* 3D Dimensional Chart Helpers (Red / Blue / Yellow Enterprise Palette) */
+.chart-3d-stage {
+  perspective: 900px;
+}
+
+.chart-3d-donut {
+  filter: drop-shadow(0 14px 18px rgba(15, 23, 42, 0.22));
+}
+
+.dark .chart-3d-donut {
+  filter: drop-shadow(0 16px 24px rgba(0, 0, 0, 0.65));
+}
+
+.bar-3d-track {
+  box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.14);
+}
+
+.dark .bar-3d-track {
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55);
 }
 
 @keyframes packetFlow {

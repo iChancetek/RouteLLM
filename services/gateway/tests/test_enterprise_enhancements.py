@@ -1,0 +1,259 @@
+"""Enterprise Loop 6-8 tests: API key expiration/rotation/deletion, platform auto-attribution, request listing, and economical OpenAI selection."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any, Dict, List
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.core.secrets import LocalEncryptedSecretStore
+from app.domain.models import utc_now
+from app.main import create_app
+from app.providers.registry import ProviderAdapterFactory
+from app.repositories.memory_repo import InMemoryRouteLLMRepository
+from app.routing.circuit_breaker import CircuitBreakerRegistry
+
+USERS = {
+    "tok-alice": {"uid": "uid_ent_alice", "email": "alice@chancetek.com"},
+    "tok-bob": {"uid": "uid_ent_bob", "email": "bob@other.example"},
+}
+
+
+def _verifier(tok: str) -> Dict[str, Any]:
+    if tok not in USERS:
+        raise ValueError("invalid")
+    return USERS[tok]
+
+
+def test_api_key_expiration_rotation_deletion_and_cross_tenant_isolation():
+    repo = InMemoryRouteLLMRepository()
+    app = create_app(
+        repository=repo,
+        token_verifier=_verifier,
+        secret_store=LocalEncryptedSecretStore("ent-key-vault"),
+        adapter_factory=ProviderAdapterFactory(),
+        circuit_breakers=CircuitBreakerRegistry(),
+        settings=Settings(environment="test", api_key_pepper="ent-pepper"),
+    )
+
+    with TestClient(app) as c:
+        alice_tid = c.post("/v1/tenants/bootstrap", headers={"Authorization": "Bearer tok-alice"}).json()[
+            "personalTenant"
+        ]["tenantId"]
+        bob_tid = c.post("/v1/tenants/bootstrap", headers={"Authorization": "Bearer tok-bob"}).json()[
+            "personalTenant"
+        ]["tenantId"]
+        ha = {"Authorization": "Bearer tok-alice", "X-Tenant-Id": alice_tid}
+        hb = {"Authorization": "Bearer tok-bob", "X-Tenant-Id": bob_tid}
+
+        # 1. Create keys with 1d, 30d, 90d, and never expiration
+        for days in (1, 30, 90, None):
+            payload: Dict[str, Any] = {"label": f"Key-{days}", "allowedProviders": []}
+            if days is not None:
+                payload["expiresInDays"] = days
+            r = c.post("/v1/api-keys", headers=ha, json=payload)
+            assert r.status_code == 201, r.text
+            meta = r.json()["metadata"]
+            if days is None:
+                assert meta["expiresAt"] is None
+            else:
+                assert meta["expiresAt"] is not None
+
+        # 2. Create key for rotation & verify introspect increments requestCount
+        created = c.post(
+            "/v1/api-keys",
+            headers=ha,
+            json={"label": "Prod Platform Key", "allowedProviders": [], "expiresInDays": 30},
+        ).json()
+        old_key_id = created["metadata"]["keyId"]
+        old_secret = created["secretKey"]
+
+        intro1 = c.get("/v1/api-keys/introspect", headers={"Authorization": f"Bearer {old_secret}"})
+        assert intro1.status_code == 200
+
+        # Active key cannot be deleted before revocation
+        del_active = c.delete(f"/v1/api-keys/{old_key_id}", headers=ha)
+        assert del_active.status_code == 400
+
+        # Bob cannot rotate or delete Alice's key
+        assert c.post(f"/v1/api-keys/{old_key_id}/rotate", headers=hb).status_code == 404
+        assert c.delete(f"/v1/api-keys/{old_key_id}", headers=hb).status_code == 404
+
+        # 3. Rotate key with immediate invalidation
+        rot = c.post(
+            f"/v1/api-keys/{old_key_id}/rotate",
+            headers=ha,
+            json={"expiresInDays": 90, "invalidatePreviousImmediately": True},
+        )
+        assert rot.status_code == 201, rot.text
+        new_secret = rot.json()["secretKey"]
+        new_meta = rot.json()["metadata"]
+        assert new_meta["rotatedFromKeyId"] == old_key_id
+        assert len(new_meta["rotationHistory"]) == 1
+
+        # Old key immediately rejected, new key accepted
+        assert (
+            c.get("/v1/api-keys/introspect", headers={"Authorization": f"Bearer {old_secret}"}).status_code
+            == 401
+        )
+        assert (
+            c.get("/v1/api-keys/introspect", headers={"Authorization": f"Bearer {new_secret}"}).status_code
+            == 200
+        )
+
+        # Now revoked old key can be permanently deleted
+        assert c.delete(f"/v1/api-keys/{old_key_id}", headers=ha).status_code == 204
+        listed = c.get("/v1/api-keys", headers=ha).json()
+        assert all(k["keyId"] != old_key_id for k in listed)
+
+        # 4. Expired key is automatically rejected
+        exp_created = c.post(
+            "/v1/api-keys",
+            headers=ha,
+            json={"label": "Expiring Key", "allowedProviders": [], "expiresInDays": 1},
+        ).json()
+        exp_id = exp_created["metadata"]["keyId"]
+        exp_secret = exp_created["secretKey"]
+        repo.api_keys[alice_tid][exp_id]["expiresAt"] = utc_now() - timedelta(minutes=5)
+        assert (
+            c.get("/v1/api-keys/introspect", headers={"Authorization": f"Bearer {exp_secret}"}).status_code
+            == 401
+        )
+        # Expired key can be deleted directly
+        assert c.delete(f"/v1/api-keys/{exp_id}", headers=ha).status_code == 204
+
+
+def test_economical_openai_selection_and_multiple_platform_request_attribution():
+    invoked: List[str] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "gpt-5-nano"},
+                        {"id": "gpt-4o-mini"},
+                        {"id": "gpt-4o"},
+                        {"id": "o3"},
+                    ]
+                },
+            )
+        if request.url.path.endswith("/chat/completions"):
+            body = json.loads(request.content.decode("utf-8"))
+            invoked.append(body["model"])
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-ent",
+                    "model": body["model"],
+                    "choices": [
+                        {
+                            "message": {"role": "assistant", "content": "Processed cleanly."},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 25, "completion_tokens": 12, "total_tokens": 37},
+                },
+            )
+        return httpx.Response(200, json={"data": []})
+
+    app = create_app(
+        repository=InMemoryRouteLLMRepository(),
+        token_verifier=_verifier,
+        secret_store=LocalEncryptedSecretStore("ent-route-vault"),
+        adapter_factory=ProviderAdapterFactory(transport=httpx.MockTransport(transport_handler)),
+        circuit_breakers=CircuitBreakerRegistry(),
+        settings=Settings(environment="test", api_key_pepper="ent-route-pepper"),
+    )
+
+    with TestClient(app) as c:
+        tid = c.post("/v1/tenants/bootstrap", headers={"Authorization": "Bearer tok-alice"}).json()[
+            "personalTenant"
+        ]["tenantId"]
+        bob_tid = c.post("/v1/tenants/bootstrap", headers={"Authorization": "Bearer tok-bob"}).json()[
+            "personalTenant"
+        ]["tenantId"]
+        ha = {"Authorization": "Bearer tok-alice", "X-Tenant-Id": tid}
+        hb = {"Authorization": "Bearer tok-bob", "X-Tenant-Id": bob_tid}
+
+        conn_id = c.post(
+            "/v1/providers",
+            headers=ha,
+            json={
+                "name": "OpenAI",
+                "servingProvider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-test-openai",
+            },
+        ).json()["connectionId"]
+        c.post(f"/v1/providers/{conn_id}/discover", headers=ha)
+
+        # Register multiple independent connected platforms
+        p1 = c.post(
+            "/v1/applications",
+            headers=ha,
+            json={"name": "ichancetek.com Copilot", "defaultRoutingProfile": "balanced"},
+        ).json()
+        p2 = c.post(
+            "/v1/applications",
+            headers=ha,
+            json={"name": "EliteBooks Finance", "defaultRoutingProfile": "lowest_cost"},
+        ).json()
+
+        k1 = c.post(
+            "/v1/api-keys",
+            headers=ha,
+            json={"label": "iChanceTEK Key", "applicationIds": [p1["applicationId"]], "allowedProviders": []},
+        ).json()["secretKey"]
+        k2 = c.post(
+            "/v1/api-keys",
+            headers=ha,
+            json={"label": "EliteBooks Key", "applicationIds": [p2["applicationId"]], "allowedProviders": []},
+        ).json()["secretKey"]
+
+        # Simple classification -> must pick an economical model (gpt-5-nano / gpt-4o-mini), NOT o3
+        r_simple = c.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {k1}"},
+            json={
+                "model": "auto",
+                "messages": [{"role": "user", "content": "Classify this sentiment: Great service!"}],
+            },
+        )
+        assert r_simple.status_code == 200, r_simple.text
+        assert invoked[-1] in ("gpt-5-nano", "gpt-4o-mini")
+
+        # Complex mathematics/reasoning -> must pick reasoning model (o3)
+        r_complex = c.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {k2}"},
+            json={
+                "model": "auto",
+                "routing_profile": "reasoning",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Prove step-by-step the theorem on eigenvalue convergence for this matrix.",
+                    }
+                ],
+            },
+        )
+        assert r_complex.status_code == 200, r_complex.text
+        assert invoked[-1] == "o3"
+
+        # List full persisted request records -> verifies auto platform attribution & isolation
+        reqs_a = c.get("/v1/requests", headers=ha).json()
+        assert len(reqs_a) == 2
+        app_ids = {r["applicationId"] for r in reqs_a}
+        assert p1["applicationId"] in app_ids
+        assert p2["applicationId"] in app_ids
+
+        # Cross-tenant isolation: Bob sees zero of Alice's requests or platforms
+        assert c.get("/v1/requests", headers=hb).json() == []
+        assert c.get("/v1/applications", headers=hb).json() == []
+

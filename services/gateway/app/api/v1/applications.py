@@ -21,7 +21,7 @@ router = APIRouter(prefix="/applications", tags=["Applications"])
 
 @router.get("", response_model=List[ApplicationRecord])
 def list_applications(
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=200, ge=1, le=500),
     ctx: TenantContext = Depends(require_permission(Permission.APPLICATIONS_READ)),
     repo: RouteLLMRepository = Depends(get_repository),
 ) -> List[ApplicationRecord]:

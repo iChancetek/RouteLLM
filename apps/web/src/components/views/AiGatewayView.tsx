@@ -4,18 +4,17 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
-  BarChart3,
   Check,
   Code2,
   Copy,
   Cpu,
   Database,
+  Filter,
   Gauge,
   GitFork,
   Layers,
   Loader2,
   Pause,
-  PieChart,
   Play,
   Radio,
   RefreshCw,
@@ -26,9 +25,10 @@ import {
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import {
+  ApplicationRecord,
   ModelRegistryEntry,
   ProviderConnectionRecord,
-  ProviderModelTelemetrySummary,
+  RequestTraceRecord,
   RoutingProfile,
   UsageMeteringRecord,
 } from "@/lib/types";
@@ -36,16 +36,12 @@ import {
   NeuralRoutingCanvas,
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
-import {
-  InteractiveBarChart,
-  InteractiveDonutChart,
-  RealtimeLatencySparkBars,
-} from "@/components/charts/TelemetryCharts";
+import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
+import { RequestLifecyclePanel } from "@/components/RequestLifecyclePanel";
+import { TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
 import {
-  buildModelPerformanceBars,
-  buildModelShareDonut,
-  buildProviderDistribution,
+  computeTrafficShareAnalytics,
   getProviderPalette,
 } from "@/lib/live-telemetry";
 
@@ -54,16 +50,16 @@ const GATEWAY_URL =
 
 const QUICK_PROMPTS = [
   {
-    label: "Gateway Health Check",
-    text: "Reply in one concise sentence confirming the active model and provider serving this RouteLLM Gateway call.",
+    label: "Simple Classification (Economical)",
+    text: "Classify the sentiment of this customer review as Positive, Neutral, or Negative: 'RouteLLM made switching between AI providers effortless.'",
   },
   {
-    label: "Architect Summary",
-    text: "Explain in 3 crisp bullet points how an AI Gateway improves multi-provider reliability and cost governance.",
+    label: "Complex Reasoning",
+    text: "Analyze step-by-step the architectural trade-offs between cascading model routing and predictive learned routing at 500 RPS.",
   },
   {
     label: "Code Generation",
-    text: "Write a clean TypeScript helper function with retry backoff for an OpenAI-compatible chat client.",
+    text: "Write a concise TypeScript function with exponential backoff retry for an OpenAI-compatible client.",
   },
 ];
 
@@ -76,14 +72,18 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [providers, setProviders] = useState<ProviderConnectionRecord[]>([]);
   const [models, setModels] = useState<ModelRegistryEntry[]>([]);
   const [usageList, setUsageList] = useState<UsageMeteringRecord[]>([]);
-  const [telemetry, setTelemetry] = useState<ProviderModelTelemetrySummary[]>([]);
+  const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
+  const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+
+  const [selectedTrace, setSelectedTrace] = useState<RequestTraceRecord | null>(null);
+  const [liveProcessingStage, setLiveProcessingStage] = useState<number | null>(null);
 
   const [routingMode, setRoutingMode] = useState<"auto" | "direct">("auto");
   const [routingProfile, setRoutingProfile] = useState<RoutingProfile>("balanced");
   const [selectedModel, setSelectedModel] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("You are a precise enterprise assistant.");
   const [userPrompt, setUserPrompt] = useState("");
-  const [streamMode, setStreamMode] = useState(true);
+  const [streamMode, setStreamMode] = useState(false);
   const [temperature, setTemperature] = useState("0.2");
   const [maxTokens, setMaxTokens] = useState("512");
 
@@ -93,11 +93,17 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [running, setRunning] = useState(false);
   const [activeStage, setActiveStage] = useState<1 | 2 | 3 | 4 | null>(null);
 
-  const [livePolling, setLivePolling] = useState(true);
+  // Live Gateway Activity Feed Filters (Section 3B)
+  const [feedPaused, setFeedPaused] = useState(false);
+  const [filterProvider, setFilterProvider] = useState("");
+  const [filterModel, setFilterModel] = useState("");
+  const [filterPlatform, setFilterPlatform] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterFromDate, setFilterFromDate] = useState("");
+  const [filterToDate, setFilterToDate] = useState("");
+
   const [loading, setLoading] = useState(true);
   const [sdkTab, setSdkTab] = useState<"openai" | "python" | "ts" | "curl">("openai");
-  const [barMetric, setBarMetric] = useState<"latency" | "tokens" | "requests">("latency");
-  const [donutMode, setDonutMode] = useState<"provider" | "model">("provider");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
@@ -108,23 +114,26 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       if (!silent) setLoading(true);
       try {
         const token = await getIdToken();
-        const [pList, mList, uList, tList] = await Promise.all([
+        const [pList, mList, uList, rList, aList] = await Promise.all([
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId),
-          gatewayApi.listUsage(token, activeTenantId),
-          gatewayApi.getProviderTelemetry(token, activeTenantId).catch(() => [] as ProviderModelTelemetrySummary[]),
+          gatewayApi.listUsage(token, activeTenantId, 250),
+          gatewayApi.listRequestTraces(token, activeTenantId, 200).catch(() => [] as RequestTraceRecord[]),
+          gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
         ]);
         const enabled = mList.filter((m) => m.enabled);
         setProviders(pList);
         setModels(enabled);
         setUsageList(uList);
-        setTelemetry(tList);
+        setRequestTraces(rList);
+        setApplications(aList);
         setSelectedModel((prev) =>
           prev || (enabled.length > 0 ? `${enabled[0].servingProvider}/${enabled[0].modelId}` : "")
         );
+        setSelectedTrace((prev) => prev ?? (rList.length > 0 ? rList[0] : null));
       } catch (err) {
         if (!silent) {
-          setError(err instanceof Error ? err.message : "Failed to load gateway catalog.");
+          setError(err instanceof Error ? err.message : "Failed to load gateway data.");
         }
       } finally {
         if (!silent) setLoading(false);
@@ -138,14 +147,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   }, [load]);
 
   useEffect(() => {
-    if (!livePolling || !activeTenantId) return;
+    if (feedPaused || !activeTenantId) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible" && !running) {
         void load(true);
       }
     }, 8000);
     return () => window.clearInterval(id);
-  }, [livePolling, activeTenantId, running, load]);
+  }, [feedPaused, activeTenantId, running, load]);
 
   function copyValue(id: string, value: string) {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -155,54 +164,32 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     }
   }
 
-  async function openRequestTrace(record: UsageMeteringRecord) {
-    if (!activeTenantId) return;
-    setDeepDive({
-      eyebrow: "AI Gateway Request Trace",
-      title: `${record.servingProvider}/${record.modelId}`,
-      subtitle: `Request ID: ${record.requestId}`,
-      accentColor: getProviderPalette(record.servingProvider).hex,
-      traceLoading: true,
-      kpis: [
-        { label: "Latency", value: `${Math.round(record.latencyMs)} ms` },
-        { label: "Tokens", value: record.totalTokens.toLocaleString() },
-        {
-          label: "Est. Cost",
-          value:
-            record.estimatedCostUsd != null
-              ? `$${record.estimatedCostUsd.toFixed(6)}`
-              : "Unverified",
-        },
-      ],
-      actionLabel: "Open Observability",
-      actionSection: "observability",
-    });
+  const appNameById = useMemo(
+    () => new Map(applications.map((a) => [a.applicationId, a.name])),
+    [applications]
+  );
 
+  const analytics = useMemo(() => computeTrafficShareAnalytics(usageList), [usageList]);
+
+  const providerRequestCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const p of analytics.providers) out[p.provider] = p.requests;
+    return out;
+  }, [analytics.providers]);
+
+  async function inspectRequestById(requestId: string) {
+    if (!activeTenantId) return;
+    const localMatch = requestTraces.find((r) => r.requestId === requestId);
+    if (localMatch) {
+      setSelectedTrace(localMatch);
+      return;
+    }
     try {
       const token = await getIdToken();
-      const trace = await gatewayApi.getRequestTrace(token, activeTenantId, record.requestId);
-      setDeepDive((prev) =>
-        prev ? { ...prev, traceLoading: false, requestTrace: trace } : null
-      );
+      const trace = await gatewayApi.getRequestTrace(token, activeTenantId, requestId);
+      setSelectedTrace(trace);
     } catch {
-      setDeepDive((prev) =>
-        prev
-          ? {
-            ...prev,
-            traceLoading: false,
-            itemsTitle: "Metered Usage Summary",
-            items: [
-              {
-                id: record.usageId,
-                title: `${record.servingProvider}/${record.modelId}`,
-                subtitle: `${record.inputTokens} in / ${record.outputTokens} out · ${record.latencyMs} ms`,
-                badge: record.status,
-                badgeTone: record.status === "succeeded" ? "emerald" : "rose",
-              },
-            ],
-          }
-          : null
-      );
+      // keep existing selection
     }
   }
 
@@ -215,11 +202,24 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     setOutputText("");
     setReasoningText("");
     setMetaSummary(null);
+    setSelectedTrace(null);
     setActiveStage(1);
+    setLiveProcessingStage(1);
 
-    const t2 = window.setTimeout(() => setActiveStage(2), 180);
-    const t3 = window.setTimeout(() => setActiveStage(3), 380);
-    const t4 = window.setTimeout(() => setActiveStage(4), 620);
+    const timers = [
+      window.setTimeout(() => {
+        setActiveStage(2);
+        setLiveProcessingStage(3);
+      }, 180),
+      window.setTimeout(() => {
+        setActiveStage(3);
+        setLiveProcessingStage(4);
+      }, 380),
+      window.setTimeout(() => {
+        setActiveStage(4);
+        setLiveProcessingStage(6);
+      }, 620),
+    ];
 
     try {
       const token = await getIdToken();
@@ -234,6 +234,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         max_tokens: Number(maxTokens) || undefined,
         ...(routingMode === "auto" ? { routing_profile: routingProfile } : {}),
       };
+
+      let executedRequestId: string | null = null;
 
       if (streamMode && routingMode === "direct") {
         let acc = "";
@@ -258,6 +260,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
           const rllm = chunk.routellm as
             | { serving_provider?: string; model_family?: string; request_id?: string }
             | undefined;
+          if (rllm?.request_id) executedRequestId = rllm.request_id;
           if (rllm?.serving_provider) {
             providerLabel = `${rllm.serving_provider} (${rllm.model_family}) · ${rllm.request_id}`;
           }
@@ -267,59 +270,114 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         );
       } else {
         const res = await gatewayApi.invokeChatCompletion(token, activeTenantId, basePayload);
+        executedRequestId = res.routellm.request_id;
         setOutputText(res.choices[0]?.message?.content ?? "");
         setReasoningText(res.choices[0]?.message?.reasoning_content ?? "");
         const costText =
           res.routellm.estimated_cost_usd != null
-            ? `$${res.routellm.estimated_cost_usd.toFixed(6)}`
-            : "cost unverified";
+            ? `$${res.routellm.estimated_cost_usd.toFixed(6)} est.`
+            : "Cost Not Available";
         setMetaSummary(
           `${res.routellm.serving_provider}/${res.model} · ${res.routellm.latency_ms} ms · ${res.usage.total_tokens} tokens · ${costText}`
         );
       }
+
+      setLiveProcessingStage(8);
       await load(true);
+      if (executedRequestId) {
+        const trace = await gatewayApi
+          .getRequestTrace(token, activeTenantId, executedRequestId)
+          .catch(() => null);
+        if (trace) setSelectedTrace(trace);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gateway invocation failed.");
     } finally {
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
-      window.clearTimeout(t4);
+      timers.forEach((t) => window.clearTimeout(t));
       setRunning(false);
-      window.setTimeout(() => setActiveStage(null), 1200);
+      window.setTimeout(() => {
+        setActiveStage(null);
+        setLiveProcessingStage(null);
+      }, 900);
     }
   }
 
-  const totalTokens = useMemo(
-    () => usageList.reduce((acc, u) => acc + (u.totalTokens || 0), 0),
-    [usageList]
-  );
-  const avgLatency = useMemo(() => {
-    const valid = usageList.map((u) => u.latencyMs).filter((n) => n > 0);
-    if (valid.length === 0) return null;
-    return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
-  }, [usageList]);
-  const successRate = useMemo(() => {
-    if (usageList.length === 0) return null;
-    const ok = usageList.filter((u) => u.status === "succeeded").length;
-    return Math.round((ok / usageList.length) * 100);
-  }, [usageList]);
+  // Unified Activity Feed rows (prefer full RequestTraceRecord; fallback to UsageMeteringRecord)
+  const activityFeedRows = useMemo(() => {
+    const rows =
+      requestTraces.length > 0
+        ? requestTraces.map((r) => ({
+            id: r.requestId,
+            createdAt: r.createdAt,
+            platformId: r.applicationId ?? "",
+            platformLabel: r.applicationId
+              ? appNameById.get(r.applicationId) ?? r.applicationId
+              : "Direct / Console",
+            tenantId: r.tenantId,
+            provider: r.servingProvider,
+            model: r.resolvedModelId,
+            inputTokens: r.inputTokens,
+            outputTokens: r.outputTokens,
+            totalTokens: r.totalTokens,
+            costUsd: r.estimatedCostUsd ?? null,
+            latencyMs: r.latencyMs,
+            strategy: r.routingDecision?.strategy ?? (r.routingDecision?.mode || "direct"),
+            status: r.status,
+            trace: r as RequestTraceRecord | null,
+          }))
+        : usageList.map((u) => ({
+            id: u.requestId,
+            createdAt: u.createdAt,
+            platformId: u.applicationId ?? "",
+            platformLabel: u.applicationId
+              ? appNameById.get(u.applicationId) ?? u.applicationId
+              : "Direct / Console",
+            tenantId: u.tenantId,
+            provider: u.servingProvider,
+            model: u.modelId,
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            totalTokens: u.totalTokens,
+            costUsd: u.estimatedCostUsd,
+            latencyMs: u.latencyMs,
+            strategy: "auto",
+            status: u.status,
+            trace: null as RequestTraceRecord | null,
+          }));
 
-  const providerDist = useMemo(() => buildProviderDistribution(usageList, models), [usageList, models]);
-  const modelDist = useMemo(() => buildModelShareDonut(usageList), [usageList]);
-  const barData = useMemo(
-    () => buildModelPerformanceBars(usageList, telemetry, barMetric),
-    [usageList, telemetry, barMetric]
-  );
-  const providerRequestCounts = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const u of usageList) {
-      out[u.servingProvider] = (out[u.servingProvider] ?? 0) + 1;
-    }
-    return out;
-  }, [usageList]);
+    return rows.filter((row) => {
+      if (filterProvider && row.provider !== filterProvider) return false;
+      if (filterModel && !row.model.toLowerCase().includes(filterModel.toLowerCase())) return false;
+      if (filterPlatform && row.platformId !== filterPlatform) return false;
+      if (filterStatus && row.status !== filterStatus) return false;
+      if (filterFromDate) {
+        const ts = Date.parse(row.createdAt);
+        if (Number.isFinite(ts) && ts < Date.parse(filterFromDate)) return false;
+      }
+      if (filterToDate) {
+        const ts = Date.parse(row.createdAt);
+        if (Number.isFinite(ts) && ts > Date.parse(filterToDate) + 86_399_999) return false;
+      }
+      return true;
+    });
+  }, [
+    requestTraces,
+    usageList,
+    appNameById,
+    filterProvider,
+    filterModel,
+    filterPlatform,
+    filterStatus,
+    filterFromDate,
+    filterToDate,
+  ]);
 
-  const exampleModel =
-    routingMode === "auto" ? "auto" : selectedModel || "openai/gpt-4o-mini";
+  const distinctActiveProviders = useMemo(
+    () => Array.from(new Set(activityFeedRows.map((r) => r.provider))),
+    [activityFeedRows]
+  );
+
+  const exampleModel = routingMode === "auto" ? "auto" : selectedModel || "openai/gpt-4o-mini";
 
   const snippets = {
     openai: `import OpenAI from "openai";
@@ -364,76 +422,81 @@ const res = await client.chatCompletions({
 
   function handleNodeSelect(node: TopologyNodeSelection) {
     if (node.kind === "provider") {
-      const matched = models.filter((m) => m.servingProvider === node.id);
+      const activeForProv = analytics.models.filter(
+        (m) => node.id === "all" || m.provider === node.id
+      );
       setDeepDive({
-        eyebrow: "Gateway Target Provider",
+        eyebrow: "Active Provider Inspection",
         title: node.label,
-        subtitle: `${matched.length} enabled models available on this gateway route`,
+        subtitle: `${activeForProv.length} actively used model(s) handling real traffic`,
         accentColor: getProviderPalette(node.id).hex,
-        itemsTitle: "Routable Models",
-        items: matched.slice(0, 30).map((m) => ({
-          id: m.entryId,
-          title: `${m.servingProvider}/${m.modelId}`,
-          subtitle: `Modalities: ${m.modalities.join(", ")} · Family: ${m.modelFamily}`,
-          badge: "ready",
-          badgeTone: "emerald",
-          onClick: () => {
-            setRoutingMode("direct");
-            setSelectedModel(`${m.servingProvider}/${m.modelId}`);
-            setDeepDive(null);
-          },
+        itemsTitle: "Active Models Processing Traffic",
+        items: activeForProv.map((m) => ({
+          id: m.key,
+          title: `${m.provider}/${m.modelId}`,
+          subtitle: `${m.requests} req · ${m.totalTokens.toLocaleString()} tok · ${
+            m.costUsd != null ? `$${m.costUsd.toFixed(5)} est.` : "Cost N/A"
+          }`,
+          badge: `${m.trafficSharePct.toFixed(1)}% share`,
+          badgeTone: "cyan",
+          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
         })),
         actionLabel: "Manage Providers",
         actionSection: "providers",
       });
     } else {
       setDeepDive({
-        eyebrow: "AI Gateway Pipeline Stage",
+        eyebrow: "Gateway Pipeline Stage",
         title: node.label,
-        subtitle: "Click Invoke Unified Gateway to watch requests illuminate each stage live.",
-        accentColor: "#4f46e5",
+        subtitle: "Scroll below to inspect all 8 live execution lifecycle stages.",
+        accentColor: "#2563eb",
         kpis: [
-          { label: "Recent Calls", value: String(usageList.length) },
-          { label: "Active Models", value: String(models.length) },
-          { label: "Avg Latency", value: avgLatency != null ? `${avgLatency} ms` : "—" },
+          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
+          { label: "Active Models", value: String(analytics.models.length) },
+          {
+            label: "Avg Latency",
+            value: analytics.avgLatencyMs != null ? `${analytics.avgLatencyMs} ms` : "—",
+          },
         ],
-        actionLabel: "Tune Intelligent Router",
-        actionSection: "intelligent-router",
+        actionLabel: "Tune Routing Policies",
+        actionSection: "routing-policies",
       });
     }
   }
 
   return (
-    <div className="space-y-6">
-      {/* Modern Command Header */}
+    <div className="space-y-7">
+      {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono uppercase tracking-[0.16em] text-indigo-600 dark:text-cyan-400 font-semibold">
-            <Radio className="w-3.5 h-3.5" />
-            Unified AI &amp; MCP Gateway Hub
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400 font-semibold">
+            <Radio className="w-4 h-4" />
+            Real-Time AI Gateway Intelligence
             <button
               type="button"
-              onClick={() => setLivePolling((v) => !v)}
-              className={`px-2 py-0.5 rounded-full border text-[10px] inline-flex items-center gap-1 ${livePolling
+              onClick={() => setFeedPaused((v) => !v)}
+              className={`px-2.5 py-0.5 rounded-full border text-xs inline-flex items-center gap-1.5 ${
+                !feedPaused
                   ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
-                  : "bg-slate-100 dark:bg-white/[0.05] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
-                }`}
+                  : "bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-400/35 text-amber-800 dark:text-amber-300"
+              }`}
             >
               <span
-                className={`w-1.5 h-1.5 rounded-full ${livePolling ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
-                  }`}
+                className={`w-2 h-2 rounded-full ${
+                  !feedPaused ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                }`}
               />
-              {livePolling ? "LIVE · 8s" : "PAUSED"}
-              {livePolling ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+              {!feedPaused ? "LIVE FEED · 8s" : "FEED PAUSED"}
+              {!feedPaused ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             </button>
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-chrome">
-            Unified AI Gateway
+          <h1 className="font-display font-semibold text-chrome">
+            Unified AI Gateway &amp; Live Lifecycle Intelligence
           </h1>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            One OpenAI-compatible &amp; provider-neutral gateway (<code className="font-mono">/v1/chat/completions</code>,{" "}
-            <code className="font-mono">/v1/responses</code>, <code className="font-mono">/v1/embeddings</code>,{" "}
-            <code className="font-mono">/v1/mcp</code>) with real-time pipeline telemetry and Firestore metering.
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            Real-time operational observability across every request: 8-stage processing lifecycle,
+            transparent OpenAI model selection, reconciled active traffic share, and direct/auto
+            execution.
           </p>
         </div>
 
@@ -441,10 +504,10 @@ const res = await client.chatCompletions({
           <button
             type="button"
             onClick={() => copyValue("gw-url", `${GATEWAY_URL}/v1`)}
-            className="px-3 py-2 rounded-xl bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-[11px] font-mono text-indigo-700 dark:text-cyan-300 inline-flex items-center gap-1.5 shadow-sm dark:shadow-none"
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-mono text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 shadow-sm dark:shadow-none"
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span className="truncate max-w-[200px]">
+            <span className="truncate max-w-[220px]">
               {GATEWAY_URL.replace(/^https?:\/\//, "")}/v1
             </span>
             {copiedId === "gw-url" ? (
@@ -457,52 +520,48 @@ const res = await client.chatCompletions({
             type="button"
             onClick={() => void load(false)}
             disabled={loading}
-            className="px-3 py-2 rounded-xl bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm dark:shadow-none"
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-sm font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm dark:shadow-none"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </button>
         </div>
       </div>
 
-      {/* 4 Clickable Live Gateway KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {/* 4 Clickable Operational KPI Cards (Larger 28-36px Metrics) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
             id: "calls",
-            label: "Recent Metered Calls",
-            value: usageList.length.toLocaleString(),
-            sub: successRate != null ? `${successRate}% success rate` : "Ready for traffic",
+            label: "Total Gateway Requests",
+            value: analytics.totalRequests.toLocaleString(),
+            sub: `${analytics.succeededRequests} succeeded · ${analytics.failedRequests} failed`,
             icon: Activity,
-            grad: "from-indigo-500 to-cyan-400",
-            badge: "text-indigo-700 dark:text-cyan-300 bg-indigo-50 dark:bg-cyan-500/15 border-indigo-200 dark:border-cyan-400/25",
+            grad: "from-blue-600 to-blue-400",
           },
           {
             id: "models",
-            label: "Routable Models",
-            value: models.length.toLocaleString(),
-            sub: `${providers.filter((p) => p.enabled).length} connected provider(s)`,
+            label: "Active Models in Use",
+            value: String(analytics.models.length),
+            sub: `${models.length} configured · ${analytics.providers.length} active provider(s)`,
             icon: Cpu,
-            grad: "from-violet-500 to-pink-500",
-            badge: "text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border-violet-200 dark:border-violet-400/25",
+            grad: "from-red-600 to-rose-400",
           },
           {
             id: "latency",
-            label: "Avg Gateway Latency",
-            value: avgLatency != null ? `${avgLatency} ms` : "—",
-            sub: "Measured end-to-end",
+            label: "Avg Response Latency",
+            value: analytics.avgLatencyMs != null ? `${analytics.avgLatencyMs} ms` : "—",
+            sub: "Measured end-to-end RTT",
             icon: Gauge,
-            grad: "from-amber-500 to-orange-500",
-            badge: "text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/25",
+            grad: "from-yellow-500 to-amber-400",
           },
           {
             id: "tokens",
-            label: "Metered Tokens",
-            value: totalTokens.toLocaleString(),
-            sub: "Recent 50 executions",
+            label: "Total Metered Tokens",
+            value: analytics.totalTokens.toLocaleString(),
+            sub: `${analytics.totalInputTokens.toLocaleString()} in · ${analytics.totalOutputTokens.toLocaleString()} out`,
             icon: Database,
-            grad: "from-emerald-500 to-teal-400",
-            badge: "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/25",
+            grad: "from-blue-600 to-indigo-500",
           },
         ].map((card) => {
           const Icon = card.icon;
@@ -512,152 +571,151 @@ const res = await client.chatCompletions({
               type="button"
               onClick={() =>
                 setDeepDive({
-                  eyebrow: "AI Gateway Deep Dive",
+                  eyebrow: "AI Gateway Operational Deep Dive",
                   title: `${card.label}: ${card.value}`,
                   subtitle: card.sub,
-                  accentColor: card.id === "latency" ? "#f59e0b" : card.id === "tokens" ? "#10b981" : "#4f46e5",
-                  donut: {
-                    title: "Gateway Provider Distribution",
-                    centerLabel: providerDist.mode === "traffic" ? "Calls" : "Models",
-                    data: providerDist.data,
-                  },
+                  accentColor: card.id === "models" ? "#dc2626" : card.id === "latency" ? "#eab308" : "#2563eb",
                   itemsTitle:
                     card.id === "models"
-                      ? "Click any model to load it into the Gateway Console"
-                      : "Recent Metered Executions (Click for Trace)",
+                      ? "Active Models Currently Processing Traffic"
+                      : "Recent Requests (Click to Load into 8-Stage Lifecycle)",
                   items:
                     card.id === "models"
-                      ? models.slice(0, 30).map((m) => ({
-                        id: m.entryId,
-                        title: `${m.servingProvider}/${m.modelId}`,
-                        subtitle: `Family: ${m.modelFamily} · Modalities: ${m.modalities.join(", ")}`,
-                        badge: "select",
-                        badgeTone: "cyan",
-                        onClick: () => {
-                          setRoutingMode("direct");
-                          setSelectedModel(`${m.servingProvider}/${m.modelId}`);
-                          setDeepDive(null);
-                        },
-                      }))
-                      : usageList.slice(0, 15).map((u) => ({
-                        id: u.usageId,
-                        title: `${u.servingProvider}/${u.modelId}`,
-                        subtitle: `${u.totalTokens} tokens · req ${u.requestId}`,
-                        badge: u.status,
-                        badgeTone: u.status === "succeeded" ? "emerald" : "rose",
-                        metric: `${Math.round(u.latencyMs)} ms`,
-                        onClick: () => void openRequestTrace(u),
-                      })),
+                      ? analytics.models.map((m) => ({
+                          id: m.key,
+                          title: `${m.provider}/${m.modelId}`,
+                          subtitle: `${m.requests} req · ${m.totalTokens.toLocaleString()} tok · ${m.trafficSharePct.toFixed(1)}% share`,
+                          badge: `${m.successRatePct.toFixed(0)}% ok`,
+                          badgeTone: "emerald",
+                          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
+                        }))
+                      : activityFeedRows.slice(0, 15).map((r) => ({
+                          id: r.id,
+                          title: `${r.provider}/${r.model}`,
+                          subtitle: `${r.platformLabel} · ${r.totalTokens} tok · ${r.strategy}`,
+                          badge: r.status,
+                          badgeTone: r.status === "succeeded" ? "emerald" : "rose",
+                          metric: `${Math.round(r.latencyMs)} ms`,
+                          onClick: () => {
+                            void inspectRequestById(r.id);
+                            setDeepDive(null);
+                          },
+                        })),
                   actionLabel: card.id === "models" ? "Open Model Registry" : "Open Observability",
                   actionSection: card.id === "models" ? "model-registry" : "observability",
                 })
               }
-              className="future-card future-card-interactive rounded-2xl p-4 text-left space-y-2.5 group"
+              className="future-card future-card-interactive rounded-2xl p-5 text-left space-y-2.5 group"
             >
-              <div className={`absolute top-0 inset-x-0 h-1 bg-gradient-to-r ${card.grad}`} />
+              <div className={`absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r ${card.grad}`} />
               <div className="flex items-center justify-between pt-0.5">
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   {card.label}
                 </span>
-                <div className={`w-7 h-7 rounded-lg border flex items-center justify-center ${card.badge}`}>
-                  <Icon className="w-3.5 h-3.5" />
-                </div>
+                <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               </div>
-              <p className="font-display text-2xl font-bold text-slate-950 dark:text-white tabular-nums">
+              <p className="font-display text-3xl font-bold text-slate-950 dark:text-white tabular-nums">
                 {card.value}
               </p>
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="text-slate-500">{card.sub}</span>
-                <span className="text-indigo-600 dark:text-cyan-300 font-semibold opacity-0 group-hover:opacity-100 transition">
-                  Inspect →
-                </span>
-              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{card.sub}</p>
             </button>
           );
         })}
       </div>
 
-      {/* Live Interactive 4-Stage Gateway Pipeline Illustration */}
+      {/* Live Active-Only Pipeline Topology */}
       <NeuralRoutingCanvas
         compact
         activeMode={routingMode}
-        activeProvidersCount={providers.filter((p) => p.enabled).length}
+        activeProvidersCount={analytics.providers.length || providers.filter((p) => p.enabled).length}
+        activeModelsCount={analytics.models.length}
         availableModelsCount={models.length}
         connectedProviders={providers}
         providerRequestCounts={providerRequestCounts}
         activePipelineStage={activeStage}
-        liveStreaming={livePolling || running}
+        liveStreaming={!feedPaused || running}
         onNodeSelect={handleNodeSelect}
       />
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
       )}
 
-      {/* Enhanced Live Execution Console + Output & SDK Dock */}
+      {/* 8-Stage Real-Time Request Lifecycle Visualizer (Section 3A Priority Feature) */}
+      <RequestLifecyclePanel
+        trace={selectedTrace}
+        liveProcessingStage={liveProcessingStage}
+        sourcePlatformName={
+          selectedTrace?.applicationId
+            ? appNameById.get(selectedTrace.applicationId) ?? selectedTrace.applicationId
+            : undefined
+        }
+      />
+
+      {/* Live Execution Console + Output & SDK Dock */}
       <div className="grid xl:grid-cols-12 gap-5">
         <form
           onSubmit={handleInvoke}
-          className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4"
+          className="xl:col-span-6 future-glass rounded-2xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Zap className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-              <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+              <Zap className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <h2 className="font-display font-semibold text-slate-950 dark:text-white">
                 Live Gateway Invocation Console
               </h2>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="flex p-0.5 rounded-lg bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] text-[11px] font-mono">
-                <button
-                  type="button"
-                  onClick={() => setRoutingMode("auto")}
-                  className={`px-2.5 py-1 rounded-md transition ${routingMode === "auto"
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 font-semibold shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                    }`}
-                >
-                  Auto Route
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRoutingMode("direct")}
-                  className={`px-2.5 py-1 rounded-md transition ${routingMode === "direct"
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 font-semibold shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                    }`}
-                >
-                  Direct Model
-                </button>
-              </div>
+            <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] text-xs font-mono">
+              <button
+                type="button"
+                onClick={() => setRoutingMode("auto")}
+                className={`px-3 py-1 rounded-lg transition font-semibold ${
+                  routingMode === "auto"
+                    ? "keep-white bg-blue-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                Auto Intelligent Route
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoutingMode("direct")}
+                className={`px-3 py-1 rounded-lg transition font-semibold ${
+                  routingMode === "direct"
+                    ? "keep-white bg-blue-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                Direct Model
+              </button>
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-2.5">
+          <div className="grid sm:grid-cols-3 gap-3">
             {routingMode === "auto" ? (
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Auto Routing Profile (<code className="font-mono">model: &quot;auto&quot;</code>)
                 </label>
                 <select
                   value={routingProfile}
                   onChange={(e) => setRoutingProfile(e.target.value as RoutingProfile)}
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
                 >
-                  <option value="balanced">Balanced (Recommended)</option>
-                  <option value="lowest_cost">Lowest Cost</option>
+                  <option value="balanced">Balanced (Cost-Efficient Optimal)</option>
+                  <option value="lowest_cost">Lowest Cost (Economical First)</option>
                   <option value="highest_quality">Highest Quality</option>
                   <option value="lowest_latency">Lowest Latency</option>
                   <option value="coding">Coding</option>
-                  <option value="reasoning">Reasoning</option>
+                  <option value="reasoning">Complex Reasoning</option>
                 </select>
               </div>
             ) : (
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Target Model (<code className="font-mono">provider/model</code>)
                 </label>
                 <input
@@ -666,7 +724,7 @@ const res = await client.chatCompletions({
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
                   placeholder="openai/gpt-4o-mini"
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white font-mono"
                 />
                 <datalist id="tenant-models-gw">
                   {models.map((m) => (
@@ -678,7 +736,7 @@ const res = await client.chatCompletions({
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Temp
                 </label>
                 <input
@@ -688,11 +746,11 @@ const res = await client.chatCompletions({
                   max="2"
                   value={temperature}
                   onChange={(e) => setTemperature(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                  className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Max Tok
                 </label>
                 <input
@@ -700,36 +758,36 @@ const res = await client.chatCompletions({
                   min="1"
                   value={maxTokens}
                   onChange={(e) => setMaxTokens(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                  className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
                 />
               </div>
             </div>
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
               System Instruction
             </label>
             <input
               type="text"
               value={systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
             />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 User Prompt
               </label>
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {QUICK_PROMPTS.map((qp) => (
                   <button
                     key={qp.label}
                     type="button"
                     onClick={() => setUserPrompt(qp.text)}
-                    className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 dark:bg-white/[0.05] dark:hover:bg-cyan-500/15 border border-slate-200 dark:border-white/[0.08] text-[10px] text-slate-700 dark:text-slate-300 transition"
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 dark:bg-white/[0.06] dark:hover:bg-blue-500/15 border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200 transition"
                   >
                     + {qp.label}
                   </button>
@@ -741,51 +799,51 @@ const res = await client.chatCompletions({
               rows={4}
               value={userPrompt}
               onChange={(e) => setUserPrompt(e.target.value)}
-              placeholder="Send a live prompt through your RouteLLM Gateway..."
-              className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              placeholder="Send a prompt to watch all 8 gateway lifecycle stages execute in real time..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             {routingMode === "direct" ? (
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={streamMode}
                   onChange={(e) => setStreamMode(e.target.checked)}
-                  className="accent-indigo-600"
+                  className="accent-blue-600"
                 />
                 SSE Real-Time Stream
               </label>
             ) : (
-              <span className="text-[11px] font-mono text-indigo-600 dark:text-cyan-300 inline-flex items-center gap-1">
-                <GitFork className="w-3.5 h-3.5" />
-                4-stage auto selection + retries + failover
+              <span className="text-xs font-mono text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 font-medium">
+                <GitFork className="w-4 h-4" />
+                Selects least-expensive eligible model for task complexity
               </span>
             )}
 
             <button
               type="submit"
               disabled={running}
-              className="keep-white px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:brightness-110 text-white font-semibold text-xs inline-flex items-center gap-2 shadow-lg shadow-indigo-500/20 disabled:opacity-50 transition"
+              className="keep-white px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-600 hover:brightness-110 text-white font-semibold text-sm inline-flex items-center gap-2 shadow-lg shadow-blue-600/20 disabled:opacity-50 transition"
             >
               {running ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-4 h-4" />
               )}
-              {running ? "Routing & Executing..." : "Invoke Unified Gateway"}
+              {running ? "Executing 8-Stage Pipeline..." : "Invoke Unified Gateway"}
             </button>
           </div>
         </form>
 
-        {/* Right: Normalized Response + Live SDK Integration */}
+        {/* Right: Normalized Response + SDK Code */}
         <div className="xl:col-span-6 space-y-4">
-          <div className="future-glass rounded-2xl p-5 space-y-3">
+          <div className="future-glass rounded-2xl p-5 sm:p-6 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-                <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                <Sparkles className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <h2 className="font-display font-semibold text-slate-950 dark:text-white">
                   Normalized Gateway Response
                 </h2>
               </div>
@@ -793,15 +851,15 @@ const res = await client.chatCompletions({
                 <button
                   type="button"
                   onClick={() => copyValue("gw-out", outputText)}
-                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] text-[10.5px] font-mono text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] text-xs font-mono text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
                 >
                   {copiedId === "gw-out" ? (
                     <>
-                      <Check className="w-3 h-3 text-emerald-500" /> Copied
+                      <Check className="w-3.5 h-3.5 text-emerald-500" /> Copied
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3 h-3" /> Copy
+                      <Copy className="w-3.5 h-3.5" /> Copy
                     </>
                   )}
                 </button>
@@ -809,35 +867,34 @@ const res = await client.chatCompletions({
             </div>
 
             {metaSummary && (
-              <p className="text-[11px] font-mono text-emerald-800 dark:text-cyan-300 bg-emerald-50 dark:bg-cyan-500/10 border border-emerald-200 dark:border-cyan-500/25 px-3 py-1.5 rounded-xl">
+              <p className="text-xs font-mono font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 px-3.5 py-2 rounded-xl">
                 {metaSummary}
               </p>
             )}
 
             {reasoningText && (
-              <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/25 text-[11px] text-indigo-900 dark:text-indigo-200 whitespace-pre-wrap">
-                <span className="font-mono uppercase text-[10px] text-indigo-600 dark:text-indigo-400 block mb-1">
+              <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-400/25 text-xs text-blue-950 dark:text-blue-200 whitespace-pre-wrap">
+                <span className="font-mono uppercase text-xs font-bold text-blue-700 dark:text-blue-300 block mb-1">
                   Reasoning Trace
                 </span>
                 {reasoningText}
               </div>
             )}
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap min-h-[126px] max-h-[240px] overflow-y-auto font-mono leading-relaxed">
-              {outputText || "Live normalized output will stream here as soon as you invoke a model."}
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap min-h-[132px] max-h-[240px] overflow-y-auto font-mono leading-relaxed">
+              {outputText || "Live normalized output will appear here once you invoke a request."}
             </div>
           </div>
 
-          {/* SDK Quickstart with Production URL */}
-          <div className="future-glass rounded-2xl p-5 space-y-3">
+          <div className="future-glass rounded-2xl p-5 sm:p-6 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Code2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                <Code2 className="w-5 h-5 text-red-600 dark:text-red-400" />
+                <h2 className="font-display font-semibold text-slate-950 dark:text-white">
                   Drop-In Gateway Integration
                 </h2>
               </div>
-              <div className="flex gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[10.5px] font-mono">
+              <div className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-xs font-mono">
                 {(
                   [
                     { id: "openai", label: "OpenAI SDK" },
@@ -850,10 +907,11 @@ const res = await client.chatCompletions({
                     key={t.id}
                     type="button"
                     onClick={() => setSdkTab(t.id)}
-                    className={`px-2 py-0.5 rounded-md transition ${sdkTab === t.id
-                        ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 font-semibold shadow-sm"
-                        : "text-slate-600 dark:text-slate-400"
-                      }`}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                      sdkTab === t.id
+                        ? "keep-white bg-blue-600 text-white shadow-sm"
+                        : "text-slate-600 dark:text-slate-300"
+                    }`}
                   >
                     {t.label}
                   </button>
@@ -861,21 +919,21 @@ const res = await client.chatCompletions({
               </div>
             </div>
             <div className="relative">
-              <pre className="code-terminal p-3.5 pr-20 rounded-xl text-[11px] text-cyan-100 font-mono overflow-x-auto leading-relaxed">
+              <pre className="code-terminal p-4 pr-24 rounded-xl text-[12.5px] text-cyan-100 font-mono overflow-x-auto leading-relaxed">
                 {snippets[sdkTab]}
               </pre>
               <button
                 type="button"
                 onClick={() => copyValue("gw-sdk", snippets[sdkTab])}
-                className="keep-white absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/20 text-[10px] font-mono text-white inline-flex items-center gap-1"
+                className="keep-white absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/20 text-xs font-mono text-white inline-flex items-center gap-1"
               >
                 {copiedId === "gw-sdk" ? (
                   <>
-                    <Check className="w-3 h-3 text-emerald-400" /> Copied
+                    <Check className="w-3.5 h-3.5 text-emerald-400" /> Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3 h-3" /> Copy
+                    <Copy className="w-3.5 h-3.5" /> Copy
                   </>
                 )}
               </button>
@@ -884,133 +942,197 @@ const res = await client.chatCompletions({
         </div>
       </div>
 
-      {/* Colorful Interactive Charts Dock inside AI Gateway */}
-      <div className="grid xl:grid-cols-12 gap-5">
-        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-              <PieChart className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-              Gateway Traffic Share
+      {/* Reconciled Traffic Share, 3D Red/Blue/Yellow Charts, Active Providers & Active Models */}
+      <TrafficShareSection
+        usageRecords={usageList}
+        onInspectProvider={(prov) => handleNodeSelect({ kind: "provider", id: prov, label: prov })}
+        onInspectModel={(modelKey) => {
+          const match = requestTraces.find(
+            (r) => `${r.servingProvider}/${r.resolvedModelId}` === modelKey
+          );
+          if (match) setSelectedTrace(match);
+        }}
+      />
+
+      {/* Section 3B: Filterable Live Gateway Activity Feed */}
+      <div className="future-glass rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+              <Layers className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              Live Gateway Activity Feed ({activityFeedRows.length})
             </h2>
-            <div className="flex gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[10.5px] font-mono">
-              {(["provider", "model"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setDonutMode(m)}
-                  className={`px-2 py-0.5 rounded-md capitalize ${donutMode === m
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 font-semibold shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                    }`}
-                >
-                  {m}s
-                </button>
-              ))}
-            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Click any request row to inspect its complete 8-stage execution lifecycle above.
+              Pause pauses visual updates only; gateway traffic continues uninterrupted.
+            </p>
           </div>
-          <InteractiveDonutChart
-            data={donutMode === "model" && modelDist.length > 0 ? modelDist : providerDist.data}
-            centerLabel={providerDist.mode === "traffic" ? "Calls" : "Models"}
-            onSliceClick={(slice) =>
-              handleNodeSelect({ kind: "provider", id: slice.id, label: slice.label })
-            }
-          />
+          <button
+            type="button"
+            onClick={() => setFeedPaused((v) => !v)}
+            className={`px-3.5 py-2 rounded-xl border text-sm font-semibold inline-flex items-center gap-1.5 ${
+              !feedPaused
+                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
+                : "bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-400/35 text-amber-800 dark:text-amber-300"
+            }`}
+          >
+            {!feedPaused ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            {!feedPaused ? "Pause Feed" : "Resume Feed"}
+          </button>
         </div>
 
-        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-              Model Performance Bars
-            </h2>
-            <div className="flex gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[10.5px] font-mono">
-              {(["latency", "tokens", "requests"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setBarMetric(m)}
-                  className={`px-2 py-0.5 rounded-md capitalize ${barMetric === m
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 font-semibold shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                    }`}
-                >
-                  {m}
-                </button>
+        {/* Multi-Dimensional Filter Bar */}
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.025] border border-slate-200 dark:border-white/[0.08] grid sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-center">
+          <div className="flex items-center gap-1.5">
+            <Filter className="w-4 h-4 text-slate-400 shrink-0" />
+            <select
+              aria-label="Filter by provider"
+              value={filterProvider}
+              onChange={(e) => setFilterProvider(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+            >
+              <option value="">All Providers</option>
+              {distinctActiveProviders.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
               ))}
-            </div>
+            </select>
           </div>
-          <InteractiveBarChart
-            data={barData}
-            unit={barMetric === "latency" ? "ms" : barMetric === "tokens" ? "tok" : "req"}
-          />
-        </div>
-      </div>
 
-      {/* Real-Time Spark-Bars + Clickable Metered Executions */}
-      <div className="future-glass rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-            <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Live Firestore Metered Executions ({usageList.length})
-          </h2>
-          <span className="text-[11px] text-slate-500">
-            Click any bar or row for the persisted 4-stage routing trace
-          </span>
+          <input
+            type="text"
+            value={filterModel}
+            onChange={(e) => setFilterModel(e.target.value)}
+            placeholder="Filter model..."
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+          />
+
+          <select
+            aria-label="Filter by connected platform"
+            value={filterPlatform}
+            onChange={(e) => setFilterPlatform(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+          >
+            <option value="">All Platforms</option>
+            {applications.map((a) => (
+              <option key={a.applicationId} value={a.applicationId}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+          >
+            <option value="">All Statuses</option>
+            <option value="succeeded">Succeeded</option>
+            <option value="failed">Failed</option>
+          </select>
+
+          <input
+            type="date"
+            aria-label="From date"
+            value={filterFromDate}
+            onChange={(e) => setFilterFromDate(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+          />
+
+          <input
+            type="date"
+            aria-label="To date"
+            value={filterToDate}
+            onChange={(e) => setFilterToDate(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs"
+          />
         </div>
 
         <RealtimeLatencySparkBars
           records={usageList}
-          onSelectRequest={(r) => void openRequestTrace(r)}
+          onSelectRequest={(r) => void inspectRequestById(r.requestId)}
         />
 
-        {usageList.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No metered gateway executions yet for this tenant. Run a prompt above to see real-time
-            telemetry.
+        {activityFeedRows.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            No matching requests found for the current filters.
           </p>
         ) : (
-          <div className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
-            {usageList.slice(0, 12).map((u) => {
-              const pal = getProviderPalette(u.servingProvider);
-              return (
-                <button
-                  key={u.usageId}
-                  type="button"
-                  onClick={() => void openRequestTrace(u)}
-                  className="w-full text-left py-2.5 px-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.04] transition flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: pal.hex }}
-                    />
-                    <span className="font-mono font-semibold text-slate-900 dark:text-white truncate">
-                      {u.servingProvider}/{u.modelId}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${u.status === "succeeded"
-                          ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                        }`}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left font-mono">
+              <thead className="uppercase text-slate-500 border-b border-slate-200 dark:border-white/[0.08]">
+                <tr>
+                  <th className="pr-3">Timestamp</th>
+                  <th className="pr-3">Request ID</th>
+                  <th className="pr-3">Platform</th>
+                  <th className="pr-3">Provider / Model</th>
+                  <th className="pr-3">In / Out (Total)</th>
+                  <th className="pr-3">Est. Cost</th>
+                  <th className="pr-3">Latency</th>
+                  <th className="pr-3">Strategy</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
+                {activityFeedRows.slice(0, 30).map((row) => {
+                  const isSelected = selectedTrace?.requestId === row.id;
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={() => void inspectRequestById(row.id)}
+                      className={`cursor-pointer transition ${
+                        isSelected
+                          ? "bg-blue-50 dark:bg-blue-500/15"
+                          : "hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+                      }`}
                     >
-                      {u.status}
-                    </span>
-                    <span className="hidden sm:inline text-[11px] font-mono text-slate-400">
-                      {u.requestId}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
-                    <span>
-                      {u.inputTokens} in / {u.outputTokens} out ({u.totalTokens} tok)
-                    </span>
-                    <span className="font-semibold text-indigo-700 dark:text-cyan-300">
-                      {Math.round(u.latencyMs)} ms
-                    </span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </button>
-              );
-            })}
+                      <td className="pr-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {new Date(row.createdAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </td>
+                      <td className="pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        {row.id.slice(0, 14)}
+                      </td>
+                      <td className="pr-3 font-sans font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                        {row.platformLabel}
+                      </td>
+                      <td className="pr-3 font-semibold text-slate-950 dark:text-white whitespace-nowrap">
+                        {row.provider}/{row.model}
+                      </td>
+                      <td className="pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        {row.inputTokens} / {row.outputTokens} ({row.totalTokens})
+                      </td>
+                      <td className="pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        {row.costUsd != null ? `$${row.costUsd.toFixed(5)}` : "Not Available"}
+                      </td>
+                      <td className="pr-3 font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                        {Math.round(row.latencyMs)} ms
+                      </td>
+                      <td className="pr-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {row.strategy}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-xs font-semibold uppercase inline-flex items-center gap-1 ${
+                            row.status === "succeeded"
+                              ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300"
+                          }`}
+                        >
+                          {row.status}
+                          <ArrowUpRight className="w-3 h-3" />
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

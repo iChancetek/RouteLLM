@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  CheckCircle2,
   KeyRound,
   Layers,
   Loader2,
@@ -18,16 +19,21 @@ import {
   detectProviderUrlMismatch,
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
+import { computeTrafficShareAnalytics } from "@/lib/live-telemetry";
 import {
   ProviderConnectionRecord,
   ProviderPresetDescriptor,
   ServingProvider,
+  UsageMeteringRecord,
 } from "@/lib/types";
+
+type ConnectionFilter = "active_healthy" | "all" | "attention";
 
 export function ProvidersView() {
   const { activeTenantId, permissions, getIdToken } = useAuthTenant();
   const [presets, setPresets] = useState<ProviderPresetDescriptor[]>([]);
   const [connections, setConnections] = useState<ProviderConnectionRecord[]>([]);
+  const [usageRecords, setUsageRecords] = useState<UsageMeteringRecord[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ServingProvider>("openai");
   const [name, setName] = useState("");
   const [region, setRegion] = useState("");
@@ -36,9 +42,11 @@ export function ProvidersView() {
   const [priority, setPriority] = useState("100");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [newRotateKey, setNewRotateKey] = useState("");
   const [keyCleanNote, setKeyCleanNote] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [filterMode, setFilterMode] = useState<ConnectionFilter>("all");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,12 +59,14 @@ export function ProvidersView() {
     setError(null);
     try {
       const token = await getIdToken();
-      const [presetList, connList] = await Promise.all([
+      const [presetList, connList, usageList] = await Promise.all([
         gatewayApi.listProviderPresets(token),
         gatewayApi.listProviders(token, activeTenantId),
+        gatewayApi.listUsage(token, activeTenantId, 500).catch(() => [] as UsageMeteringRecord[]),
       ]);
       setPresets(presetList);
       setConnections(connList);
+      setUsageRecords(usageList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load providers.");
     }
@@ -66,6 +76,32 @@ export function ProvidersView() {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenantId]);
+
+  const trafficAnalytics = useMemo(
+    () => computeTrafficShareAnalytics(usageRecords),
+    [usageRecords]
+  );
+
+  const providerAnalyticsMap = useMemo(
+    () => new Map(trafficAnalytics.providers.map((p) => [p.provider, p])),
+    [trafficAnalytics.providers]
+  );
+
+  const healthyActiveConnections = useMemo(
+    () => connections.filter((c) => c.enabled && c.healthStatus === "healthy"),
+    [connections]
+  );
+
+  const attentionConnections = useMemo(
+    () => connections.filter((c) => !c.enabled || c.healthStatus !== "healthy"),
+    [connections]
+  );
+
+  const displayedConnections = useMemo(() => {
+    if (filterMode === "active_healthy") return healthyActiveConnections;
+    if (filterMode === "attention") return attentionConnections;
+    return connections;
+  }, [connections, healthyActiveConnections, attentionConnections, filterMode]);
 
   function handleSelectPreset(provider: ServingProvider) {
     setSelectedProvider(provider);
@@ -156,7 +192,9 @@ export function ProvidersView() {
     try {
       const token = await getIdToken();
       const res = await gatewayApi.discoverProviderModels(token, activeTenantId, connectionId);
-      setFeedback(`Discovered and synced ${res.discoveredCount} live models into Firestore Model Registry.`);
+      setFeedback(
+        `Discovered and synced ${res.discoveredCount} live models into Firestore Model Registry.`
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Model discovery failed.");
@@ -211,6 +249,7 @@ export function ProvidersView() {
     try {
       const token = await getIdToken();
       await gatewayApi.deleteProvider(token, activeTenantId, connectionId);
+      setConfirmDeleteId(null);
       setFeedback("Provider connection and associated secret removed.");
       await load();
     } catch (err) {
@@ -221,51 +260,144 @@ export function ProvidersView() {
   }
 
   const healthColor = (status: string) => {
-    if (status === "healthy") return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
-    if (status === "degraded") return "bg-amber-500/15 text-amber-300 border-amber-500/30";
-    if (status === "unhealthy") return "bg-rose-500/15 text-rose-300 border-rose-500/30";
-    return "bg-slate-800 text-slate-300 border-slate-700";
+    if (status === "healthy")
+      return "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30";
+    if (status === "degraded")
+      return "bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30";
+    if (status === "unhealthy")
+      return "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30";
+    return "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700";
   };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-white">Providers & Inference Endpoints</h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Connect one provider for same-provider routing or multiple providers (OpenAI, Claude,
-          Gemini, DeepSeek, Kimi, GLM, Llama hosts, and self-hosted vLLM/SGLang/TensorRT-LLM) for
-          cross-provider routing. Credentials are never stored in plaintext in Firestore.
+        <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.16em] text-blue-600 dark:text-cyan-400 font-semibold">
+          <Layers className="w-4 h-4" />
+          Active Serving Providers & BYOK Vault
+        </div>
+        <h1 className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1">
+          Providers & Inference Endpoints
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl">
+          Operational views highlight active providers actively serving requests. Connect OpenAI,
+          Anthropic Claude, Google Gemini, DeepSeek, Kimi, GLM, Llama hosts, or self-hosted
+          vLLM/SGLang endpoints. Credentials are stored encrypted in Secret Manager, never plaintext
+          in Firestore.
         </p>
       </div>
 
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-sm">
           {error}
         </div>
       )}
       {feedback && (
-        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-sm">
           {feedback}
         </div>
       )}
 
+      {/* Active Providers Live Telemetry Summary (Section 5 & 6) */}
+      <div className="future-card rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+              Active Providers Processing Traffic ({trafficAnalytics.providers.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Only providers with verified live requests appear here — reconciled directly from
+              Firestore telemetry.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-600 dark:text-slate-300">
+            {healthyActiveConnections.length} healthy endpoint
+            {healthyActiveConnections.length === 1 ? "" : "s"} ·{" "}
+            {trafficAnalytics.totalRequests.toLocaleString()} metered requests
+          </span>
+        </div>
+
+        {trafficAnalytics.providers.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No live traffic recorded yet. Once an application or playground sends a request, active
+            provider share, token volume, latency, and cost appear here automatically.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-4">Provider</th>
+                  <th className="py-2.5 px-3 text-right">Requests</th>
+                  <th className="py-2.5 px-3 text-right">Traffic Share</th>
+                  <th className="py-2.5 px-3 text-right">Input / Output / Total</th>
+                  <th className="py-2.5 px-3 text-right">Cost</th>
+                  <th className="py-2.5 px-3 text-right">Avg Latency</th>
+                  <th className="py-2.5 pl-3 text-right">Success Rate</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80 text-sm">
+                {trafficAnalytics.providers.map((p) => (
+                  <tr key={p.provider}>
+                    <td className="py-3 pr-4 font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0"
+                        style={{ backgroundColor: p.color }}
+                      />
+                      {p.displayName}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-semibold text-slate-900 dark:text-white">
+                      {p.requests.toLocaleString()}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono font-semibold text-blue-600 dark:text-cyan-400">
+                      {p.trafficSharePct.toFixed(1)}%
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-xs text-slate-700 dark:text-slate-300">
+                      {p.inputTokens.toLocaleString()} / {p.outputTokens.toLocaleString()} /{" "}
+                      <strong className="text-slate-950 dark:text-white">
+                        {p.totalTokens.toLocaleString()}
+                      </strong>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-slate-200">
+                      {p.costUsd != null ? `$${p.costUsd.toFixed(4)}` : "Not Available"}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-slate-200">
+                      {p.avgLatencyMs != null ? `${p.avgLatencyMs} ms` : "Not Available"}
+                    </td>
+                    <td className="py-3 pl-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      {p.successRatePct.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Connect New Provider Form */}
       {canWrite && (
         <form
           onSubmit={handleConnect}
-          className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-4"
+          className="future-card rounded-2xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex items-center gap-2">
-            <Plus className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-white">Connect Serving Provider or Endpoint</h2>
+            <Plus className="w-5 h-5 text-blue-600 dark:text-cyan-400" />
+            <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
+              Connect Serving Provider or Endpoint
+            </h2>
           </div>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Serving Provider</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Serving Provider
+              </label>
               <select
                 value={selectedProvider}
                 onChange={(e) => handleSelectPreset(e.target.value as ServingProvider)}
-                className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
               >
                 {presets.map((p) => (
                   <option key={p.servingProvider} value={p.servingProvider}>
@@ -276,19 +408,21 @@ export function ProvidersView() {
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Connection Label</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Connection Label
+              </label>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. OpenAI Prod or Groq Llama"
-                className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Region / Endpoint Variant
               </label>
               {activePreset && Object.keys(activePreset.regionalEndpoints).length > 0 ? (
@@ -299,7 +433,7 @@ export function ProvidersView() {
                     const url = activePreset.regionalEndpoints[e.target.value];
                     if (url) setBaseUrl(url);
                   }}
-                  className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
                 >
                   {Object.entries(activePreset.regionalEndpoints).map(([reg, url]) => (
                     <option key={reg} value={reg}>
@@ -313,13 +447,13 @@ export function ProvidersView() {
                   value={region}
                   onChange={(e) => setRegion(e.target.value)}
                   placeholder="us-central1 / self-hosted"
-                  className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
                 />
               )}
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 AI Provider API Base URL{" "}
                 <span className="text-slate-500">
                   (leave default for OpenAI/Anthropic/Gemini — do not enter your app domain)
@@ -331,18 +465,18 @@ export function ProvidersView() {
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
                 placeholder={activePreset?.defaultBaseUrl ?? "https://vllm.internal.example.com/v1"}
-                className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white font-mono"
               />
               {urlWarning && (
-                <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="mt-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/35 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-start gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                     {urlWarning.message}
                   </span>
                   <button
                     type="button"
                     onClick={() => setBaseUrl(urlWarning.expectedUrl)}
-                    className="px-2.5 py-1 rounded bg-amber-400 text-slate-950 font-semibold shrink-0"
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0"
                   >
                     Reset to Default
                   </button>
@@ -351,7 +485,7 @@ export function ProvidersView() {
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 API Key (BYOK → Secret Store)
               </label>
               <input
@@ -363,17 +497,19 @@ export function ProvidersView() {
                   setApiKey(res.cleaned);
                   setKeyCleanNote(res.wasSanitized ? (res.note ?? null) : null);
                 }}
-                placeholder={activePreset?.requiresApiKey ? "sk-... (paste raw key)" : "Optional for self-hosted"}
-                className="w-full px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
+                placeholder={
+                  activePreset?.requiresApiKey ? "sk-... (paste raw key)" : "Optional for self-hosted"
+                }
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white font-mono"
               />
               {keyCleanNote && (
-                <p className="mt-1 text-[10.5px] text-emerald-400">{keyCleanNote}</p>
+                <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">{keyCleanNote}</p>
               )}
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span>Priority:</span>
               <input
                 type="number"
@@ -381,7 +517,7 @@ export function ProvidersView() {
                 max="1000"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
-                className="w-20 px-2 py-1 rounded bg-obsidian-950 border border-slate-700 text-xs text-white"
+                className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
               />
               {activePreset?.typicalModelFamilies && (
                 <span className="hidden sm:inline text-slate-500">
@@ -392,143 +528,216 @@ export function ProvidersView() {
             <button
               type="submit"
               disabled={submitting}
-              className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+              className="keep-white px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:brightness-110 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
             >
-              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
               Connect, Test & Discover Models
             </button>
           </div>
         </form>
       )}
 
-      {/* Connected Providers List */}
-      <div className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Connected Provider Endpoints */}
+      <div className="future-card rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-indigo-400" />
-            <h2 className="text-sm font-semibold text-white">
-              Connected Tenant Providers ({connections.length})
+            <Layers className="w-5 h-5 text-blue-600 dark:text-indigo-400" />
+            <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
+              Configured Provider Connections ({displayedConnections.length})
             </h2>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFilterMode("all")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                filterMode === "all"
+                  ? "bg-blue-600 text-white border-blue-600"
+                  : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+              }`}
+            >
+              All ({connections.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode("active_healthy")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                filterMode === "active_healthy"
+                  ? "bg-emerald-600 text-white border-emerald-600"
+                  : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+              }`}
+            >
+              Healthy & Active ({healthyActiveConnections.length})
+            </button>
+            {attentionConnections.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterMode("attention")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  filterMode === "attention"
+                    ? "bg-rose-600 text-white border-rose-600"
+                    : "bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30"
+                }`}
+              >
+                Needs Attention ({attentionConnections.length})
+              </button>
+            )}
           </div>
         </div>
 
-        {connections.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No providers connected yet. Connect any commercial provider, third-party Llama/Kimi/GLM
-            inference host, or self-hosted endpoint above.
+        {displayedConnections.length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No provider connections match this view.
           </p>
         ) : (
           <div className="space-y-3">
-            {connections.map((conn) => (
-              <div
-                key={conn.connectionId}
-                className="p-4 rounded-xl bg-obsidian-950 border border-slate-800 space-y-3"
-              >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-white">{conn.name}</span>
-                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-[10px] uppercase">
-                        {conn.servingProvider}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded border font-mono text-[10px] uppercase ${healthColor(
-                          conn.healthStatus
-                        )}`}
-                      >
-                        {conn.healthStatus}
-                      </span>
-                      {!conn.enabled && (
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] uppercase">
-                          Disabled
+            {displayedConnections.map((conn) => {
+              const liveStats = providerAnalyticsMap.get(conn.servingProvider);
+              return (
+                <div
+                  key={conn.connectionId}
+                  className="p-4 rounded-xl bg-slate-50/70 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-semibold text-slate-950 dark:text-white">
+                          {conn.name}
                         </span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-mono text-xs uppercase">
+                          {conn.servingProvider}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full border font-mono text-xs uppercase ${healthColor(
+                            conn.healthStatus
+                          )}`}
+                        >
+                          {conn.healthStatus}
+                        </span>
+                        {!conn.enabled && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs uppercase">
+                            Disabled
+                          </span>
+                        )}
+                        {liveStats && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-mono">
+                            {liveStats.requests} req · {liveStats.trafficSharePct.toFixed(1)}% share
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">
+                        {conn.baseUrl} · key: {conn.maskedKey} · models:{" "}
+                        {conn.discoveredModelsCount}
+                        {conn.lastLatencyMs != null ? ` · ${conn.lastLatencyMs} ms` : ""}
+                      </p>
+                      {conn.lastError && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          Last error: {conn.lastError}
+                        </p>
                       )}
                     </div>
-                    <p className="text-[11px] font-mono text-slate-400 break-all">
-                      {conn.baseUrl} · key: {conn.maskedKey} · models: {conn.discoveredModelsCount}
-                      {conn.lastLatencyMs != null ? ` · ${conn.lastLatencyMs} ms` : ""}
-                    </p>
-                    {conn.lastError && (
-                      <p className="text-[11px] text-rose-400">Last error: {conn.lastError}</p>
+
+                    {canWrite && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyId === conn.connectionId}
+                          onClick={() => void handleTest(conn.connectionId)}
+                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-obsidian-850 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5"
+                        >
+                          <Activity className="w-3.5 h-3.5 text-emerald-500" />
+                          Test
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === conn.connectionId}
+                          onClick={() => void handleDiscover(conn.connectionId)}
+                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-obsidian-850 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-blue-700 dark:text-cyan-300 inline-flex items-center gap-1.5"
+                        >
+                          <Search className="w-3.5 h-3.5" />
+                          Discover Models
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === conn.connectionId}
+                          onClick={() =>
+                            setRotatingId(
+                              rotatingId === conn.connectionId ? null : conn.connectionId
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-obsidian-850 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                          Rotate
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === conn.connectionId}
+                          onClick={() => void handleToggle(conn)}
+                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-obsidian-850 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          {conn.enabled ? "Disable" : "Enable"}
+                        </button>
+
+                        {confirmDeleteId === conn.connectionId ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === conn.connectionId}
+                              onClick={() => void handleDelete(conn.connectionId)}
+                              className="keep-white px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === conn.connectionId}
+                            onClick={() => setConfirmDeleteId(conn.connectionId)}
+                            title="Delete provider connection"
+                            className="p-2 rounded-lg text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
 
-                  {canWrite && (
-                    <div className="flex flex-wrap items-center gap-2">
+                  {rotatingId === conn.connectionId && (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <input
+                        type="password"
+                        value={newRotateKey}
+                        onChange={(e) => setNewRotateKey(e.target.value)}
+                        placeholder="Enter new provider API key"
+                        className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-900 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white font-mono"
+                      />
                       <button
                         type="button"
-                        disabled={busyId === conn.connectionId}
-                        onClick={() => void handleTest(conn.connectionId)}
-                        className="px-2.5 py-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-slate-700 text-xs text-slate-200 inline-flex items-center gap-1"
+                        onClick={() => void handleRotate(conn.connectionId)}
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold"
                       >
-                        <Activity className="w-3.5 h-3.5 text-emerald-400" />
-                        Test
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === conn.connectionId}
-                        onClick={() => void handleDiscover(conn.connectionId)}
-                        className="px-2.5 py-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-slate-700 text-xs text-cyan-300 inline-flex items-center gap-1"
-                      >
-                        <Search className="w-3.5 h-3.5" />
-                        Discover Models
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === conn.connectionId}
-                        onClick={() =>
-                          setRotatingId(rotatingId === conn.connectionId ? null : conn.connectionId)
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-slate-700 text-xs text-slate-200 inline-flex items-center gap-1"
-                      >
-                        <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                        Rotate
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === conn.connectionId}
-                        onClick={() => void handleToggle(conn)}
-                        className="px-2.5 py-1.5 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        {conn.enabled ? "Disable" : "Enable"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === conn.connectionId}
-                        onClick={() => void handleDelete(conn.connectionId)}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        Save Rotated Secret
                       </button>
                     </div>
                   )}
                 </div>
-
-                {rotatingId === conn.connectionId && (
-                  <div className="flex gap-2 pt-2 border-t border-slate-800">
-                    <input
-                      type="password"
-                      value={newRotateKey}
-                      onChange={(e) => setNewRotateKey(e.target.value)}
-                      placeholder="Enter new provider API key"
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-obsidian-900 border border-slate-700 text-xs text-white font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleRotate(conn.connectionId)}
-                      className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 text-xs font-semibold"
-                    >
-                      Save Rotated Secret
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
     </div>
   );
 }
-

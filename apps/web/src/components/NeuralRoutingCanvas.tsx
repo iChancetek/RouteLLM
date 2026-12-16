@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { useTheme } from "@/context/ThemeContext";
-import { getProviderPalette } from "@/lib/live-telemetry";
+import { PRIMARY_RBY_PALETTE, getProviderPalette } from "@/lib/live-telemetry";
 import { ProviderConnectionRecord } from "@/lib/types";
 
 export interface TopologyNodeSelection {
@@ -16,6 +16,7 @@ interface NeuralRoutingCanvasProps {
   activeMode?: "auto" | "direct" | "compare";
   activeProvidersCount?: number;
   availableModelsCount?: number;
+  activeModelsCount?: number;
   connectedProviders?: ProviderConnectionRecord[];
   providerRequestCounts?: Record<string, number>;
   workloadCounts?: {
@@ -29,21 +30,24 @@ interface NeuralRoutingCanvasProps {
   onNodeSelect?: (node: TopologyNodeSelection) => void;
 }
 
-const DEFAULT_TARGET_NODES = [
-  { id: "openai", label: "OpenAI", sub: "GPT-5 / 4o / o-series", darkColor: "#34d399", lightColor: "#059669" },
-  { id: "anthropic", label: "Anthropic", sub: "Claude Native", darkColor: "#f59e0b", lightColor: "#d97706" },
-  { id: "gemini", label: "Google Gemini", sub: "Gemini Native", darkColor: "#38bdf8", lightColor: "#0284c7" },
-  { id: "deepseek", label: "DeepSeek", sub: "Reasoner / Chat", darkColor: "#818cf8", lightColor: "#4f46e5" },
-  { id: "moonshot", label: "Moonshot", sub: "Kimi Global/CN", darkColor: "#22d3ee", lightColor: "#0891b2" },
-  { id: "zhipu", label: "Z.ai / GLM", sub: "GLM Intl/CN", darkColor: "#c084fc", lightColor: "#7c3aed" },
-  { id: "self_hosted_vllm", label: "Llama / vLLM", sub: "Groq · Together · Self", darkColor: "#fb7185", lightColor: "#e11d48" },
+const FALLBACK_PREVIEW_PROVIDERS = [
+  { id: "openai", label: "OpenAI", sub: "Connect BYOK to activate" },
+  { id: "anthropic", label: "Anthropic", sub: "Connect BYOK to activate" },
+  { id: "gemini", label: "Google Gemini", sub: "Connect BYOK to activate" },
 ];
 
+/**
+ * Upgraded Enterprise Live Pipeline Topology:
+ * - Zero text clipping (generous 940x390 viewBox + larger 13-14px labels)
+ * - Active & Connected providers ONLY (deduplicated by servingProvider — never shows unconfigured clutter)
+ * - Red / Blue / Yellow primary enterprise accents
+ */
 export function NeuralRoutingCanvas({
   compact = false,
   activeMode = "auto",
   activeProvidersCount,
   availableModelsCount,
+  activeModelsCount,
   connectedProviders,
   providerRequestCounts,
   workloadCounts,
@@ -58,13 +62,13 @@ export function NeuralRoutingCanvas({
     () => [
       {
         id: "copilot",
-        label: "Apps & Copilots",
+        label: "Platforms & Copilots",
         sub:
           workloadCounts?.appsCopilots != null
-            ? `${workloadCounts.appsCopilots} active · OpenAI SDK`
-            : "Apps · Copilots · SDK",
-        y: 44,
-        color: isLight ? "#4f46e5" : "#818cf8",
+            ? `${workloadCounts.appsCopilots} active · OpenAI API`
+            : "Connected Apps & Copilots",
+        y: 36,
+        color: "#2563eb",
       },
       {
         id: "agent",
@@ -72,180 +76,192 @@ export function NeuralRoutingCanvas({
         sub:
           workloadCounts?.agentsPipelines != null
             ? `${workloadCounts.agentsPipelines} agents & pipelines`
-            : "Agents · Pipelines · HITL",
-        y: 120,
-        color: isLight ? "#7c3aed" : "#c084fc",
+            : "Autonomous & HITL Runs",
+        y: 124,
+        color: "#dc2626",
       },
       {
         id: "voice",
         label: "Voice · TTS · STT",
         sub:
           workloadCounts?.voiceTtsStt != null
-            ? `${workloadCounts.voiceTtsStt} realtime/audio models`
-            : "WebRTC · TTS · Whisper",
-        y: 196,
-        color: isLight ? "#059669" : "#34d399",
+            ? `${workloadCounts.voiceTtsStt} voice/audio routes`
+            : "WebRTC · Speech · Whisper",
+        y: 212,
+        color: "#eab308",
       },
       {
         id: "multimodal_mcp",
         label: "Gateway · Vision · MCP",
         sub:
           workloadCounts?.apiMcp != null
-            ? `${workloadCounts.apiMcp} vision/vector/MCP`
+            ? `${workloadCounts.apiMcp} vision & MCP tools`
             : "/v1/chat · /v1/responses",
-        y: 272,
-        color: isLight ? "#0284c7" : "#38bdf8",
+        y: 300,
+        color: "#2563eb",
       },
     ],
-    [isLight, workloadCounts]
+    [workloadCounts]
   );
 
+  // Deduplicate connected providers cleanly and prioritize healthy/active ones (Section 5: Active Only!)
   const targetNodes = useMemo(() => {
-    const yPositions = [32, 76, 120, 164, 208, 252, 296];
-    const connectedList = connectedProviders ?? [];
-    const seen = new Set<string>();
-    const combined: Array<{
-      id: string;
-      label: string;
-      sub: string;
-      color: string;
-      connected: boolean;
-      healthy: boolean;
-      reqs: number;
-      y: number;
-    }> = [];
+    const connected = (connectedProviders ?? []).filter((p) => p.enabled);
+    const grouped = new Map<
+      string,
+      {
+        id: string;
+        label: string;
+        healthyCount: number;
+        totalCount: number;
+        models: number;
+        reqs: number;
+      }
+    >();
 
-    for (const conn of connectedList) {
-      if (combined.length >= 7) break;
-      const pal = getProviderPalette(conn.servingProvider, combined.length);
-      const reqs = providerRequestCounts?.[conn.servingProvider] ?? 0;
-      seen.add(conn.servingProvider);
-      combined.push({
-        id: conn.servingProvider,
-        label: conn.name.length > 16 ? `${conn.name.slice(0, 15)}…` : conn.name,
-        sub: `${conn.discoveredModelsCount} models · ${conn.healthStatus}${reqs > 0 ? ` · ${reqs} req` : ""}`,
-        color: pal.hex,
-        connected: conn.enabled,
-        healthy: conn.healthStatus !== "unhealthy",
-        reqs,
-        y: yPositions[combined.length],
-      });
+    for (const conn of connected) {
+      const key = conn.servingProvider;
+      const cur = grouped.get(key) ?? {
+        id: key,
+        label: getProviderPalette(key).label,
+        healthyCount: 0,
+        totalCount: 0,
+        models: 0,
+        reqs: providerRequestCounts?.[key] ?? 0,
+      };
+      cur.totalCount += 1;
+      if (conn.healthStatus === "healthy") cur.healthyCount += 1;
+      cur.models = Math.max(cur.models, conn.discoveredModelsCount);
+      grouped.set(key, cur);
     }
 
-    for (const def of DEFAULT_TARGET_NODES) {
-      if (combined.length >= 7) break;
-      if (seen.has(def.id)) continue;
-      combined.push({
-        id: def.id,
-        label: def.label,
-        sub: def.sub,
-        color: isLight ? def.lightColor : def.darkColor,
-        connected: false,
-        healthy: true,
-        reqs: providerRequestCounts?.[def.id] ?? 0,
-        y: yPositions[combined.length],
-      });
-    }
-    return combined;
-  }, [connectedProviders, providerRequestCounts, isLight]);
+    const activeEntries = Array.from(grouped.values()).sort(
+      (a, b) => b.reqs - a.reqs || b.healthyCount - a.healthyCount || b.models - a.models
+    );
+
+    const rows =
+      activeEntries.length > 0
+        ? activeEntries.slice(0, 5).map((e, idx) => {
+            const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+            const statusText =
+              e.healthyCount > 0 ? "healthy" : "needs key check";
+            return {
+              id: e.id,
+              label: e.label,
+              sub: `${e.reqs} req · ${e.models} cfg · ${statusText}`,
+              color: pal.hex,
+              connected: true,
+              healthy: e.healthyCount > 0,
+              reqs: e.reqs,
+            };
+          })
+        : FALLBACK_PREVIEW_PROVIDERS.map((f, idx) => ({
+            id: f.id,
+            label: f.label,
+            sub: f.sub,
+            color: PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length].hex,
+            connected: false,
+            healthy: true,
+            reqs: 0,
+          }));
+
+    const spacing = rows.length <= 1 ? 0 : Math.min(82, Math.floor(276 / (rows.length - 1)));
+    const startY = rows.length <= 1 ? 195 : Math.round(195 - ((rows.length - 1) * spacing) / 2);
+
+    return rows.map((row, idx) => ({
+      ...row,
+      y: startY + idx * spacing,
+    }));
+  }, [connectedProviders, providerRequestCounts]);
 
   const stages = [
-    {
-      stage: 1 as const,
-      id: "stage-1",
-      label: "1 · Intercept & Auth",
-      color: isLight ? "#4f46e5" : "#818cf8",
-      y: 54,
-    },
-    {
-      stage: 2 as const,
-      id: "stage-2",
-      label: "2 · Prompt & Modality",
-      color: isLight ? "#0284c7" : "#38bdf8",
-      y: 86,
-    },
-    {
-      stage: 3 as const,
-      id: "stage-3",
-      label: "3 · Score & Strategy",
-      color: isLight ? "#059669" : "#34d399",
-      y: 118,
-    },
-    {
-      stage: 4 as const,
-      id: "stage-4",
-      label: "4 · Retry, Failover & OTel",
-      color: isLight ? "#9333ea" : "#c084fc",
-      y: 150,
-    },
+    { stage: 1 as const, id: "stage-1", label: "1 · Auth & Security", color: "#2563eb", y: 66 },
+    { stage: 2 as const, id: "stage-2", label: "2 · Input Analysis", color: "#eab308", y: 112 },
+    { stage: 3 as const, id: "stage-3", label: "3 · Model Selection", color: "#dc2626", y: 158 },
+    { stage: 4 as const, id: "stage-4", label: "4 · Dispatch & OTel", color: "#2563eb", y: 204 },
   ];
 
-  const nodeBg = isLight ? "rgba(255,255,255,0.97)" : "rgba(10,15,28,0.9)";
-  const nodeStroke = isLight ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.11)";
+  const nodeBg = isLight ? "rgba(255,255,255,0.98)" : "rgba(10,16,30,0.92)";
+  const nodeStroke = isLight ? "rgba(15,23,42,0.14)" : "rgba(255,255,255,0.12)";
   const titleFill = isLight ? "#0f172a" : "#f8fafc";
-  const subFill = isLight ? "#64748b" : "#94a3b8";
-  const trackStroke = isLight ? "rgba(15,23,42,0.10)" : "rgba(148,163,184,0.15)";
-  const hubInnerBg = isLight ? "rgba(255,255,255,0.96)" : "rgba(5,9,18,0.9)";
-  const hubStroke = isLight ? "rgba(79,70,229,0.45)" : "rgba(34,211,238,0.48)";
-  const hubPillBg = isLight ? "rgba(241,245,249,0.96)" : "rgba(255,255,255,0.045)";
-  const hubPillStroke = isLight ? "rgba(15,23,42,0.09)" : "rgba(255,255,255,0.08)";
-  const hubText = isLight ? "#1e293b" : "#e2e8f0";
-  const hubHeading = isLight ? "#4f46e5" : "#22d3ee";
+  const subFill = isLight ? "#475569" : "#94a3b8";
+  const trackStroke = isLight ? "rgba(15,23,42,0.12)" : "rgba(148,163,184,0.18)";
+  const hubInnerBg = isLight ? "rgba(255,255,255,0.97)" : "rgba(6,10,20,0.92)";
+  const hubStroke = isLight ? "rgba(37,99,235,0.45)" : "rgba(59,130,246,0.55)";
+  const hubPillBg = isLight ? "rgba(241,245,249,0.96)" : "rgba(255,255,255,0.05)";
+  const hubPillStroke = isLight ? "rgba(15,23,42,0.10)" : "rgba(255,255,255,0.10)";
+  const hubText = isLight ? "#0f172a" : "#f1f5f9";
+  const hubHeading = isLight ? "#2563eb" : "#60a5fa";
 
   return (
-    <div className="relative rounded-2xl future-glass overflow-hidden p-4 sm:p-5 h-full flex flex-col justify-between">
-      <div className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-52 rounded-full bg-gradient-to-r from-indigo-500/12 via-cyan-500/12 to-pink-500/10 blur-3xl" />
+    <div className="relative rounded-2xl future-glass overflow-hidden p-5 sm:p-6 h-full flex flex-col justify-between">
+      <div className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-52 rounded-full bg-gradient-to-r from-blue-500/12 via-yellow-400/10 to-red-500/12 blur-3xl" />
 
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex items-center gap-2">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2.5 mb-4">
+        <div className="flex items-center gap-2.5">
           <span className="relative flex h-2.5 w-2.5">
             {liveStreaming && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 dark:bg-cyan-400 opacity-75" />
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
             )}
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 dark:bg-cyan-400" />
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
           </span>
-          <span className="text-[11px] font-mono uppercase tracking-widest text-indigo-700 dark:text-cyan-300 font-semibold">
+          <span className="text-[13px] font-mono uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300 font-bold">
             Live Routing Pipeline · {activeMode.toUpperCase()} MODE
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-600 dark:text-slate-400">
+
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
           {activeProvidersCount !== undefined && (
             <button
               type="button"
-              onClick={() => onNodeSelect?.({ kind: "provider", id: "all", label: "Connected Providers" })}
-              className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-200 hover:brightness-95 transition"
+              onClick={() =>
+                onNodeSelect?.({ kind: "provider", id: "all", label: "Active Providers" })
+              }
+              className="px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-400/35 text-blue-700 dark:text-blue-200 font-semibold hover:brightness-95 transition"
             >
-              {activeProvidersCount} providers
+              {activeProvidersCount} active provider{activeProvidersCount === 1 ? "" : "s"}
             </button>
           )}
-          {availableModelsCount !== undefined && (
+          {activeModelsCount !== undefined ? (
             <button
               type="button"
-              onClick={() => onNodeSelect?.({ kind: "ingress", id: "llm", label: "Available Models" })}
-              className="px-2 py-0.5 rounded-full bg-sky-50 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 text-sky-700 dark:text-cyan-200 hover:brightness-95 transition"
+              onClick={() => onNodeSelect?.({ kind: "ingress", id: "llm", label: "Active Models" })}
+              className="px-2.5 py-1 rounded-full bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-400/35 text-red-700 dark:text-red-200 font-semibold hover:brightness-95 transition"
             >
-              {availableModelsCount} models
+              {activeModelsCount} active model{activeModelsCount === 1 ? "" : "s"}
             </button>
+          ) : (
+            availableModelsCount !== undefined && (
+              <button
+                type="button"
+                onClick={() =>
+                  onNodeSelect?.({ kind: "ingress", id: "llm", label: "Configured Models" })
+                }
+                className="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/35 text-amber-800 dark:text-amber-200 font-semibold hover:brightness-95 transition"
+              >
+                {availableModelsCount} configured
+              </button>
+            )
           )}
-          <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300">
+          <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-600 dark:text-slate-300">
             Click any node to inspect
           </span>
         </div>
       </div>
 
       <svg
-        viewBox="0 0 760 334"
-        className={`w-full ${compact ? "max-h-[268px]" : "max-h-[340px]"} h-auto select-none`}
+        viewBox="0 0 940 390"
+        className={`w-full ${compact ? "max-h-[300px]" : "max-h-[380px]"} h-auto select-none`}
         role="img"
         aria-label="Interactive RouteLLM live model and pipeline flow topology diagram"
       >
         <defs>
-          <linearGradient id="hubGradV2" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#6366f1" stopOpacity={isLight ? "0.26" : "0.38"} />
-            <stop offset="50%" stopColor="#06b6d4" stopOpacity={isLight ? "0.22" : "0.28"} />
-            <stop offset="100%" stopColor="#ec4899" stopOpacity={isLight ? "0.18" : "0.24"} />
+          <linearGradient id="hubGradRBY" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#2563eb" stopOpacity={isLight ? "0.26" : "0.42"} />
+            <stop offset="50%" stopColor="#eab308" stopOpacity={isLight ? "0.20" : "0.28"} />
+            <stop offset="100%" stopColor="#dc2626" stopOpacity={isLight ? "0.22" : "0.34"} />
           </linearGradient>
-          <filter id="glowV2" x="-20%" y="-20%" width="140%" height="140%">
+          <filter id="glowRBY" x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation={isLight ? "2.5" : "4"} result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
@@ -254,50 +270,57 @@ export function NeuralRoutingCanvas({
           </filter>
         </defs>
 
-        {/* Incoming Fibers: 4 Workload Channels -> 4-Stage Router Core */}
+        {/* Incoming Fibers */}
         {ingressNodes.map((src, idx) => {
-          const sy = src.y + 22;
+          const sy = src.y + 30;
           const isHot = hoveredKey === `in:${src.id}` || hoveredKey === null;
-          const pathD = `M 178 ${sy} C 228 ${sy}, 238 166, 286 166`;
+          const pathD = `M 250 ${sy} C 300 ${sy}, 310 195, 354 195`;
           return (
             <g key={src.id}>
-              <path d={pathD} fill="none" stroke={trackStroke} strokeWidth="1.5" />
+              <path d={pathD} fill="none" stroke={trackStroke} strokeWidth="2" />
               <path
                 d={pathD}
                 fill="none"
                 stroke={src.color}
-                strokeOpacity={isHot ? 0.9 : 0.2}
-                strokeWidth={hoveredKey === `in:${src.id}` ? 3 : 2.1}
-                className={liveStreaming ? (idx % 2 === 0 ? "animate-packet" : "animate-packet-slow") : ""}
+                strokeOpacity={isHot ? 0.92 : 0.2}
+                strokeWidth={hoveredKey === `in:${src.id}` ? 3.4 : 2.5}
+                className={
+                  liveStreaming ? (idx % 2 === 0 ? "animate-packet" : "animate-packet-slow") : ""
+                }
               />
             </g>
           );
         })}
 
-        {/* Outgoing Fibers: 4-Stage Router Core -> 7 Live Provider Targets */}
+        {/* Outgoing Fibers to Active Providers ONLY */}
         {targetNodes.map((node, idx) => {
-          const pathD = `M 476 166 C 524 166, 536 ${node.y}, 582 ${node.y}`;
+          const pathD = `M 594 195 C 638 195, 648 ${node.y}, 688 ${node.y}`;
           const isHot =
-            hoveredKey === `out:${node.id}` ||
-            (hoveredKey === null && (node.connected || activeMode === "auto" || activeMode === "compare"));
+            hoveredKey === `out:${node.id}` || (hoveredKey === null && node.connected);
           return (
             <g key={node.id}>
-              <path d={pathD} fill="none" stroke={trackStroke} strokeWidth="1.4" />
+              <path d={pathD} fill="none" stroke={trackStroke} strokeWidth="2" />
               {isHot && (
                 <path
                   d={pathD}
                   fill="none"
                   stroke={node.color}
                   strokeOpacity={node.connected || hoveredKey === `out:${node.id}` ? 0.95 : 0.45}
-                  strokeWidth={hoveredKey === `out:${node.id}` ? 3 : node.connected ? 2.4 : 1.8}
-                  className={liveStreaming ? (idx % 2 === 0 ? "animate-packet" : "animate-packet-slow") : ""}
+                  strokeWidth={hoveredKey === `out:${node.id}` ? 3.5 : 2.8}
+                  className={
+                    liveStreaming
+                      ? idx % 2 === 0
+                        ? "animate-packet"
+                        : "animate-packet-slow"
+                      : ""
+                  }
                 />
               )}
             </g>
           );
         })}
 
-        {/* Left Interactive Ingress Workload Nodes */}
+        {/* Left Ingress Workload Cards (240px wide, zero clipping) */}
         {ingressNodes.map((src) => {
           const isHov = hoveredKey === `in:${src.id}`;
           return (
@@ -310,29 +333,29 @@ export function NeuralRoutingCanvas({
               onClick={() => onNodeSelect?.({ kind: "ingress", id: src.id, label: src.label })}
             >
               <rect
-                width="168"
-                height="44"
-                rx="12"
+                width="240"
+                height="60"
+                rx="14"
                 fill={nodeBg}
                 stroke={isHov ? src.color : nodeStroke}
-                strokeWidth={isHov ? 1.8 : 1}
+                strokeWidth={isHov ? 2 : 1.2}
               />
-              <rect x="0" y="8" width="3.5" height="28" rx="2" fill={src.color} />
+              <rect x="0" y="10" width="5" height="40" rx="2.5" fill={src.color} />
               <text
-                x="14"
-                y="19"
+                x="18"
+                y="26"
                 fill={titleFill}
-                fontSize="11.2"
-                fontWeight="600"
+                fontSize="14"
+                fontWeight="700"
                 fontFamily="var(--font-space-grotesk), sans-serif"
               >
                 {src.label}
               </text>
               <text
-                x="14"
-                y="33.5"
+                x="18"
+                y="45"
                 fill={subFill}
-                fontSize="9"
+                fontSize="11.5"
                 fontFamily="var(--font-jetbrains-mono), monospace"
               >
                 {src.sub}
@@ -341,40 +364,34 @@ export function NeuralRoutingCanvas({
           );
         })}
 
-        {/* Center Interactive 4-Stage Router Core */}
-        <g transform="translate(286, 68)">
+        {/* Center RouteLLM Core Engine (240x252, spacious pills, zero clipping) */}
+        <g transform="translate(354, 69)">
           <rect
-            width="190"
-            height="196"
-            rx="22"
-            fill="url(#hubGradV2)"
+            width="240"
+            height="252"
+            rx="24"
+            fill="url(#hubGradRBY)"
             stroke={hubStroke}
-            strokeWidth="1.5"
-            filter="url(#glowV2)"
+            strokeWidth="1.8"
+            filter="url(#glowRBY)"
           />
           <rect
-            x="6"
-            y="6"
-            width="178"
-            height="184"
-            rx="17"
+            x="7"
+            y="7"
+            width="226"
+            height="238"
+            rx="18"
             fill={hubInnerBg}
             stroke={hubPillStroke}
           />
-          <g transform="translate(24, 15) scale(0.30)">
-            <path d="M9 38.5 C4.5 31.5 16.5 19.5 34 15 C49 11.2 59.5 15.8 56.8 24.5" stroke="#2563EB" strokeWidth="2.6" strokeLinecap="round" opacity="0.5" fill="none" />
-            <path d="M18.5 12 H37.5 C45.2 12 49.5 16.2 49.5 22.5 C49.5 27.6 46.2 31.3 40.6 32.8 L51 51.5 H40.8 L30.8 33.4 C29.8 31.6 30.8 29.5 32.8 29.1 L36.6 28.4 C39.3 27.9 40.8 26.2 40.8 23.6 C40.8 21 39.1 19.4 36.2 19.4 H18.5 C16.6 19.4 15.5 17.8 15.5 15.7 C15.5 13.6 16.6 12 18.5 12 Z" fill={isLight ? "#1D4ED8" : "#38BDF8"} />
-            <rect x="16" y="23.5" width="9.8" height="28" rx="4.9" fill={isLight ? "#7C3AED" : "#A855F7"} />
-            <path d="M7.5 33.5 C5.2 42.5 19.5 48.2 37.5 42.6 C51.5 38.2 59.5 29.8 56.8 23.5" stroke={isLight ? "#4F46E5" : "#22D3EE"} strokeWidth="3.6" strokeLinecap="round" fill="none" />
-          </g>
           <text
-            x="105"
-            y="29"
+            x="120"
+            y="38"
             textAnchor="middle"
             fill={hubHeading}
-            fontSize="9.5"
+            fontSize="12.5"
             fontWeight="700"
-            letterSpacing="1.3"
+            letterSpacing="1.6"
             fontFamily="var(--font-jetbrains-mono), monospace"
           >
             ROUTELLM ENGINE
@@ -386,28 +403,28 @@ export function NeuralRoutingCanvas({
             return (
               <g
                 key={st.id}
-                transform={`translate(16, ${st.y - 11})`}
+                transform={`translate(18, ${st.y - 12})`}
                 className="cursor-pointer"
                 onMouseEnter={() => setHoveredKey(`st:${st.id}`)}
                 onMouseLeave={() => setHoveredKey(null)}
                 onClick={() => onNodeSelect?.({ kind: "stage", id: st.id, label: st.label })}
               >
                 <rect
-                  width="158"
-                  height="25"
-                  rx="8"
+                  width="204"
+                  height="34"
+                  rx="10"
                   fill={isActiveStage ? st.color : hubPillBg}
-                  fillOpacity={isActiveStage ? 0.2 : 1}
+                  fillOpacity={isActiveStage ? 0.22 : 1}
                   stroke={isActiveStage || isHov ? st.color : hubPillStroke}
-                  strokeWidth={isActiveStage || isHov ? 1.5 : 1}
+                  strokeWidth={isActiveStage || isHov ? 1.8 : 1}
                 />
-                <circle cx="11" cy="12.5" r="3.4" fill={st.color} />
+                <circle cx="15" cy="17" r="4.5" fill={st.color} />
                 <text
-                  x="21"
-                  y="16"
+                  x="28"
+                  y="21.5"
                   fill={hubText}
-                  fontSize="9.2"
-                  fontWeight={isActiveStage ? "700" : "500"}
+                  fontSize="12"
+                  fontWeight={isActiveStage ? "700" : "600"}
                   fontFamily="var(--font-jetbrains-mono), monospace"
                 >
                   {st.label}
@@ -417,47 +434,47 @@ export function NeuralRoutingCanvas({
           })}
         </g>
 
-        {/* Right Interactive Live Provider Target Nodes */}
+        {/* Right Active Provider Nodes (242px wide, zero clipping) */}
         {targetNodes.map((node) => {
           const isHov = hoveredKey === `out:${node.id}`;
           return (
             <g
               key={node.id}
-              transform={`translate(582, ${node.y - 18})`}
+              transform={`translate(688, ${node.y - 30})`}
               className="cursor-pointer"
               onMouseEnter={() => setHoveredKey(`out:${node.id}`)}
               onMouseLeave={() => setHoveredKey(null)}
               onClick={() => onNodeSelect?.({ kind: "provider", id: node.id, label: node.label })}
             >
               <rect
-                width="168"
-                height="36"
-                rx="10"
+                width="242"
+                height="60"
+                rx="14"
                 fill={nodeBg}
                 stroke={isHov || node.connected ? node.color : nodeStroke}
-                strokeWidth={isHov ? 1.8 : node.connected ? 1.3 : 1}
+                strokeWidth={isHov ? 2.2 : node.connected ? 1.6 : 1.1}
               />
               <circle
-                cx="14"
-                cy="18"
-                r="4"
-                fill={node.connected ? (node.healthy ? "#10b981" : "#f43f5e") : node.color}
+                cx="19"
+                cy="30"
+                r="5.5"
+                fill={node.connected ? (node.healthy ? "#10b981" : "#dc2626") : node.color}
               />
               <text
-                x="25"
-                y="15.5"
+                x="34"
+                y="26"
                 fill={titleFill}
-                fontSize="10.8"
-                fontWeight="600"
+                fontSize="14"
+                fontWeight="700"
                 fontFamily="var(--font-space-grotesk), sans-serif"
               >
                 {node.label}
               </text>
               <text
-                x="25"
-                y="28"
+                x="34"
+                y="45"
                 fill={subFill}
-                fontSize="8.5"
+                fontSize="11.5"
                 fontFamily="var(--font-jetbrains-mono), monospace"
               >
                 {node.sub}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,6 +34,7 @@ from app.domain.models import (
     ApiKeyContext,
     ApiKeyCreateRequest,
     ApiKeyRecord,
+    ApiKeyRotateRequest,
     ApplicationCreateRequest,
     ApplicationRecord,
     ApplicationUpdateRequest,
@@ -395,7 +397,17 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         return True
 
     def list_api_keys(self, tenant_id: str, limit: int = 50) -> List[ApiKeyRecord]:
-        items = [ApiKeyRecord.model_validate(v) for v in self.api_keys.get(tenant_id, {}).values()]
+        now = utc_now()
+        items: List[ApiKeyRecord] = []
+        for raw in self.api_keys.get(tenant_id, {}).values():
+            rec = ApiKeyRecord.model_validate(raw)
+            if rec.status == "active" and rec.expires_at is not None and rec.expires_at <= now:
+                raw["status"] = "expired"
+                kh = raw.get("keyHash")
+                if kh and kh in self.api_key_lookup:
+                    self.api_key_lookup[kh]["status"] = "expired"
+                rec = rec.model_copy(update={"status": "expired"})
+            items.append(rec)
         items.sort(key=lambda x: x.created_at, reverse=True)
         return items[:limit]
 
@@ -408,6 +420,12 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         key_hash: str,
     ) -> ApiKeyRecord:
         kid = f"key_{uuid.uuid4().hex[:14]}"
+        now = utc_now()
+        expires_at = (
+            now + timedelta(days=int(req.expires_in_days))
+            if req.expires_in_days is not None
+            else None
+        )
         rec = ApiKeyRecord(
             keyId=kid,
             tenantId=tenant_id,
@@ -422,7 +440,9 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             budgetLimitUsd=req.budget_limit_usd,
             status="active",
             createdBy=actor_uid,
-            createdAt=utc_now(),
+            createdAt=now,
+            expiresAt=expires_at,
+            requestCount=0,
         )
         stored = rec.model_dump(by_alias=True)
         stored["keyHash"] = key_hash
@@ -431,8 +451,16 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             "keyId": kid,
             "tenantId": tenant_id,
             "status": "active",
+            "expiresAt": expires_at,
         }
-        self.write_audit_log(tenant_id, actor_uid, "api_key.created", "api_key", kid)
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "api_key.created",
+            "api_key",
+            kid,
+            metadata={"expiresInDays": req.expires_in_days},
+        )
         return rec
 
     def revoke_api_key(
@@ -450,6 +478,110 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         self.write_audit_log(tenant_id, actor_uid, "api_key.revoked", "api_key", key_id)
         return ApiKeyRecord.model_validate(stored)
 
+    def rotate_api_key(
+        self,
+        tenant_id: str,
+        actor_uid: str,
+        key_id: str,
+        req: ApiKeyRotateRequest,
+        new_key_prefix: str,
+        new_key_hash: str,
+    ) -> Optional[ApiKeyRecord]:
+        old_stored = self.api_keys.get(tenant_id, {}).get(key_id)
+        if old_stored is None:
+            return None
+        old_rec = ApiKeyRecord.model_validate(old_stored)
+        now = utc_now()
+        new_kid = f"key_{uuid.uuid4().hex[:14]}"
+        new_expires_at = (
+            now + timedelta(days=int(req.expires_in_days))
+            if req.expires_in_days is not None
+            else None
+        )
+        policy_label = (
+            "immediate_invalidation"
+            if req.invalidate_previous_immediately
+            else f"grace_{req.grace_period_minutes or 60}m"
+        )
+        rotation_entry = {
+            "rotatedAt": now.isoformat(),
+            "actorUid": actor_uid,
+            "previousKeyId": key_id,
+            "newKeyId": new_kid,
+            "policy": policy_label,
+        }
+        new_history = list(old_rec.rotation_history) + [rotation_entry]
+        new_rec = ApiKeyRecord(
+            keyId=new_kid,
+            tenantId=tenant_id,
+            label=old_rec.label,
+            keyPrefix=new_key_prefix,
+            scopes=list(old_rec.scopes),
+            projectIds=list(old_rec.project_ids),
+            applicationIds=list(old_rec.application_ids),
+            allowedModels=list(old_rec.allowed_models),
+            allowedProviders=list(old_rec.allowed_providers),
+            rateLimitRpm=old_rec.rate_limit_rpm,
+            budgetLimitUsd=old_rec.budget_limit_usd,
+            status="active",
+            createdBy=actor_uid,
+            createdAt=now,
+            expiresAt=new_expires_at,
+            requestCount=0,
+            rotatedFromKeyId=key_id,
+            rotationHistory=new_history,
+        )
+        new_stored = new_rec.model_dump(by_alias=True)
+        new_stored["keyHash"] = new_key_hash
+        self.api_keys.setdefault(tenant_id, {})[new_kid] = new_stored
+        self.api_key_lookup[new_key_hash] = {
+            "keyId": new_kid,
+            "tenantId": tenant_id,
+            "status": "active",
+            "expiresAt": new_expires_at,
+        }
+
+        old_stored["rotatedToKeyId"] = new_kid
+        old_stored["rotationHistory"] = list(old_rec.rotation_history) + [rotation_entry]
+        old_kh = old_stored.get("keyHash")
+        if req.invalidate_previous_immediately:
+            old_stored["status"] = "revoked"
+            old_stored["revokedAt"] = now
+            if old_kh and old_kh in self.api_key_lookup:
+                self.api_key_lookup[old_kh]["status"] = "revoked"
+        else:
+            grace_until = now + timedelta(minutes=int(req.grace_period_minutes or 60))
+            old_stored["expiresAt"] = grace_until
+            if old_kh and old_kh in self.api_key_lookup:
+                self.api_key_lookup[old_kh]["expiresAt"] = grace_until
+
+        self.write_audit_log(
+            tenant_id,
+            actor_uid,
+            "api_key.rotated",
+            "api_key",
+            new_kid,
+            metadata={"previousKeyId": key_id, "policy": policy_label},
+        )
+        return new_rec
+
+    def delete_api_key(self, tenant_id: str, actor_uid: str, key_id: str) -> str:
+        bucket = self.api_keys.get(tenant_id, {})
+        stored = bucket.get(key_id)
+        if stored is None:
+            return "not_found"
+        rec = ApiKeyRecord.model_validate(stored)
+        now = utc_now()
+        is_expired = rec.expires_at is not None and rec.expires_at <= now
+        if rec.status == "active" and not is_expired:
+            return "active_must_revoke"
+        kh = stored.get("keyHash")
+        if kh and kh in self.api_key_lookup:
+            del self.api_key_lookup[kh]
+        del bucket[key_id]
+        self.write_audit_log(tenant_id, actor_uid, "api_key.deleted", "api_key", key_id)
+        return "deleted"
+
     def resolve_api_key_by_hash(self, key_hash: str) -> Optional[ApiKeyContext]:
         lookup = self.api_key_lookup.get(key_hash)
         if not lookup or lookup.get("status") != "active":
@@ -457,7 +589,18 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         stored = self.api_keys.get(lookup["tenantId"], {}).get(lookup["keyId"])
         if not stored or stored.get("status") != "active":
             return None
-        stored["lastUsedAt"] = utc_now()
+        now = utc_now()
+        exp = stored.get("expiresAt")
+        if isinstance(exp, str):
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        if isinstance(exp, datetime):
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            if exp_utc <= now:
+                stored["status"] = "expired"
+                lookup["status"] = "expired"
+                return None
+        stored["lastUsedAt"] = now
+        stored["requestCount"] = int(stored.get("requestCount", 0) or 0) + 1
         rec = ApiKeyRecord.model_validate(stored)
         return ApiKeyContext(
             keyId=rec.key_id,
@@ -859,6 +1002,13 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         self, tenant_id: str, request_id: str
     ) -> Optional[RequestExecutionRecord]:
         return self.requests.get(tenant_id, {}).get(request_id)
+
+    def list_request_records(
+        self, tenant_id: str, limit: int = 100
+    ) -> List[RequestExecutionRecord]:
+        items = list(self.requests.get(tenant_id, {}).values())
+        items.sort(key=lambda x: x.created_at, reverse=True)
+        return items[:limit]
 
     def list_usage_records(
         self, tenant_id: str, limit: int = 50

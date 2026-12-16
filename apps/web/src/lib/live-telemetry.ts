@@ -7,6 +7,7 @@ import {
   PipelineRecord,
   ProviderConnectionRecord,
   ProviderModelTelemetrySummary,
+  RequestTraceRecord,
   UsageMeteringRecord,
 } from "@/lib/types";
 
@@ -20,14 +21,31 @@ export type WorkloadChannelId =
   | "stt"
   | "multimodal_mcp";
 
+export type TimeIntervalId =
+  | "realtime"
+  | "5m"
+  | "15m"
+  | "1h"
+  | "24h"
+  | "7d"
+  | "30d"
+  | "custom";
+
 export interface ChartDatum {
   id: string;
   label: string;
   sublabel?: string;
   value: number;
   secondaryValue?: number;
+  requests?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  costUsd?: number | null;
+  avgLatencyMs?: number | null;
   color: string;
   gradientTo?: string;
+  depthColor?: string;
   badge?: string;
 }
 
@@ -86,43 +104,457 @@ export interface WorkloadChannelSummary {
   targetSection: string;
 }
 
-export const VIBRANT_PALETTE: Array<{ hex: string; to: string }> = [
-  { hex: "#4f46e5", to: "#06b6d4" }, // Indigo -> Cyan
-  { hex: "#06b6d4", to: "#10b981" }, // Cyan -> Emerald
-  { hex: "#8b5cf6", to: "#ec4899" }, // Violet -> Pink
-  { hex: "#f59e0b", to: "#f97316" }, // Amber -> Orange
-  { hex: "#10b981", to: "#14b8a6" }, // Emerald -> Teal
-  { hex: "#ec4899", to: "#f43f5e" }, // Pink -> Rose
-  { hex: "#3b82f6", to: "#6366f1" }, // Blue -> Indigo
-  { hex: "#14b8a6", to: "#0ea5e9" }, // Teal -> Sky
+export interface ProviderAnalyticsRow {
+  provider: string;
+  displayName: string;
+  requests: number;
+  trafficSharePct: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgCostPerRequestUsd: number | null;
+  avgLatencyMs: number | null;
+  succeeded: number;
+  failed: number;
+  successRatePct: number;
+  failureRatePct: number;
+  color: string;
+  depthColor: string;
+}
+
+export interface ModelAnalyticsRow {
+  key: string;
+  provider: string;
+  modelId: string;
+  requests: number;
+  trafficSharePct: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgCostPerRequestUsd: number | null;
+  avgLatencyMs: number | null;
+  succeeded: number;
+  failed: number;
+  successRatePct: number;
+  color: string;
+  depthColor: string;
+}
+
+export interface PlatformAnalyticsRow {
+  applicationId: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgLatencyMs: number | null;
+  activeModels: string[];
+  lastActivityAt: string | null;
+}
+
+export interface TrafficShareSummary {
+  totalRequests: number;
+  succeededRequests: number;
+  failedRequests: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalTokens: number;
+  totalCostUsd: number | null;
+  avgCostPerRequestUsd: number | null;
+  avgLatencyMs: number | null;
+  providers: ProviderAnalyticsRow[];
+  models: ModelAnalyticsRow[];
+  activeModelKeys: Set<string>;
+  activeProviders: Set<string>;
+}
+
+/**
+ * Primary Enterprise 3D Visualization Palette — Red, Blue, and Yellow (Section 7)
+ * with high-contrast tonal depth layers for accessible 3D-inspired bar and pie charts.
+ */
+export const PRIMARY_RBY_PALETTE: Array<{ hex: string; to: string; depth: string }> = [
+  { hex: "#2563eb", to: "#3b82f6", depth: "#1d4ed8" }, // Enterprise Cobalt Blue
+  { hex: "#dc2626", to: "#ef4444", depth: "#991b1b" }, // Crimson Red
+  { hex: "#eab308", to: "#facc15", depth: "#a16207" }, // Signal Gold Yellow
+  { hex: "#1d4ed8", to: "#60a5fa", depth: "#1e3a8a" }, // Deep Royal Blue
+  { hex: "#e11d48", to: "#fb7185", depth: "#9f1239" }, // Ruby Red
+  { hex: "#f59e0b", to: "#fde047", depth: "#b45309" }, // Amber Yellow
+  { hex: "#0284c7", to: "#38bdf8", depth: "#075985" }, // Cerulean Blue
+  { hex: "#b91c1c", to: "#f87171", depth: "#7f1d1d" }, // Scarlet Red
 ];
 
-export const PROVIDER_COLOR_MAP: Record<string, { hex: string; to: string; label: string }> = {
-  openai: { hex: "#10b981", to: "#06b6d4", label: "OpenAI" },
-  anthropic: { hex: "#f59e0b", to: "#f97316", label: "Anthropic Claude" },
-  gemini: { hex: "#3b82f6", to: "#6366f1", label: "Google Gemini" },
-  deepseek: { hex: "#6366f1", to: "#8b5cf6", label: "DeepSeek" },
-  moonshot: { hex: "#06b6d4", to: "#0ea5e9", label: "Moonshot Kimi" },
-  zhipu: { hex: "#a855f7", to: "#ec4899", label: "Z.ai / GLM" },
-  groq: { hex: "#f43f5e", to: "#fb7185", label: "Groq" },
-  together: { hex: "#14b8a6", to: "#10b981", label: "Together AI" },
-  fireworks: { hex: "#f97316", to: "#ef4444", label: "Fireworks AI" },
-  deepinfra: { hex: "#0ea5e9", to: "#3b82f6", label: "DeepInfra" },
-  meta_llama: { hex: "#2563eb", to: "#7c3aed", label: "Meta Llama" },
-  self_hosted_vllm: { hex: "#ec4899", to: "#8b5cf6", label: "Self-Hosted vLLM" },
-  self_hosted_sglang: { hex: "#d946ef", to: "#6366f1", label: "Self-Hosted SGLang" },
-  self_hosted_tensorrt_llm: { hex: "#84cc16", to: "#10b981", label: "TensorRT-LLM" },
-  openai_compatible: { hex: "#64748b", to: "#475569", label: "OpenAI-Compatible" },
+export const VIBRANT_PALETTE = PRIMARY_RBY_PALETTE;
+
+export const PROVIDER_COLOR_MAP: Record<
+  string,
+  { hex: string; to: string; depth: string; label: string }
+> = {
+  openai: { hex: "#2563eb", to: "#3b82f6", depth: "#1d4ed8", label: "OpenAI" },
+  anthropic: { hex: "#dc2626", to: "#ef4444", depth: "#991b1b", label: "Anthropic Claude" },
+  gemini: { hex: "#eab308", to: "#facc15", depth: "#a16207", label: "Google Gemini" },
+  deepseek: { hex: "#1d4ed8", to: "#60a5fa", depth: "#1e3a8a", label: "DeepSeek" },
+  moonshot: { hex: "#f59e0b", to: "#fde047", depth: "#b45309", label: "Moonshot Kimi" },
+  zhipu: { hex: "#e11d48", to: "#fb7185", depth: "#9f1239", label: "Z.ai / GLM" },
+  groq: { hex: "#b91c1c", to: "#f87171", depth: "#7f1d1d", label: "Groq" },
+  together: { hex: "#0284c7", to: "#38bdf8", depth: "#075985", label: "Together AI" },
+  fireworks: { hex: "#d97706", to: "#fbbf24", depth: "#92400e", label: "Fireworks AI" },
+  deepinfra: { hex: "#3b82f6", to: "#93c5fd", depth: "#1d4ed8", label: "DeepInfra" },
+  meta_llama: { hex: "#2563eb", to: "#60a5fa", depth: "#1e40af", label: "Meta Llama" },
+  self_hosted_vllm: { hex: "#dc2626", to: "#f87171", depth: "#991b1b", label: "Self-Hosted vLLM" },
+  self_hosted_sglang: { hex: "#eab308", to: "#fde047", depth: "#a16207", label: "Self-Hosted SGLang" },
+  self_hosted_tensorrt_llm: {
+    hex: "#0284c7",
+    to: "#38bdf8",
+    depth: "#075985",
+    label: "TensorRT-LLM",
+  },
+  openai_compatible: { hex: "#475569", to: "#64748b", depth: "#334155", label: "OpenAI-Compatible" },
 };
 
 export function getProviderPalette(provider: string, fallbackIndex = 0) {
   return (
     PROVIDER_COLOR_MAP[provider] ?? {
-      hex: VIBRANT_PALETTE[fallbackIndex % VIBRANT_PALETTE.length].hex,
-      to: VIBRANT_PALETTE[fallbackIndex % VIBRANT_PALETTE.length].to,
+      hex: PRIMARY_RBY_PALETTE[fallbackIndex % PRIMARY_RBY_PALETTE.length].hex,
+      to: PRIMARY_RBY_PALETTE[fallbackIndex % PRIMARY_RBY_PALETTE.length].to,
+      depth: PRIMARY_RBY_PALETTE[fallbackIndex % PRIMARY_RBY_PALETTE.length].depth,
       label: provider,
     }
   );
+}
+
+export function filterByTimeInterval<T extends { createdAt: string }>(
+  records: T[],
+  interval: TimeIntervalId,
+  customStart?: string,
+  customEnd?: string,
+  nowMs: number = Date.now()
+): T[] {
+  if (interval === "realtime") return records;
+
+  const durationMsMap: Record<Exclude<TimeIntervalId, "realtime" | "custom">, number> = {
+    "5m": 5 * 60 * 1000,
+    "15m": 15 * 60 * 1000,
+    "1h": 60 * 60 * 1000,
+    "24h": 24 * 60 * 60 * 1000,
+    "7d": 7 * 24 * 60 * 60 * 1000,
+    "30d": 30 * 24 * 60 * 60 * 1000,
+  };
+
+  if (interval === "custom") {
+    const startMs = customStart ? Date.parse(customStart) : Number.NEGATIVE_INFINITY;
+    const endMs = customEnd ? Date.parse(customEnd) + 86_399_999 : Number.POSITIVE_INFINITY;
+    return records.filter((r) => {
+      const ts = Date.parse(r.createdAt);
+      if (!Number.isFinite(ts)) return true;
+      return ts >= startMs && ts <= endMs;
+    });
+  }
+
+  const cutoff = nowMs - durationMsMap[interval];
+  return records.filter((r) => {
+    const ts = Date.parse(r.createdAt);
+    if (!Number.isFinite(ts)) return true;
+    return ts >= cutoff;
+  });
+}
+
+/**
+ * Reconciles Gateway Traffic Share, Provider Analytics, and Model Analytics from a single
+ * deduplicated list of actual metered usage records (zero fabricated counts or costs).
+ */
+export function computeTrafficShareAnalytics(
+  usageRecords: UsageMeteringRecord[]
+): TrafficShareSummary {
+  // Deduplicate strictly by requestId/usageId so charts and totals never double-count
+  const dedupedMap = new Map<string, UsageMeteringRecord>();
+  for (const r of usageRecords) {
+    const key = r.requestId || r.usageId;
+    if (!dedupedMap.has(key)) dedupedMap.set(key, r);
+  }
+  const records = Array.from(dedupedMap.values());
+
+  let succeededRequests = 0;
+  let failedRequests = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalTokens = 0;
+  let totalLatency = 0;
+  let latencySamples = 0;
+  let verifiedCostSum = 0;
+  let verifiedCostCount = 0;
+
+  const provAgg = new Map<
+    string,
+    {
+      requests: number;
+      succeeded: number;
+      failed: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      latencySum: number;
+      latencyCount: number;
+      costSum: number;
+      costCount: number;
+    }
+  >();
+
+  const modelAgg = new Map<
+    string,
+    {
+      provider: string;
+      modelId: string;
+      requests: number;
+      succeeded: number;
+      failed: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      latencySum: number;
+      latencyCount: number;
+      costSum: number;
+      costCount: number;
+    }
+  >();
+
+  for (const r of records) {
+    const ok = r.status === "succeeded";
+    if (ok) succeededRequests += 1;
+    else failedRequests += 1;
+
+    totalInputTokens += r.inputTokens || 0;
+    totalOutputTokens += r.outputTokens || 0;
+    totalTokens += r.totalTokens || 0;
+
+    if (Number.isFinite(r.latencyMs) && r.latencyMs > 0) {
+      totalLatency += r.latencyMs;
+      latencySamples += 1;
+    }
+    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
+      verifiedCostSum += r.estimatedCostUsd;
+      verifiedCostCount += 1;
+    }
+
+    const pCur = provAgg.get(r.servingProvider) ?? {
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      latencySum: 0,
+      latencyCount: 0,
+      costSum: 0,
+      costCount: 0,
+    };
+    pCur.requests += 1;
+    if (ok) pCur.succeeded += 1;
+    else pCur.failed += 1;
+    pCur.inputTokens += r.inputTokens || 0;
+    pCur.outputTokens += r.outputTokens || 0;
+    pCur.totalTokens += r.totalTokens || 0;
+    if (Number.isFinite(r.latencyMs) && r.latencyMs > 0) {
+      pCur.latencySum += r.latencyMs;
+      pCur.latencyCount += 1;
+    }
+    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
+      pCur.costSum += r.estimatedCostUsd;
+      pCur.costCount += 1;
+    }
+    provAgg.set(r.servingProvider, pCur);
+
+    const mKey = `${r.servingProvider}/${r.modelId}`;
+    const mCur = modelAgg.get(mKey) ?? {
+      provider: r.servingProvider,
+      modelId: r.modelId,
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      latencySum: 0,
+      latencyCount: 0,
+      costSum: 0,
+      costCount: 0,
+    };
+    mCur.requests += 1;
+    if (ok) mCur.succeeded += 1;
+    else mCur.failed += 1;
+    mCur.inputTokens += r.inputTokens || 0;
+    mCur.outputTokens += r.outputTokens || 0;
+    mCur.totalTokens += r.totalTokens || 0;
+    if (Number.isFinite(r.latencyMs) && r.latencyMs > 0) {
+      mCur.latencySum += r.latencyMs;
+      mCur.latencyCount += 1;
+    }
+    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
+      mCur.costSum += r.estimatedCostUsd;
+      mCur.costCount += 1;
+    }
+    modelAgg.set(mKey, mCur);
+  }
+
+  const totalRequests = records.length;
+
+  const providers: ProviderAnalyticsRow[] = Array.from(provAgg.entries())
+    .sort((a, b) => b[1].requests - a[1].requests)
+    .map(([prov, s], idx) => {
+      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+      const provMeta = getProviderPalette(prov, idx);
+      const costUsd = s.costCount > 0 ? s.costSum : null;
+      return {
+        provider: prov,
+        displayName: provMeta.label,
+        requests: s.requests,
+        trafficSharePct: totalRequests > 0 ? (s.requests / totalRequests) * 100 : 0,
+        inputTokens: s.inputTokens,
+        outputTokens: s.outputTokens,
+        totalTokens: s.totalTokens,
+        costUsd,
+        avgCostPerRequestUsd: costUsd != null && s.requests > 0 ? costUsd / s.requests : null,
+        avgLatencyMs: s.latencyCount > 0 ? Math.round(s.latencySum / s.latencyCount) : null,
+        succeeded: s.succeeded,
+        failed: s.failed,
+        successRatePct: s.requests > 0 ? (s.succeeded / s.requests) * 100 : 0,
+        failureRatePct: s.requests > 0 ? (s.failed / s.requests) * 100 : 0,
+        color: pal.hex,
+        depthColor: pal.depth,
+      };
+    });
+
+  const models: ModelAnalyticsRow[] = Array.from(modelAgg.entries())
+    .sort((a, b) => b[1].requests - a[1].requests)
+    .map(([key, s], idx) => {
+      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+      const costUsd = s.costCount > 0 ? s.costSum : null;
+      return {
+        key,
+        provider: s.provider,
+        modelId: s.modelId,
+        requests: s.requests,
+        trafficSharePct: totalRequests > 0 ? (s.requests / totalRequests) * 100 : 0,
+        inputTokens: s.inputTokens,
+        outputTokens: s.outputTokens,
+        totalTokens: s.totalTokens,
+        costUsd,
+        avgCostPerRequestUsd: costUsd != null && s.requests > 0 ? costUsd / s.requests : null,
+        avgLatencyMs: s.latencyCount > 0 ? Math.round(s.latencySum / s.latencyCount) : null,
+        succeeded: s.succeeded,
+        failed: s.failed,
+        successRatePct: s.requests > 0 ? (s.succeeded / s.requests) * 100 : 0,
+        color: pal.hex,
+        depthColor: pal.depth,
+      };
+    });
+
+  const totalCostUsd = verifiedCostCount > 0 ? verifiedCostSum : null;
+
+  return {
+    totalRequests,
+    succeededRequests,
+    failedRequests,
+    totalInputTokens,
+    totalOutputTokens,
+    totalTokens,
+    totalCostUsd,
+    avgCostPerRequestUsd:
+      totalCostUsd != null && totalRequests > 0 ? totalCostUsd / totalRequests : null,
+    avgLatencyMs: latencySamples > 0 ? Math.round(totalLatency / latencySamples) : null,
+    providers,
+    models,
+    activeModelKeys: new Set(models.map((m) => m.key)),
+    activeProviders: new Set(providers.map((p) => p.provider)),
+  };
+}
+
+export function computePlatformAnalytics(
+  applications: ApplicationRecord[],
+  usageRecords: UsageMeteringRecord[],
+  requestTraces?: RequestTraceRecord[]
+): Map<string, PlatformAnalyticsRow> {
+  const byApp = new Map<string, PlatformAnalyticsRow>();
+  for (const app of applications) {
+    byApp.set(app.applicationId, {
+      applicationId: app.applicationId,
+      name: app.name,
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costUsd: null,
+      avgLatencyMs: null,
+      activeModels: [],
+      lastActivityAt: null,
+    });
+  }
+
+  const latSums = new Map<string, { sum: number; count: number }>();
+  const costSums = new Map<string, { sum: number; count: number }>();
+  const modelSets = new Map<string, Set<string>>();
+
+  const source =
+    requestTraces && requestTraces.length > 0
+      ? requestTraces.map((r) => ({
+          applicationId: r.applicationId,
+          modelKey: `${r.servingProvider}/${r.resolvedModelId}`,
+          inputTokens: r.inputTokens,
+          outputTokens: r.outputTokens,
+          totalTokens: r.totalTokens,
+          estimatedCostUsd: r.estimatedCostUsd ?? null,
+          latencyMs: r.latencyMs,
+          createdAt: r.createdAt,
+        }))
+      : usageRecords.map((u) => ({
+          applicationId: u.applicationId,
+          modelKey: `${u.servingProvider}/${u.modelId}`,
+          inputTokens: u.inputTokens,
+          outputTokens: u.outputTokens,
+          totalTokens: u.totalTokens,
+          estimatedCostUsd: u.estimatedCostUsd,
+          latencyMs: u.latencyMs,
+          createdAt: u.createdAt,
+        }));
+
+  for (const item of source) {
+    if (!item.applicationId) continue;
+    const row = byApp.get(item.applicationId);
+    if (!row) continue;
+    row.requests += 1;
+    row.inputTokens += item.inputTokens || 0;
+    row.outputTokens += item.outputTokens || 0;
+    row.totalTokens += item.totalTokens || 0;
+    if (!row.lastActivityAt || item.createdAt > row.lastActivityAt) {
+      row.lastActivityAt = item.createdAt;
+    }
+    if (!modelSets.has(item.applicationId)) modelSets.set(item.applicationId, new Set());
+    modelSets.get(item.applicationId)!.add(item.modelKey);
+
+    if (Number.isFinite(item.latencyMs) && item.latencyMs > 0) {
+      const l = latSums.get(item.applicationId) ?? { sum: 0, count: 0 };
+      l.sum += item.latencyMs;
+      l.count += 1;
+      latSums.set(item.applicationId, l);
+    }
+    if (item.estimatedCostUsd != null && Number.isFinite(item.estimatedCostUsd)) {
+      const c = costSums.get(item.applicationId) ?? { sum: 0, count: 0 };
+      c.sum += item.estimatedCostUsd;
+      c.count += 1;
+      costSums.set(item.applicationId, c);
+    }
+  }
+
+  for (const [appId, row] of byApp.entries()) {
+    const l = latSums.get(appId);
+    const c = costSums.get(appId);
+    row.avgLatencyMs = l && l.count > 0 ? Math.round(l.sum / l.count) : null;
+    row.costUsd = c && c.count > 0 ? c.sum : null;
+    row.activeModels = Array.from(modelSets.get(appId) ?? []);
+  }
+  return byApp;
 }
 
 export function classifyModelIdToWorkload(modelId: string, modalities?: string[]): WorkloadChannelId {
@@ -141,11 +573,7 @@ export function classifyModelIdToWorkload(modelId: string, modalities?: string[]
   if (mods.has("audio_tts") || lower.startsWith("tts-") || lower.includes("-tts")) {
     return "tts";
   }
-  if (
-    mods.has("audio_stt") ||
-    lower.includes("whisper") ||
-    lower.includes("transcribe")
-  ) {
+  if (mods.has("audio_stt") || lower.includes("whisper") || lower.includes("transcribe")) {
     return "stt";
   }
   if (
@@ -169,7 +597,12 @@ export function classifyUsageRecordToWorkload(
   if (u.agentId) return "agent";
   if (u.applicationId) {
     const appName = (appNameById?.get(u.applicationId) ?? "").toLowerCase();
-    if (appName.includes("copilot") || appName.includes("ichancetek") || appName.includes("sydney") || appName.includes("hailey")) {
+    if (
+      appName.includes("copilot") ||
+      appName.includes("ichancetek") ||
+      appName.includes("sydney") ||
+      appName.includes("hailey")
+    ) {
       return "copilot";
     }
   }
@@ -186,8 +619,12 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
   const appNameById = new Map(snapshot.applications.map((a) => [a.applicationId, a.name]));
   const enabledModels = snapshot.models.filter((m) => m.enabled);
 
-  const llmModels = enabledModels.filter(
-    (m) => classifyModelIdToWorkload(m.modelId, m.modalities) === "llm"
+  // Active models only (models actually handling requests) vs configured
+  const activeModelSet = new Set(snapshot.usage.map((u) => `${u.servingProvider}/${u.modelId}`));
+  const activeLlmModels = enabledModels.filter(
+    (m) =>
+      classifyModelIdToWorkload(m.modelId, m.modalities) === "llm" &&
+      (activeModelSet.size === 0 || activeModelSet.has(`${m.servingProvider}/${m.modelId}`))
   );
   const voiceModels = enabledModels.filter(
     (m) => classifyModelIdToWorkload(m.modelId, m.modalities) === "voice"
@@ -225,17 +662,8 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
     usageByChannel.get(ch)?.push(u);
   }
 
-  // Merge built-in Copilot realtime/TTS/STT routes if present in live capabilities manifest
   const voiceLiveItems = [
-    ...voiceModels.map((m) => ({
-      id: m.entryId,
-      name: m.modelId,
-      provider: m.servingProvider,
-      status: "discovered",
-      detail: `Provider: ${m.servingProvider} · WebRTC / Realtime Audio`,
-    })),
-    ...(copilotModels?.realtime_voice_primary &&
-    !voiceModels.some((m) => m.modelId === copilotModels.realtime_voice_primary)
+    ...(copilotModels?.realtime_voice_primary
       ? [
           {
             id: "copilot-rt-primary",
@@ -246,85 +674,55 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
           },
         ]
       : []),
-    ...(copilotModels?.realtime_voice_full &&
-    !voiceModels.some((m) => m.modelId === copilotModels.realtime_voice_full)
-      ? [
-          {
-            id: "copilot-rt-pro",
-            name: copilotModels.realtime_voice_full,
-            provider: "openai",
-            status: "copilot ready",
-            detail: "Realtime Pro speech-to-speech engine",
-          },
-        ]
-      : []),
-    ...(copilotModels?.gpt_live_voice &&
-    !voiceModels.some((m) => m.modelId === copilotModels.gpt_live_voice)
-      ? [
-          {
-            id: "copilot-gpt-live",
-            name: copilotModels.gpt_live_voice,
-            provider: "openai",
-            status: "copilot ready",
-            detail: "Low-latency GPT-Live audio profile",
-          },
-        ]
-      : []),
-  ];
-
-  const ttsLiveItems = [
-    ...ttsModels.map((m) => ({
+    ...voiceModels.slice(0, 8).map((m) => ({
       id: m.entryId,
       name: m.modelId,
       provider: m.servingProvider,
-      status: "discovered",
-      detail: `Provider: ${m.servingProvider} · Speech Synthesis (MP3/PCM)`,
+      status: activeModelSet.has(`${m.servingProvider}/${m.modelId}`) ? "active" : "configured",
+      detail: `Provider: ${m.servingProvider} · Realtime Audio`,
     })),
-    ...(copilotModels?.tts && !ttsModels.some((m) => m.modelId === copilotModels.tts)
+  ];
+
+  const ttsLiveItems = [
+    ...(copilotModels?.tts
       ? [
           {
             id: "copilot-tts-primary",
             name: copilotModels.tts,
             provider: "openai",
             status: "copilot active",
-            detail: "Copilot /api/copilot/tts neural speech output (fallback: tts-1)",
+            detail: "Copilot /api/copilot/tts neural speech output",
           },
         ]
       : []),
-  ];
-
-  const sttLiveItems = [
-    ...sttModels.map((m) => ({
+    ...ttsModels.slice(0, 8).map((m) => ({
       id: m.entryId,
       name: m.modelId,
       provider: m.servingProvider,
-      status: "discovered",
-      detail: `Provider: ${m.servingProvider} · Speech-to-Text Transcription`,
+      status: activeModelSet.has(`${m.servingProvider}/${m.modelId}`) ? "active" : "configured",
+      detail: `Provider: ${m.servingProvider} · Speech Synthesis`,
     })),
-    ...(copilotModels?.recorded_stt &&
-    !sttModels.some((m) => m.modelId === copilotModels.recorded_stt)
+  ];
+
+  const sttLiveItems = [
+    ...(copilotModels?.recorded_stt
       ? [
           {
             id: "copilot-stt-recorded",
             name: copilotModels.recorded_stt,
             provider: "openai",
             status: "copilot active",
-            detail: "Copilot /api/copilot/transcribe (fallback: gpt-4o-mini-transcribe, whisper-1)",
+            detail: "Copilot /api/copilot/transcribe",
           },
         ]
       : []),
-    ...(copilotModels?.realtime_transcription &&
-    !sttModels.some((m) => m.modelId === copilotModels.realtime_transcription)
-      ? [
-          {
-            id: "copilot-stt-realtime",
-            name: copilotModels.realtime_transcription,
-            provider: "openai",
-            status: "copilot active",
-            detail: "Realtime WebRTC streaming voice transcription",
-          },
-        ]
-      : []),
+    ...sttModels.slice(0, 8).map((m) => ({
+      id: m.entryId,
+      name: m.modelId,
+      provider: m.servingProvider,
+      status: activeModelSet.has(`${m.servingProvider}/${m.modelId}`) ? "active" : "configured",
+      detail: `Provider: ${m.servingProvider} · Speech-to-Text`,
+    })),
   ];
 
   const copilotItems = [
@@ -333,7 +731,7 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       name: a.name,
       provider: a.defaultRoutingProfile,
       status: a.status,
-      detail: `App ${a.applicationId} · profile: ${a.defaultRoutingProfile}${
+      detail: `Platform ${a.applicationId} · profile: ${a.defaultRoutingProfile}${
         a.monthlyBudgetUsd != null ? ` · $${a.monthlyBudgetUsd}/mo` : ""
       }`,
     })),
@@ -360,41 +758,39 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
   return [
     {
       id: "llm",
-      title: "LLM Models",
+      title: "Active LLM Models",
       shortLabel: "LLMs",
       subtitle: "Chat · Reasoning · Responses API",
-      color: "#4f46e5",
-      gradientClass: "from-indigo-500 to-blue-500",
+      color: "#2563eb",
+      gradientClass: "from-blue-600 to-blue-400",
       badgeClass:
-        "bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-400/30",
-      activeAssetsCount: llmModels.length,
-      activeAssetsUnit: "models",
+        "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-400/30",
+      activeAssetsCount: activeLlmModels.length,
+      activeAssetsUnit: activeModelSet.size > 0 ? "active models" : "configured",
       routedRequestsCount: llmUsage.length,
       totalTokens: totalTokensFor(llmUsage),
       avgLatencyMs: avgLatency(llmUsage),
-      liveItems: llmModels.slice(0, 25).map((m) => ({
+      liveItems: activeLlmModels.slice(0, 20).map((m) => ({
         id: m.entryId,
         name: `${m.servingProvider}/${m.modelId}`,
         provider: m.servingProvider,
-        status: m.enabled ? "active" : "disabled",
-        detail: `Family: ${m.modelFamily} · Modalities: ${m.modalities.join(", ")}${
-          m.contextWindow ? ` · ${m.contextWindow.toLocaleString()} ctx` : ""
-        }`,
+        status: activeModelSet.has(`${m.servingProvider}/${m.modelId}`) ? "active" : "configured",
+        detail: `Family: ${m.modelFamily} · Modalities: ${m.modalities.join(", ")}`,
       })),
       routedUsage: llmUsage,
-      targetSection: "model-marketplace",
+      targetSection: "model-registry",
     },
     {
       id: "copilot",
-      title: "AI Copilots & Apps",
-      shortLabel: "Copilots",
-      subtitle: "Connected Apps · Supervisor Specialists",
-      color: "#06b6d4",
-      gradientClass: "from-cyan-500 to-sky-500",
+      title: "Connected Platforms & Copilots",
+      shortLabel: "Platforms",
+      subtitle: "External Apps · Copilots · Specialists",
+      color: "#dc2626",
+      gradientClass: "from-red-600 to-rose-500",
       badgeClass:
-        "bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-200 dark:border-cyan-400/30",
+        "bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 border-red-200 dark:border-red-400/30",
       activeAssetsCount: copilotItems.length,
-      activeAssetsUnit: "copilots/apps",
+      activeAssetsUnit: "platforms",
       routedRequestsCount: copilotUsage.length,
       totalTokens: totalTokensFor(copilotUsage),
       avgLatencyMs: avgLatency(copilotUsage),
@@ -407,10 +803,10 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "AI Agents",
       shortLabel: "Agents",
       subtitle: "Identity-Scoped Autonomous Agents",
-      color: "#8b5cf6",
-      gradientClass: "from-violet-500 to-purple-500",
+      color: "#eab308",
+      gradientClass: "from-yellow-500 to-amber-500",
       badgeClass:
-        "bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-400/30",
+        "bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-400/30",
       activeAssetsCount: snapshot.agents.length,
       activeAssetsUnit: "agents",
       routedRequestsCount: agentUsage.length,
@@ -421,9 +817,7 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
         name: a.name,
         provider: a.routingProfile,
         status: a.status,
-        detail: `${a.preferredModelOrAlias || "auto"} · profile: ${a.routingProfile}${
-          a.monthlyBudgetUsd != null ? ` · $${a.monthlyBudgetUsd}/mo` : ""
-        }`,
+        detail: `${a.preferredModelOrAlias || "auto"} · profile: ${a.routingProfile}`,
       })),
       routedUsage: agentUsage,
       targetSection: "agents",
@@ -433,10 +827,10 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "Agentic Pipelines",
       shortLabel: "Agentic",
       subtitle: "Multi-Step · Consensus · HITL",
-      color: "#ec4899",
-      gradientClass: "from-pink-500 to-rose-500",
+      color: "#2563eb",
+      gradientClass: "from-blue-600 to-indigo-500",
       badgeClass:
-        "bg-pink-50 dark:bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-200 dark:border-pink-400/30",
+        "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-400/30",
       activeAssetsCount: snapshot.pipelines.length,
       activeAssetsUnit: "pipelines",
       routedRequestsCount: snapshot.pipelineExecutions.length,
@@ -471,10 +865,10 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "Voice Agents",
       shortLabel: "Voice",
       subtitle: "WebRTC Full-Duplex Realtime Audio",
-      color: "#10b981",
-      gradientClass: "from-emerald-500 to-teal-500",
+      color: "#dc2626",
+      gradientClass: "from-red-600 to-red-400",
       badgeClass:
-        "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/30",
+        "bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 border-red-200 dark:border-red-400/30",
       activeAssetsCount: voiceLiveItems.length,
       activeAssetsUnit: "voice engines",
       routedRequestsCount: voiceUsage.length,
@@ -489,8 +883,8 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "TTS · Text-to-Speech",
       shortLabel: "TTS",
       subtitle: "Neural Speech Synthesis & Streaming",
-      color: "#f59e0b",
-      gradientClass: "from-amber-500 to-orange-500",
+      color: "#eab308",
+      gradientClass: "from-yellow-500 to-orange-500",
       badgeClass:
         "bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-400/30",
       activeAssetsCount: ttsLiveItems.length,
@@ -507,10 +901,10 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "STT · Speech-to-Text",
       shortLabel: "STT",
       subtitle: "Whisper & Realtime Transcription",
-      color: "#0ea5e9",
-      gradientClass: "from-sky-500 to-indigo-500",
+      color: "#2563eb",
+      gradientClass: "from-blue-600 to-sky-500",
       badgeClass:
-        "bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-400/30",
+        "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-400/30",
       activeAssetsCount: sttLiveItems.length,
       activeAssetsUnit: "stt models",
       routedRequestsCount: sttUsage.length,
@@ -525,12 +919,12 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       title: "Vision · Vector · MCP",
       shortLabel: "Vision & MCP",
       subtitle: "Multimodal, Embeddings & MCP Tools",
-      color: "#14b8a6",
-      gradientClass: "from-teal-500 to-emerald-500",
+      color: "#dc2626",
+      gradientClass: "from-rose-600 to-red-500",
       badgeClass:
-        "bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-400/30",
+        "bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 border-red-200 dark:border-red-400/30",
       activeAssetsCount: mmModels.length + snapshot.mcpServers.length,
-      activeAssetsUnit: "models/tools",
+      activeAssetsUnit: "tools & models",
       routedRequestsCount: mmUsage.length,
       totalTokens: totalTokensFor(mmUsage),
       avgLatencyMs: avgLatency(mmUsage),
@@ -542,11 +936,11 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
           status: s.enabled ? "armed" : "paused",
           detail: `${s.discoveredTools.length} tools · ${s.endpointUrl}`,
         })),
-        ...mmModels.slice(0, 15).map((m) => ({
+        ...mmModels.slice(0, 12).map((m) => ({
           id: m.entryId,
           name: `${m.servingProvider}/${m.modelId}`,
           provider: m.servingProvider,
-          status: "active",
+          status: activeModelSet.has(`${m.servingProvider}/${m.modelId}`) ? "active" : "configured",
           detail: `Modalities: ${m.modalities.join(", ")}`,
         })),
       ],
@@ -560,34 +954,34 @@ export function buildProviderDistribution(
   usage: UsageMeteringRecord[],
   models: ModelRegistryEntry[]
 ): { mode: "traffic" | "catalog"; data: ChartDatum[] } {
-  const counts = new Map<string, { reqs: number; tokens: number }>();
-  for (const u of usage) {
-    const cur = counts.get(u.servingProvider) ?? { reqs: 0, tokens: 0 };
-    cur.reqs += 1;
-    cur.tokens += u.totalTokens || 0;
-    counts.set(u.servingProvider, cur);
-  }
-  if (counts.size > 0) {
-    const entries = Array.from(counts.entries()).sort((a, b) => b[1].reqs - a[1].reqs);
+  const analytics = computeTrafficShareAnalytics(usage);
+  if (analytics.providers.length > 0) {
     return {
       mode: "traffic",
-      data: entries.map(([prov, stats], idx) => {
-        const pal = getProviderPalette(prov, idx);
+      data: analytics.providers.map((p, idx) => {
+        const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
         return {
-          id: prov,
-          label: pal.label,
-          sublabel: `${stats.tokens.toLocaleString()} tokens`,
-          value: stats.reqs,
-          secondaryValue: stats.tokens,
+          id: p.provider,
+          label: p.displayName,
+          sublabel: `${p.totalTokens.toLocaleString()} tok${
+            p.costUsd != null ? ` · $${p.costUsd.toFixed(4)}` : ""
+          }`,
+          value: p.requests,
+          requests: p.requests,
+          inputTokens: p.inputTokens,
+          outputTokens: p.outputTokens,
+          totalTokens: p.totalTokens,
+          costUsd: p.costUsd,
+          avgLatencyMs: p.avgLatencyMs,
           color: pal.hex,
           gradientTo: pal.to,
-          badge: prov,
+          depthColor: pal.depth,
+          badge: p.provider,
         };
       }),
     };
   }
 
-  // Fallback to live discovered model distribution across connected providers
   const modelCounts = new Map<string, number>();
   for (const m of models.filter((x) => x.enabled)) {
     modelCounts.set(m.servingProvider, (modelCounts.get(m.servingProvider) ?? 0) + 1);
@@ -597,14 +991,15 @@ export function buildProviderDistribution(
     data: Array.from(modelCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .map(([prov, count], idx) => {
-        const pal = getProviderPalette(prov, idx);
+        const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
         return {
           id: prov,
-          label: pal.label,
-          sublabel: "enabled models",
+          label: getProviderPalette(prov, idx).label,
+          sublabel: "configured models",
           value: count,
           color: pal.hex,
           gradientTo: pal.to,
+          depthColor: pal.depth,
           badge: prov,
         };
       }),
@@ -614,31 +1009,47 @@ export function buildProviderDistribution(
 export function buildModelPerformanceBars(
   usage: UsageMeteringRecord[],
   telemetry: ProviderModelTelemetrySummary[],
-  metric: "latency" | "tokens" | "requests"
+  metric: "latency" | "tokens" | "requests" | "cost"
 ): ChartDatum[] {
-  const byModel = new Map<
-    string,
-    { provider: string; modelId: string; count: number; tokens: number; latencySum: number }
-  >();
+  const analytics = computeTrafficShareAnalytics(usage);
 
-  for (const u of usage) {
-    const key = `${u.servingProvider}/${u.modelId}`;
-    const cur = byModel.get(key) ?? {
-      provider: u.servingProvider,
-      modelId: u.modelId,
-      count: 0,
-      tokens: 0,
-      latencySum: 0,
-    };
-    cur.count += 1;
-    cur.tokens += u.totalTokens || 0;
-    cur.latencySum += u.latencyMs || 0;
-    byModel.set(key, cur);
+  if (analytics.models.length > 0) {
+    return analytics.models
+      .map((m, idx) => {
+        const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+        const value =
+          metric === "latency"
+            ? (m.avgLatencyMs ?? 0)
+            : metric === "tokens"
+              ? m.totalTokens
+              : metric === "cost"
+                ? Number(((m.costUsd ?? 0) * 10000).toFixed(2))
+                : m.requests;
+        return {
+          id: m.key,
+          label: m.modelId,
+          sublabel: `${m.provider} · ${m.requests} req · ${m.totalTokens.toLocaleString()} tok${
+            m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
+          }`,
+          value,
+          requests: m.requests,
+          inputTokens: m.inputTokens,
+          outputTokens: m.outputTokens,
+          totalTokens: m.totalTokens,
+          costUsd: m.costUsd,
+          avgLatencyMs: m.avgLatencyMs,
+          color: pal.hex,
+          gradientTo: pal.to,
+          depthColor: pal.depth,
+        };
+      })
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8);
   }
 
-  if (byModel.size === 0 && telemetry.length > 0) {
+  if (telemetry.length > 0) {
     return telemetry.slice(0, 8).map((t, idx) => {
-      const pal = getProviderPalette(t.servingProvider, idx);
+      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
       const val =
         metric === "latency"
           ? Math.round(t.avgLatencyMs)
@@ -652,58 +1063,34 @@ export function buildModelPerformanceBars(
         value: val,
         color: pal.hex,
         gradientTo: pal.to,
+        depthColor: pal.depth,
       };
     });
   }
 
-  return Array.from(byModel.entries())
-    .map(([key, stats], idx) => {
-      const pal = getProviderPalette(stats.provider, idx);
-      const avgLat = stats.count > 0 ? Math.round(stats.latencySum / stats.count) : 0;
-      const val =
-        metric === "latency" ? avgLat : metric === "tokens" ? stats.tokens : stats.count;
-      return {
-        id: key,
-        label: stats.modelId,
-        sublabel: `${stats.provider} · ${stats.count} req · ${avgLat} ms`,
-        value: val,
-        secondaryValue: stats.tokens,
-        color: pal.hex,
-        gradientTo: pal.to,
-      };
-    })
-    .sort((a, b) => b.value - a.value)
-    .slice(0, 8);
+  return [];
 }
 
 export function buildModelShareDonut(usage: UsageMeteringRecord[]): ChartDatum[] {
-  const map = new Map<string, { provider: string; modelId: string; reqs: number; tokens: number }>();
-  for (const u of usage) {
-    const key = `${u.servingProvider}/${u.modelId}`;
-    const cur = map.get(key) ?? {
-      provider: u.servingProvider,
-      modelId: u.modelId,
-      reqs: 0,
-      tokens: 0,
+  const analytics = computeTrafficShareAnalytics(usage);
+  return analytics.models.slice(0, 7).map((m, idx) => {
+    const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+    return {
+      id: m.key,
+      label: m.modelId,
+      sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok${
+        m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
+      }`,
+      value: m.requests,
+      requests: m.requests,
+      inputTokens: m.inputTokens,
+      outputTokens: m.outputTokens,
+      totalTokens: m.totalTokens,
+      costUsd: m.costUsd,
+      avgLatencyMs: m.avgLatencyMs,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
     };
-    cur.reqs += 1;
-    cur.tokens += u.totalTokens || 0;
-    map.set(key, cur);
-  }
-  return Array.from(map.entries())
-    .sort((a, b) => b[1].reqs - a[1].reqs)
-    .slice(0, 7)
-    .map(([key, s], idx) => {
-      const pal = VIBRANT_PALETTE[idx % VIBRANT_PALETTE.length];
-      return {
-        id: key,
-        label: s.modelId,
-        sublabel: `${s.provider} · ${s.tokens.toLocaleString()} tok`,
-        value: s.reqs,
-        secondaryValue: s.tokens,
-        color: pal.hex,
-        gradientTo: pal.to,
-      };
-    });
+  });
 }
-

@@ -4,8 +4,11 @@ import {
   buildProviderDistribution,
   buildWorkloadChannels,
   classifyModelIdToWorkload,
+  computePlatformAnalytics,
+  computeTrafficShareAnalytics,
+  filterByTimeInterval,
 } from "../live-telemetry";
-import { ModelRegistryEntry, UsageMeteringRecord } from "../types";
+import { ApplicationRecord, ModelRegistryEntry, UsageMeteringRecord } from "../types";
 
 const SAMPLE_MODELS: ModelRegistryEntry[] = [
   {
@@ -168,6 +171,115 @@ describe("live-telemetry analytics", () => {
     const bars = buildModelPerformanceBars(SAMPLE_USAGE, [], "latency");
     expect(bars[0].id).toBe("anthropic/claude-sonnet-4-20250514");
     expect(bars[0].value).toBe(850);
+  });
+
+  it("filters telemetry records accurately across time windows and custom date ranges", () => {
+    const nowMs = Date.parse("2026-12-16T12:00:00Z");
+    const items = [
+      { id: "recent", createdAt: "2026-12-16T11:57:00Z" },
+      { id: "hour", createdAt: "2026-12-16T11:20:00Z" },
+      { id: "day", createdAt: "2026-12-15T18:00:00Z" },
+      { id: "old", createdAt: "2026-11-01T00:00:00Z" },
+    ];
+
+    expect(filterByTimeInterval(items, "realtime", undefined, undefined, nowMs)).toHaveLength(4);
+    expect(filterByTimeInterval(items, "5m", undefined, undefined, nowMs).map((i) => i.id)).toEqual(
+      ["recent"]
+    );
+    expect(filterByTimeInterval(items, "1h", undefined, undefined, nowMs).map((i) => i.id)).toEqual(
+      ["recent", "hour"]
+    );
+    expect(
+      filterByTimeInterval(items, "24h", undefined, undefined, nowMs).map((i) => i.id)
+    ).toEqual(["recent", "hour", "day"]);
+    expect(
+      filterByTimeInterval(items, "custom", "2026-12-15", "2026-12-15", nowMs).map((i) => i.id)
+    ).toEqual(["day"]);
+  });
+
+  it("reconciles deduplicated traffic share, tokens, latency, and honest null cost", () => {
+    const duplicate = { ...SAMPLE_USAGE[0] };
+    const unpriced: UsageMeteringRecord = {
+      ...SAMPLE_USAGE[0],
+      usageId: "u3",
+      requestId: "req3",
+      modelId: "gpt-5-nano",
+      inputTokens: 80,
+      outputTokens: 20,
+      totalTokens: 100,
+      estimatedCostUsd: null,
+      pricingProvenance: "unknown",
+      latencyMs: 200,
+      status: "failed",
+      createdAt: "2026-12-16T00:02:00Z",
+    };
+
+    const summary = computeTrafficShareAnalytics([...SAMPLE_USAGE, duplicate, unpriced]);
+    // Deduplication removes duplicate req1 -> exactly 3 requests
+    expect(summary.totalRequests).toBe(3);
+    expect(summary.succeededRequests).toBe(2);
+    expect(summary.failedRequests).toBe(1);
+    expect(summary.totalInputTokens).toBe(120 + 300 + 80);
+    expect(summary.totalOutputTokens).toBe(60 + 150 + 20);
+    expect(summary.totalTokens).toBe(180 + 450 + 100);
+    expect(summary.totalCostUsd).toBeCloseTo(0.0012, 6);
+
+    // Provider traffic share sums strictly to 100%
+    const provSum = summary.providers.reduce((acc, p) => acc + p.trafficSharePct, 0);
+    expect(provSum).toBeCloseTo(100, 4);
+    expect(summary.providers[0].provider).toBe("openai");
+    expect(summary.providers[0].requests).toBe(2);
+    expect(summary.models.find((m) => m.modelId === "gpt-5-nano")?.costUsd).toBeNull();
+  });
+
+  it("aggregates per-platform requests, tokens, active models, and last activity", () => {
+    const apps: ApplicationRecord[] = [
+      {
+        applicationId: "app_ichancetek",
+        tenantId: "t1",
+        name: "ichancetek.com",
+        slug: "ichancetek-com",
+        description: "Primary website copilot",
+        defaultRoutingProfile: "balanced",
+        allowedModels: [],
+        status: "active",
+        createdBy: "u1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+      },
+      {
+        applicationId: "app_elitebooks",
+        tenantId: "t1",
+        name: "EliteBooks",
+        slug: "elitebooks",
+        description: "Accounting assistant",
+        defaultRoutingProfile: "lowest_cost",
+        allowedModels: [],
+        status: "paused",
+        createdBy: "u1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+      },
+    ];
+
+    const appUsage: UsageMeteringRecord[] = [
+      { ...SAMPLE_USAGE[0], applicationId: "app_ichancetek" },
+      { ...SAMPLE_USAGE[1], applicationId: "app_ichancetek" },
+    ];
+
+    const stats = computePlatformAnalytics(apps, appUsage);
+    const ichance = stats.get("app_ichancetek")!;
+    const elite = stats.get("app_elitebooks")!;
+
+    expect(ichance.requests).toBe(2);
+    expect(ichance.totalTokens).toBe(630);
+    expect(ichance.activeModels).toEqual([
+      "openai/gpt-4o-mini",
+      "anthropic/claude-sonnet-4-20250514",
+    ]);
+    expect(ichance.lastActivityAt).toBe("2026-12-16T00:01:00Z");
+    expect(elite.requests).toBe(0);
+    expect(elite.costUsd).toBeNull();
   });
 });
 

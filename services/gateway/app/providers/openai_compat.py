@@ -330,6 +330,24 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                     supports_streaming=(not is_embed and non_chat_modality is None),
                     supports_embeddings=is_embed,
                     supports_vision="image" in modalities,
+                    supports_reasoning=(
+                        non_chat_modality is None
+                        and (
+                            lower.startswith(("o1", "o3", "o4"))
+                            or "reasoner" in lower
+                            or "thinking" in lower
+                            or "-r1" in lower
+                            or (lower.startswith("gpt-5") and not any(tok in lower for tok in ("nano", "mini")))
+                        )
+                    ),
+                    supports_tools=(
+                        non_chat_modality is None
+                        and not is_embed
+                        and any(
+                            tok in lower
+                            for tok in ("gpt-4", "gpt-5", "o3", "o4", "claude", "gemini", "deepseek", "llama-3")
+                        )
+                    ),
                     input_price_per_million_usd=float(in_price) if in_price is not None else None,
                     output_price_per_million_usd=float(out_price) if out_price is not None else None,
                     metadata_provenance=MetadataProvenance.DISCOVERED_LIVE,

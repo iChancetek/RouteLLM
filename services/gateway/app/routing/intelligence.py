@@ -339,6 +339,42 @@ def evaluate_response_quality(
     return final_score >= min_quality_score, final_score, reasons
 
 
+def _infer_efficiency_and_reasoning_tier(model_id: str) -> Tuple[float, float, bool]:
+    """Infer relative cost-efficiency, latency-efficiency, and reasoning capability
+    from standard model naming tiers when a provider API omits pricing metadata.
+    Never fabricates dollar prices; used strictly for relative routing ordering.
+    """
+    lower = model_id.strip().lower()
+    if "/" in lower:
+        lower = lower.split("/", 1)[1]
+
+    is_reasoning_heavy = (
+        lower.startswith(("o1", "o3", "o4"))
+        or "reasoner" in lower
+        or "thinking" in lower
+        or "-r1" in lower
+        or lower.endswith("-pro")
+        or "-pro-" in lower
+        or "opus" in lower
+    )
+    is_economical = any(
+        tok in lower
+        for tok in ("nano", "mini", "flash", "lite", "haiku", "small", "-8b", "-7b", "-3b", "fast")
+    )
+
+    if is_economical and is_reasoning_heavy:
+        # Compact reasoning models (e.g. o3-mini, o4-mini)
+        return 0.72, 0.65, True
+    if is_economical:
+        # Economical fast models (e.g. gpt-4o-mini, gpt-5-nano, gpt-5-mini, gemini-flash, haiku)
+        return 0.90, 0.82, False
+    if is_reasoning_heavy:
+        # Frontier reasoning / pro models (e.g. o1, o3, gpt-5-pro, claude-opus, deepseek-reasoner)
+        return 0.22, 0.30, True
+    # Standard general-purpose models (e.g. gpt-4o, gpt-4.1, gpt-5, chat-latest, sonnet)
+    return 0.56, 0.58, (lower.startswith("gpt-5") or "sonnet" in lower)
+
+
 def score_candidate(
     *,
     connection: ProviderConnectionRecord,
@@ -353,7 +389,14 @@ def score_candidate(
     weights: ScoringWeights,
 ) -> Tuple[float, Dict[str, float]]:
     """Compute explainable [0.0, 1.0] multi-factor score for a policy-eligible candidate."""
-    # 1. Cost score: lower verified input+output price scores closer to 1.0; unknown -> neutral 0.5
+    tier_cost_eff, tier_lat_eff, inferred_reasoning = _infer_efficiency_and_reasoning_tier(
+        model.model_id
+    )
+    has_reasoning = bool(model.supports_reasoning) or inferred_reasoning
+
+    # 1. Cost score: lower verified input+output price scores closer to 1.0;
+    # when provider omits pricing, fall back to deterministic efficiency tier so simple tasks
+    # pick the least expensive eligible model instead of randomly selecting frontier/pro models.
     if model.input_price_per_million_usd is not None:
         blended_price = float(model.input_price_per_million_usd) + float(
             model.output_price_per_million_usd or model.input_price_per_million_usd
@@ -363,16 +406,16 @@ def score_candidate(
         else:
             cost_score = 1.0
     else:
-        cost_score = 0.5
+        cost_score = tier_cost_eff
 
     # 2. Latency score: lower observed latency (circuit tracker or health check) scores closer to 1.0
     lat = avg_latency_ms if avg_latency_ms is not None else connection.last_latency_ms
     if lat is not None and max_observed_latency > 0:
         latency_score = max(0.0, 1.0 - (lat / (max_observed_latency * 1.15)))
     else:
-        latency_score = 0.5
+        latency_score = tier_lat_eff
 
-    # 3. Quality & Task Suitability score (based ONLY on verifiable model capabilities, unsaturated [0.35, 1.0])
+    # 3. Quality & Task Suitability score (unsaturated [0.35, 1.0])
     quality_score = 0.35
     if task in (
         TaskCategory.COMPLEX_REASONING,
@@ -380,25 +423,33 @@ def score_candidate(
         TaskCategory.CODING,
         TaskCategory.RESEARCH,
     ) or profile in (RoutingProfile.REASONING, RoutingProfile.CODING, RoutingProfile.RESEARCH):
-        if model.supports_reasoning:
+        if has_reasoning:
             quality_score += 0.35
         if model.supports_tools:
             quality_score += 0.08
         if model.context_window and max_context_window > 0:
             quality_score += 0.12 * min(1.0, model.context_window / max_context_window)
+    elif task in (
+        TaskCategory.CLASSIFICATION,
+        TaskCategory.DATA_EXTRACTION,
+        TaskCategory.SUMMARIZATION,
+        TaskCategory.TRANSLATION,
+    ):
+        # Simple/structured tasks: economical eligible models satisfy quality without overpaying
+        quality_score += 0.25 if tier_cost_eff >= 0.70 else 0.18
     elif task == TaskCategory.DOCUMENT_ANALYSIS or profile == RoutingProfile.LONG_CONTEXT:
         if model.context_window and max_context_window > 0:
             quality_score += 0.45 * min(1.0, model.context_window / max_context_window)
     elif task == TaskCategory.AGENT_TOOL_EXECUTION:
         if model.supports_tools:
             quality_score += 0.35
-        if model.supports_reasoning:
+        if has_reasoning:
             quality_score += 0.12
     elif task == TaskCategory.IMAGE_UNDERSTANDING:
         if model.supports_vision:
             quality_score += 0.35
     elif profile == RoutingProfile.HIGHEST_QUALITY or weights.quality_weight >= 0.50:
-        if model.supports_reasoning:
+        if has_reasoning:
             quality_score += 0.30
         if model.supports_tools:
             quality_score += 0.10

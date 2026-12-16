@@ -114,6 +114,14 @@ export interface ApplicationRecord {
   updatedAt: string;
 }
 
+export interface ApiKeyRotationEvent {
+  rotatedAt: string;
+  actorUid: string;
+  previousKeyId: string;
+  newKeyId: string;
+  policy: string;
+}
+
 export interface ApiKeyRecord {
   keyId: string;
   tenantId: string;
@@ -126,11 +134,16 @@ export interface ApiKeyRecord {
   allowedProviders: string[];
   rateLimitRpm?: number | null;
   budgetLimitUsd?: number | null;
-  status: "active" | "revoked";
+  status: "active" | "revoked" | "expired";
   createdBy: string;
   createdAt: string;
+  expiresAt?: string | null;
   lastUsedAt?: string | null;
   revokedAt?: string | null;
+  requestCount?: number;
+  rotatedFromKeyId?: string | null;
+  rotatedToKeyId?: string | null;
+  rotationHistory?: ApiKeyRotationEvent[];
 }
 
 export interface ApiKeyIntrospectResponse {

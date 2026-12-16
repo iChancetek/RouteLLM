@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,6 +38,7 @@ from app.domain.models import (
     ApiKeyContext,
     ApiKeyCreateRequest,
     ApiKeyRecord,
+    ApiKeyRotateRequest,
     ApplicationCreateRequest,
     ApplicationRecord,
     ApplicationUpdateRequest,
@@ -458,12 +460,12 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
 
     # --- Applications ---
 
-    def list_applications(self, tenant_id: str, limit: int = 50) -> List[ApplicationRecord]:
+    def list_applications(self, tenant_id: str, limit: int = 200) -> List[ApplicationRecord]:
         docs = (
             self._tenant_ref(tenant_id)
             .collection("applications")
             .order_by("createdAt", direction=firestore.Query.DESCENDING)
-            .limit(_clamp_limit(limit))
+            .limit(_clamp_limit(limit, max_limit=500))
             .stream()
         )
         return [ApplicationRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
@@ -550,10 +552,22 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             self._tenant_ref(tenant_id)
             .collection("apiKeys")
             .order_by("createdAt", direction=firestore.Query.DESCENDING)
-            .limit(_clamp_limit(limit))
+            .limit(_clamp_limit(limit, max_limit=200))
             .stream()
         )
-        return [ApiKeyRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
+        now = utc_now()
+        results: List[ApiKeyRecord] = []
+        for d in docs:
+            raw = d.to_dict()
+            if not raw:
+                continue
+            rec = ApiKeyRecord.model_validate(raw)
+            if rec.status == "active" and rec.expires_at is not None:
+                exp = rec.expires_at if rec.expires_at.tzinfo else rec.expires_at.replace(tzinfo=timezone.utc)
+                if exp <= now:
+                    rec = rec.model_copy(update={"status": "expired"})
+            results.append(rec)
+        return results
 
     def create_api_key(
         self,
@@ -565,6 +579,11 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
     ) -> ApiKeyRecord:
         key_id = f"key_{uuid.uuid4().hex[:14]}"
         now = utc_now()
+        expires_at = (
+            now + timedelta(days=int(req.expires_in_days))
+            if req.expires_in_days is not None
+            else None
+        )
         record = ApiKeyRecord(
             keyId=key_id,
             tenantId=tenant_id,
@@ -580,6 +599,8 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             status="active",
             createdBy=actor_uid,
             createdAt=now,
+            expiresAt=expires_at,
+            requestCount=0,
         )
 
         # Store metadata under tenant + O(1) lookup index under apiKeyLookup/{keyHash}.
@@ -591,6 +612,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             "keyId": key_id,
             "tenantId": tenant_id,
             "status": "active",
+            "expiresAt": expires_at,
             "createdAt": now,
         }
 
@@ -605,7 +627,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             action="api_key.created",
             resource_type="api_key",
             resource_id=key_id,
-            metadata={"label": record.label, "prefix": key_prefix},
+            metadata={"label": record.label, "prefix": key_prefix, "expiresInDays": req.expires_in_days},
         )
         return record
 
@@ -641,6 +663,158 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         )
         return ApiKeyRecord.model_validate(raw)
 
+    def rotate_api_key(
+        self,
+        tenant_id: str,
+        actor_uid: str,
+        key_id: str,
+        req: ApiKeyRotateRequest,
+        new_key_prefix: str,
+        new_key_hash: str,
+    ) -> Optional[ApiKeyRecord]:
+        old_ref = self._tenant_ref(tenant_id).collection("apiKeys").document(key_id)
+        old_snap = old_ref.get()
+        if not old_snap.exists:
+            return None
+        old_raw = old_snap.to_dict() or {}
+        old_rec = ApiKeyRecord.model_validate(old_raw)
+        old_kh = old_raw.get("keyHash")
+
+        now = utc_now()
+        new_key_id = f"key_{uuid.uuid4().hex[:14]}"
+        new_expires_at = (
+            now + timedelta(days=int(req.expires_in_days))
+            if req.expires_in_days is not None
+            else None
+        )
+        policy_label = (
+            "immediate_invalidation"
+            if req.invalidate_previous_immediately
+            else f"grace_{req.grace_period_minutes or 60}m"
+        )
+        rotation_entry = {
+            "rotatedAt": now.isoformat(),
+            "actorUid": actor_uid,
+            "previousKeyId": key_id,
+            "newKeyId": new_key_id,
+            "policy": policy_label,
+        }
+        new_history = list(old_rec.rotation_history) + [rotation_entry]
+
+        new_rec = ApiKeyRecord(
+            keyId=new_key_id,
+            tenantId=tenant_id,
+            label=old_rec.label,
+            keyPrefix=new_key_prefix,
+            scopes=list(old_rec.scopes),
+            projectIds=list(old_rec.project_ids),
+            applicationIds=list(old_rec.application_ids),
+            allowedModels=list(old_rec.allowed_models),
+            allowedProviders=list(old_rec.allowed_providers),
+            rateLimitRpm=old_rec.rate_limit_rpm,
+            budgetLimitUsd=old_rec.budget_limit_usd,
+            status="active",
+            createdBy=actor_uid,
+            createdAt=now,
+            expiresAt=new_expires_at,
+            requestCount=0,
+            rotatedFromKeyId=key_id,
+            rotationHistory=new_history,
+        )
+        new_stored = new_rec.model_dump(by_alias=True)
+        new_stored["keyHash"] = new_key_hash
+
+        batch = self._db.batch()
+        batch.set(
+            self._tenant_ref(tenant_id).collection("apiKeys").document(new_key_id),
+            new_stored,
+        )
+        batch.set(
+            self._db.collection("apiKeyLookup").document(new_key_hash),
+            {
+                "keyId": new_key_id,
+                "tenantId": tenant_id,
+                "status": "active",
+                "expiresAt": new_expires_at,
+                "createdAt": now,
+            },
+        )
+        if req.invalidate_previous_immediately:
+            batch.update(
+                old_ref,
+                {
+                    "status": "revoked",
+                    "revokedAt": now,
+                    "rotatedToKeyId": new_key_id,
+                    "rotationHistory": new_history,
+                },
+            )
+            if old_kh:
+                batch.set(
+                    self._db.collection("apiKeyLookup").document(old_kh),
+                    {"status": "revoked", "revokedAt": now},
+                    merge=True,
+                )
+        else:
+            grace_until = now + timedelta(minutes=int(req.grace_period_minutes or 60))
+            batch.update(
+                old_ref,
+                {
+                    "expiresAt": grace_until,
+                    "rotatedToKeyId": new_key_id,
+                    "rotationHistory": new_history,
+                },
+            )
+            if old_kh:
+                batch.set(
+                    self._db.collection("apiKeyLookup").document(old_kh),
+                    {"expiresAt": grace_until},
+                    merge=True,
+                )
+        batch.commit()
+
+        self.write_audit_log(
+            tenant_id=tenant_id,
+            actor_uid=actor_uid,
+            action="api_key.rotated",
+            resource_type="api_key",
+            resource_id=new_key_id,
+            metadata={"previousKeyId": key_id, "policy": policy_label},
+        )
+        return new_rec
+
+    def delete_api_key(self, tenant_id: str, actor_uid: str, key_id: str) -> str:
+        ref = self._tenant_ref(tenant_id).collection("apiKeys").document(key_id)
+        snap = ref.get()
+        if not snap.exists:
+            return "not_found"
+        raw = snap.to_dict() or {}
+        rec = ApiKeyRecord.model_validate(raw)
+        now = utc_now()
+        exp = rec.expires_at
+        is_expired = False
+        if exp is not None:
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            is_expired = exp_utc <= now
+        if rec.status == "active" and not is_expired:
+            return "active_must_revoke"
+
+        batch = self._db.batch()
+        batch.delete(ref)
+        kh = raw.get("keyHash")
+        if kh:
+            batch.delete(self._db.collection("apiKeyLookup").document(kh))
+        batch.commit()
+
+        self.write_audit_log(
+            tenant_id=tenant_id,
+            actor_uid=actor_uid,
+            action="api_key.deleted",
+            resource_type="api_key",
+            resource_id=key_id,
+        )
+        return "deleted"
+
     def resolve_api_key_by_hash(self, key_hash: str) -> Optional[ApiKeyContext]:
         lookup_snap = self._db.collection("apiKeyLookup").document(key_hash).get()
         if not lookup_snap.exists:
@@ -662,9 +836,25 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         if key_data.get("status") != "active":
             return None
 
-        # Record lastUsedAt without failing the lookup if contended
+        now = utc_now()
+        exp = key_data.get("expiresAt")
+        if isinstance(exp, str):
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        if isinstance(exp, datetime):
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            if exp_utc <= now:
+                try:
+                    key_ref.update({"status": "expired"})
+                    self._db.collection("apiKeyLookup").document(key_hash).set(
+                        {"status": "expired"}, merge=True
+                    )
+                except Exception:
+                    pass
+                return None
+
+        # Record lastUsedAt and requestCount atomically without failing lookup if contended
         try:
-            key_ref.update({"lastUsedAt": utc_now()})
+            key_ref.update({"lastUsedAt": now, "requestCount": firestore.Increment(1)})
         except Exception:
             pass
 
@@ -1230,14 +1420,26 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             return None
         return RequestExecutionRecord.model_validate(snap.to_dict())
 
+    def list_request_records(
+        self, tenant_id: str, limit: int = 100
+    ) -> List[RequestExecutionRecord]:
+        docs = (
+            self._tenant_ref(tenant_id)
+            .collection("requests")
+            .order_by("createdAt", direction=firestore.Query.DESCENDING)
+            .limit(_clamp_limit(limit, max_limit=500))
+            .stream()
+        )
+        return [RequestExecutionRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
+
     def list_usage_records(
-        self, tenant_id: str, limit: int = 50
+        self, tenant_id: str, limit: int = 100
     ) -> List[UsageMeteringRecord]:
         docs = (
             self._tenant_ref(tenant_id)
             .collection("usage")
             .order_by("createdAt", direction=firestore.Query.DESCENDING)
-            .limit(_clamp_limit(limit))
+            .limit(_clamp_limit(limit, max_limit=500))
             .stream()
         )
         return [UsageMeteringRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]

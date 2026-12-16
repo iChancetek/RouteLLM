@@ -185,8 +185,8 @@ export const gatewayApi = {
       tenantId,
     });
   },
-  listApplications(token: string, tenantId: string) {
-    return request<ApplicationRecord[]>("/v1/applications", { token, tenantId });
+  listApplications(token: string, tenantId: string, limit = 200) {
+    return request<ApplicationRecord[]>(`/v1/applications?limit=${limit}`, { token, tenantId });
   },
   createApplication(
     token: string,
@@ -248,6 +248,7 @@ export const gatewayApi = {
       allowedProviders: string[];
       rateLimitRpm?: number;
       budgetLimitUsd?: number;
+      expiresInDays?: 1 | 30 | 90 | null;
     }
   ) {
     return request<ApiKeyCreateResponse>("/v1/api-keys", {
@@ -255,6 +256,30 @@ export const gatewayApi = {
       token,
       tenantId,
       body: payload,
+    });
+  },
+  rotateApiKey(
+    token: string,
+    tenantId: string,
+    keyId: string,
+    payload?: {
+      expiresInDays?: 1 | 30 | 90 | null;
+      invalidatePreviousImmediately?: boolean;
+      gracePeriodMinutes?: number;
+    }
+  ) {
+    return request<ApiKeyCreateResponse>(`/v1/api-keys/${keyId}/rotate`, {
+      method: "POST",
+      token,
+      tenantId,
+      body: payload ?? {},
+    });
+  },
+  deleteApiKey(token: string, tenantId: string, keyId: string) {
+    return request<void>(`/v1/api-keys/${keyId}`, {
+      method: "DELETE",
+      token,
+      tenantId,
     });
   },
   introspectVirtualKey(secretKey: string) {
@@ -481,8 +506,11 @@ export const gatewayApi = {
       }
     }
   },
-  listUsage(token: string, tenantId: string) {
-    return request<UsageMeteringRecord[]>("/v1/usage", { token, tenantId });
+  listUsage(token: string, tenantId: string, limit = 250) {
+    return request<UsageMeteringRecord[]>(`/v1/usage?limit=${limit}`, { token, tenantId });
+  },
+  listRequestTraces(token: string, tenantId: string, limit = 200) {
+    return request<RequestTraceRecord[]>(`/v1/requests?limit=${limit}`, { token, tenantId });
   },
   getRequestTrace(token: string, tenantId: string, requestId: string) {
     return request<RequestTraceRecord>(`/v1/requests/${requestId}`, { token, tenantId });

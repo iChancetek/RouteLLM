@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Cpu, Plus, RefreshCw } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Activity, CheckCircle2, Cpu, Layers, Plus, RefreshCw } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { computeTrafficShareAnalytics } from "@/lib/live-telemetry";
 import {
   ModelFamily,
   ModelRegistryEntry,
   ProviderConnectionRecord,
   ServingProvider,
+  UsageMeteringRecord,
 } from "@/lib/types";
 
 const FAMILIES: Array<{ value: ModelFamily | ""; label: string }> = [
@@ -23,10 +25,16 @@ const FAMILIES: Array<{ value: ModelFamily | ""; label: string }> = [
   { value: "other", label: "Other / Open-Weight" },
 ];
 
+type VisibilityTier = "active" | "configured" | "available";
+
 export function ModelRegistryView() {
   const { activeTenantId, permissions, getIdToken } = useAuthTenant();
   const [models, setModels] = useState<ModelRegistryEntry[]>([]);
   const [connections, setConnections] = useState<ProviderConnectionRecord[]>([]);
+  const [usage, setUsage] = useState<UsageMeteringRecord[]>([]);
+  const [tier, setTier] = useState<VisibilityTier>("active");
+  const [tierInitialized, setTierInitialized] = useState(false);
+
   const [familyFilter, setFamilyFilter] = useState<ModelFamily | "">("");
   const [providerFilter, setProviderFilter] = useState<ServingProvider | "">("");
   const [search, setSearch] = useState("");
@@ -44,17 +52,24 @@ export function ModelRegistryView() {
     setError(null);
     try {
       const token = await getIdToken();
-      const [mList, cList] = await Promise.all([
+      const [mList, cList, uList] = await Promise.all([
         gatewayApi.listModels(token, activeTenantId, {
           modelFamily: familyFilter,
           servingProvider: providerFilter,
         }),
         gatewayApi.listProviders(token, activeTenantId),
+        gatewayApi.listUsage(token, activeTenantId, 250).catch(() => [] as UsageMeteringRecord[]),
       ]);
       setModels(mList);
       setConnections(cList);
+      setUsage(uList);
       if (!manualConnId && cList.length > 0) {
         setManualConnId(cList[0].connectionId);
+      }
+      if (!tierInitialized) {
+        const activeCount = computeTrafficShareAnalytics(uList).models.length;
+        setTier(activeCount > 0 ? "active" : "configured");
+        setTierInitialized(true);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load model registry.");
@@ -103,7 +118,26 @@ export function ModelRegistryView() {
     }
   }
 
-  const visible = models.filter((m) => {
+  const analytics = useMemo(() => computeTrafficShareAnalytics(usage), [usage]);
+  const statsByKey = useMemo(
+    () => new Map(analytics.models.map((m) => [m.key, m])),
+    [analytics.models]
+  );
+
+  const configuredModels = useMemo(() => models.filter((m) => m.enabled), [models]);
+  const activeModels = useMemo(
+    () => models.filter((m) => analytics.activeModelKeys.has(`${m.servingProvider}/${m.modelId}`)),
+    [models, analytics.activeModelKeys]
+  );
+
+  const tierList =
+    tier === "active"
+      ? activeModels
+      : tier === "configured"
+        ? configuredModels
+        : models;
+
+  const visible = tierList.filter((m) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -116,191 +150,335 @@ export function ModelRegistryView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-white">Model Registry</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Each <code className="text-cyan-300">(servingProvider, endpoint, modelId)</code> is a
-            distinct route candidate decoupled from model family. Unverified pricing and context
-            limits are explicitly shown as unknown.
+          <p className="text-xs font-mono uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400 font-semibold">
+            3-Tier Operational Model Visibility
+          </p>
+          <h1 className="font-display font-semibold text-chrome mt-0.5">
+            Models &amp; Routing Catalog
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Clear separation between <strong>Active Models</strong> (currently handling live
+            requests), <strong>Configured Models</strong> (enabled for routing), and{" "}
+            <strong>Available Models</strong> (discovered from connected providers).
           </p>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-obsidian-850 border border-slate-700 text-xs text-slate-200 self-start"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.1] text-sm font-medium text-slate-700 dark:text-slate-200 self-start shadow-sm dark:shadow-none"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className="w-4 h-4" />
           Refresh
         </button>
       </div>
 
+      {/* Section 5: 3-Tier Visibility Selector Cards */}
+      <div className="grid sm:grid-cols-3 gap-4">
+        {[
+          {
+            id: "active" as const,
+            label: "1. Active Models",
+            desc: "Models actively processing live requests",
+            count: analytics.models.length,
+            icon: Activity,
+            accent: "border-t-blue-600",
+          },
+          {
+            id: "configured" as const,
+            label: "2. Configured Models",
+            desc: "Models enabled for tenant routing policies",
+            count: configuredModels.length,
+            icon: CheckCircle2,
+            accent: "border-t-yellow-500",
+          },
+          {
+            id: "available" as const,
+            label: "3. Available Models",
+            desc: "All models discovered from connected providers",
+            count: models.length,
+            icon: Layers,
+            accent: "border-t-red-600",
+          },
+        ].map((card) => {
+          const Icon = card.icon;
+          const selected = tier === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => setTier(card.id)}
+              className={`future-card future-card-interactive rounded-2xl p-5 text-left border-t-4 ${card.accent} ${
+                selected ? "ring-2 ring-blue-600 dark:ring-blue-400" : ""
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {card.label}
+                </span>
+                <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              </div>
+              <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1.5 tabular-nums">
+                {card.count}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{card.desc}</p>
+            </button>
+          );
+        })}
+      </div>
+
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
       )}
 
-      {/* Manual / Self-Hosted Model Registration */}
-      {canWrite && connections.length > 0 && (
-        <form
-          onSubmit={handleManualRegister}
-          className="p-4 rounded-2xl bg-obsidian-900 border border-slate-800 grid sm:grid-cols-6 gap-2.5"
-        >
-          <select
-            value={manualConnId}
-            onChange={(e) => setManualConnId(e.target.value)}
-            className="sm:col-span-2 px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
-          >
-            {connections.map((c) => (
-              <option key={c.connectionId} value={c.connectionId}>
-                {c.name} ({c.servingProvider})
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            required
-            value={manualModelId}
-            onChange={(e) => setManualModelId(e.target.value)}
-            placeholder="Model ID (e.g. llama-3.3-70b)"
-            className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white font-mono"
-          />
-          <input
-            type="number"
-            min="1"
-            value={manualContext}
-            onChange={(e) => setManualContext(e.target.value)}
-            placeholder="Context tokens"
-            className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
-          />
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            value={manualInPrice}
-            onChange={(e) => setManualInPrice(e.target.value)}
-            placeholder="In $/1M"
-            className="px-3 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
-          />
-          <div className="flex gap-1.5">
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={manualOutPrice}
-              onChange={(e) => setManualOutPrice(e.target.value)}
-              placeholder="Out $/1M"
-              className="w-full px-2.5 py-2 rounded-lg bg-obsidian-950 border border-slate-700 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="px-3 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add
-            </button>
+      {/* Active Models Live Usage Table when on Tier 1 */}
+      {tier === "active" && (
+        <div className="future-glass rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+              <Activity className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              Actively Processing Models ({analytics.models.length})
+            </h2>
+            <span className="text-xs text-slate-500">
+              Only models backed by real Firestore request events
+            </span>
           </div>
-        </form>
+
+          {analytics.models.length === 0 ? (
+            <div className="p-5 rounded-xl bg-slate-50 dark:bg-white/[0.025] border border-dashed border-slate-300 dark:border-white/[0.1] text-sm text-slate-600 dark:text-slate-400">
+              No models have handled requests yet. Switch to{" "}
+              <button
+                type="button"
+                onClick={() => setTier("configured")}
+                className="font-semibold text-blue-600 dark:text-blue-400 underline"
+              >
+                Configured Models
+              </button>{" "}
+              to inspect enabled models or invoke a request in AI Gateway.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-mono">
+                <thead className="uppercase text-slate-500 border-b border-slate-200 dark:border-white/[0.08]">
+                  <tr>
+                    <th className="pr-4">Provider / Model</th>
+                    <th className="pr-4">Requests</th>
+                    <th className="pr-4">Traffic Share</th>
+                    <th className="pr-4">Input / Output</th>
+                    <th className="pr-4">Total Tokens</th>
+                    <th className="pr-4">Est. Cost</th>
+                    <th className="pr-4">Avg Latency</th>
+                    <th>Success</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
+                  {analytics.models.map((m) => (
+                    <tr key={m.key}>
+                      <td className="pr-4 font-semibold text-slate-950 dark:text-white">
+                        {m.provider}/{m.modelId}
+                      </td>
+                      <td className="pr-4 font-bold">{m.requests.toLocaleString()}</td>
+                      <td className="pr-4 text-blue-700 dark:text-blue-300 font-semibold">
+                        {m.trafficSharePct.toFixed(1)}%
+                      </td>
+                      <td className="pr-4 text-slate-600 dark:text-slate-300">
+                        {m.inputTokens.toLocaleString()} / {m.outputTokens.toLocaleString()}
+                      </td>
+                      <td className="pr-4 font-semibold">{m.totalTokens.toLocaleString()}</td>
+                      <td className="pr-4">
+                        {m.costUsd != null ? `$${m.costUsd.toFixed(5)}` : "Not Available"}
+                      </td>
+                      <td className="pr-4">
+                        {m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : "—"}
+                      </td>
+                      <td className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                        {m.successRatePct.toFixed(0)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
-      {/* Filters */}
-      <div className="grid sm:grid-cols-3 gap-3">
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search model ID, family, serving host..."
-          className="px-3.5 py-2 rounded-lg bg-obsidian-900 border border-slate-800 text-xs text-white"
-        />
-        <select
-          value={familyFilter}
-          onChange={(e) => setFamilyFilter(e.target.value as ModelFamily | "")}
-          className="px-3 py-2 rounded-lg bg-obsidian-900 border border-slate-800 text-xs text-white"
-        >
-          {FAMILIES.map((f) => (
-            <option key={f.label} value={f.value}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-        <select
-          value={providerFilter}
-          onChange={(e) => setProviderFilter(e.target.value as ServingProvider | "")}
-          className="px-3 py-2 rounded-lg bg-obsidian-900 border border-slate-800 text-xs text-white"
-        >
-          <option value="">All Serving Providers</option>
-          {Array.from(new Set(connections.map((c) => c.servingProvider))).map((sp) => (
-            <option key={sp} value={sp}>
-              {sp}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* Registry Table */}
-      <div className="p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-3">
-        <div className="flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-cyan-400" />
-          <h2 className="text-sm font-semibold text-white">
-            Registered Route Candidates ({visible.length})
-          </h2>
-        </div>
-
-        {visible.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No models registered yet. Connect a provider in the Providers section and click Discover
-            Models, or register a custom/self-hosted model above.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-800/80">
-            {visible.map((m) => (
-              <div
-                key={m.entryId}
-                className="py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-white font-mono font-medium">{m.modelId}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-mono uppercase">
-                      family: {m.modelFamily}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono uppercase">
-                      host: {m.servingProvider}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">
-                      {m.capabilityProvenance}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Endpoint: <span className="font-mono">{m.endpointUrl}</span> · Modalities:{" "}
-                    {m.modalities.join(", ")} · Context:{" "}
-                    {m.contextWindow ? m.contextWindow.toLocaleString() : "Unknown"} · Pricing:{" "}
-                    {m.inputPricePerMillionUsd != null
-                      ? `$${m.inputPricePerMillionUsd}/1M in · $${m.outputPricePerMillionUsd ?? "?"}/1M out (${m.pricingProvenance})`
-                      : "Unknown (unverified)"}
-                  </p>
-                </div>
-
-                {canWrite && (
+      {/* Optional Configuration & Available Models Area (Tier 2 & 3) */}
+      {tier !== "active" && (
+        <>
+          {canWrite && connections.length > 0 && (
+            <form
+              onSubmit={handleManualRegister}
+              className="future-glass p-5 rounded-2xl space-y-3"
+            >
+              <h3 className="font-display font-semibold text-slate-950 dark:text-white">
+                Register Custom or Self-Hosted Model
+              </h3>
+              <div className="grid sm:grid-cols-6 gap-2.5">
+                <select
+                  value={manualConnId}
+                  onChange={(e) => setManualConnId(e.target.value)}
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm"
+                >
+                  {connections.map((c) => (
+                    <option key={c.connectionId} value={c.connectionId}>
+                      {c.name} ({c.servingProvider})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={manualModelId}
+                  onChange={(e) => setManualModelId(e.target.value)}
+                  placeholder="Model ID (e.g. llama-3.3-70b)"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm font-mono"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  value={manualContext}
+                  onChange={(e) => setManualContext(e.target.value)}
+                  placeholder="Context tokens"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={manualInPrice}
+                  onChange={(e) => setManualInPrice(e.target.value)}
+                  placeholder="In $/1M"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={manualOutPrice}
+                    onChange={(e) => setManualOutPrice(e.target.value)}
+                    placeholder="Out $/1M"
+                    className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm"
+                  />
                   <button
-                    type="button"
-                    onClick={() => void toggleEnabled(m)}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium self-start lg:self-auto ${
-                      m.enabled
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-slate-800 border-slate-700 text-slate-400"
-                    }`}
+                    type="submit"
+                    className="keep-white px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold inline-flex items-center gap-1 shrink-0"
                   >
-                    {m.enabled ? "Enabled" : "Disabled"}
+                    <Plus className="w-4 h-4" />
+                    Add
                   </button>
-                )}
+                </div>
               </div>
-            ))}
+            </form>
+          )}
+
+          {/* Filters */}
+          <div className="grid sm:grid-cols-3 gap-3">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search model ID, family, serving host..."
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-obsidian-900 border border-slate-300 dark:border-slate-800 text-sm"
+            />
+            <select
+              value={familyFilter}
+              onChange={(e) => setFamilyFilter(e.target.value as ModelFamily | "")}
+              className="px-3 py-2 rounded-xl bg-white dark:bg-obsidian-900 border border-slate-300 dark:border-slate-800 text-sm"
+            >
+              {FAMILIES.map((f) => (
+                <option key={f.label} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={providerFilter}
+              onChange={(e) => setProviderFilter(e.target.value as ServingProvider | "")}
+              className="px-3 py-2 rounded-xl bg-white dark:bg-obsidian-900 border border-slate-300 dark:border-slate-800 text-sm"
+            >
+              <option value="">All Serving Providers</option>
+              {Array.from(new Set(connections.map((c) => c.servingProvider))).map((sp) => (
+                <option key={sp} value={sp}>
+                  {sp}
+                </option>
+              ))}
+            </select>
           </div>
-        )}
-      </div>
+
+          {/* Configured / Available Registry List */}
+          <div className="future-glass p-5 sm:p-6 rounded-2xl space-y-3">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <h2 className="font-display font-semibold text-slate-950 dark:text-white">
+                {tier === "configured" ? "Configured Models for Routing" : "All Discovered Provider Models"}{" "}
+                ({visible.length})
+              </h2>
+            </div>
+
+            {visible.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                No models match the current filter. Connect a provider in Providers and click
+                Discover Models.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200/80 dark:divide-white/[0.07]">
+                {visible.map((m) => {
+                  const liveStat = statsByKey.get(`${m.servingProvider}/${m.modelId}`);
+                  return (
+                    <div
+                      key={m.entryId}
+                      className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-mono font-semibold text-slate-950 dark:text-white">
+                            {m.modelId}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-400/30 text-xs font-mono uppercase">
+                            {m.servingProvider}
+                          </span>
+                          {liveStat && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 text-xs font-mono font-semibold">
+                              Active · {liveStat.requests} req
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Modalities: {m.modalities.join(", ")} · Context:{" "}
+                          {m.contextWindow ? m.contextWindow.toLocaleString() : "Unknown"} ·
+                          Pricing:{" "}
+                          {m.inputPricePerMillionUsd != null
+                            ? `$${m.inputPricePerMillionUsd}/1M in · $${m.outputPricePerMillionUsd ?? "?"}/1M out`
+                            : "Unverified"}
+                        </p>
+                      </div>
+
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleEnabled(m)}
+                          className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold self-start lg:self-auto ${
+                            m.enabled
+                              ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
+                              : "bg-slate-100 dark:bg-white/[0.06] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
+                          }`}
+                        >
+                          {m.enabled ? "Enabled for Routing" : "Disabled"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
-

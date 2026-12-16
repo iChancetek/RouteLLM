@@ -10,18 +10,23 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Code2,
   Copy,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   FolderKanban,
   KeyRound,
   Loader2,
+  PauseCircle,
   Play,
+  PlayCircle,
   Plug,
   Plus,
   Rocket,
+  Search,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -38,14 +43,17 @@ import {
   detectProviderUrlMismatch,
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
+import { computePlatformAnalytics } from "@/lib/live-telemetry";
 import {
   ApiKeyRecord,
   ApplicationRecord,
   ProjectRecord,
   ProviderConnectionRecord,
   ProviderPresetDescriptor,
+  RequestTraceRecord,
   RoutingProfile,
   ServingProvider,
+  UsageMeteringRecord,
 } from "@/lib/types";
 
 const GATEWAY_URL =
@@ -99,6 +107,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [providers, setProviders] = useState<ProviderConnectionRecord[]>([]);
   const [providerPresets, setProviderPresets] = useState<ProviderPresetDescriptor[]>([]);
+  const [usageRecords, setUsageRecords] = useState<UsageMeteringRecord[]>([]);
+  const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -113,9 +123,22 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const [routingProfile, setRoutingProfile] = useState<RoutingProfile>("balanced");
   const [budget, setBudget] = useState("100");
   const [rateLimitRpm, setRateLimitRpm] = useState("120");
+  const [keyExpiration, setKeyExpiration] = useState<"1" | "30" | "90" | "never">("90");
   const [autoIssueKey, setAutoIssueKey] = useState(true);
   const [allowedProviders, setAllowedProviders] = useState<string[]>([]);
   const [provisioning, setProvisioning] = useState(false);
+
+  // Connected Platform Management state (Edit / Pause-Connect / Delete Guard / Filter)
+  const [platformSearch, setPlatformSearch] = useState("");
+  const [platformStatusFilter, setPlatformStatusFilter] = useState<"all" | "active" | "paused">("all");
+  const [editingAppId, setEditingAppId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editProfile, setEditProfile] = useState<RoutingProfile>("balanced");
+  const [editBudget, setEditBudget] = useState("");
+  const [savingEditAppId, setSavingEditAppId] = useState<string | null>(null);
+  const [togglingStatusAppId, setTogglingStatusAppId] = useState<string | null>(null);
+  const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
 
   // Inline Quick-Connect Provider inside Step 2 (when 0 providers connected)
   const [quickProvider, setQuickProvider] = useState<ServingProvider>("openai");
@@ -168,18 +191,22 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     setError(null);
     try {
       const token = await getIdToken();
-      const [pList, aList, kList, provList, presetList] = await Promise.all([
+      const [pList, aList, kList, provList, presetList, usageList, traceList] = await Promise.all([
         gatewayApi.listProjects(token, activeTenantId),
-        gatewayApi.listApplications(token, activeTenantId),
+        gatewayApi.listApplications(token, activeTenantId, 200),
         gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
         gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
         gatewayApi.listProviderPresets(token).catch(() => [] as ProviderPresetDescriptor[]),
+        gatewayApi.listUsage(token, activeTenantId, 500).catch(() => [] as UsageMeteringRecord[]),
+        gatewayApi.listRequestTraces(token, activeTenantId, 250).catch(() => [] as RequestTraceRecord[]),
       ]);
       setProjects(pList);
       setApps(aList);
       setApiKeys(kList);
       setProviders(provList);
       setProviderPresets(presetList);
+      setUsageRecords(usageList);
+      setRequestTraces(traceList);
 
       if (!wizardInitialized) {
         setWizardOpen(aList.length === 0);
@@ -327,6 +354,14 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
 
       let issuedSecret: string | null = null;
       if (autoIssueKey && canWriteKeys) {
+        const expDays: 1 | 30 | 90 | null =
+          keyExpiration === "1"
+            ? 1
+            : keyExpiration === "30"
+              ? 30
+              : keyExpiration === "90"
+                ? 90
+                : null;
         const keyRes = await gatewayApi.createApiKey(token, activeTenantId, {
           label: `${createdApp.name} Virtual Key`,
           applicationIds: [createdApp.applicationId],
@@ -334,6 +369,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           allowedProviders,
           rateLimitRpm: rateLimitRpm ? Number(rateLimitRpm) : undefined,
           budgetLimitUsd: budget ? Number(budget) : undefined,
+          expiresInDays: expDays,
         });
         issuedSecret = keyRes.secretKey;
         setMintedSecretsByApp((prev) => ({
@@ -366,6 +402,14 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     setFeedback(null);
     try {
       const token = await getIdToken();
+      const expDays: 1 | 30 | 90 | null =
+        keyExpiration === "1"
+          ? 1
+          : keyExpiration === "30"
+            ? 30
+            : keyExpiration === "90"
+              ? 90
+              : null;
       const keyRes = await gatewayApi.createApiKey(token, activeTenantId, {
         label: `${app.name} Virtual Key`,
         applicationIds: [app.applicationId],
@@ -373,6 +417,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         allowedProviders: [],
         rateLimitRpm: 120,
         budgetLimitUsd: app.monthlyBudgetUsd ?? undefined,
+        expiresInDays: expDays,
       });
       setMintedSecretsByApp((prev) => ({
         ...prev,
@@ -387,6 +432,61 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
       setError(err instanceof Error ? err.message : "Failed to mint virtual API key.");
     } finally {
       setMintingAppId(null);
+    }
+  }
+
+  function startEditApp(app: ApplicationRecord) {
+    setEditingAppId(app.applicationId);
+    setEditName(app.name);
+    setEditDescription(app.description || "");
+    setEditProfile((app.defaultRoutingProfile as RoutingProfile) || "balanced");
+    setEditBudget(app.monthlyBudgetUsd != null ? String(app.monthlyBudgetUsd) : "");
+  }
+
+  async function handleSaveEditApp(appId: string) {
+    if (!activeTenantId || !editName.trim()) return;
+    setSavingEditAppId(appId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.updateApplication(token, activeTenantId, appId, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        defaultRoutingProfile: editProfile,
+        monthlyBudgetUsd: editBudget !== "" ? Number(editBudget) : undefined,
+      });
+      setEditingAppId(null);
+      setFeedback(`Updated platform "${editName.trim()}".`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update platform.");
+    } finally {
+      setSavingEditAppId(null);
+    }
+  }
+
+  async function handleToggleAppStatus(app: ApplicationRecord) {
+    if (!activeTenantId) return;
+    setTogglingStatusAppId(app.applicationId);
+    setError(null);
+    setFeedback(null);
+    const nextStatus = app.status === "active" ? "paused" : "active";
+    try {
+      const token = await getIdToken();
+      await gatewayApi.updateApplication(token, activeTenantId, app.applicationId, {
+        status: nextStatus,
+      });
+      setFeedback(
+        nextStatus === "active"
+          ? `Platform "${app.name}" connected and enabled for gateway traffic.`
+          : `Platform "${app.name}" paused / disconnected from active routing.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to change platform status.");
+    } finally {
+      setTogglingStatusAppId(null);
     }
   }
 
@@ -410,6 +510,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
       const token = await getIdToken();
       await gatewayApi.deleteApplication(token, activeTenantId, appId);
       if (expandedAppId === appId) setExpandedAppId(null);
+      setConfirmDeleteAppId(null);
+      setFeedback("Connected platform removed from Firestore.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete application.");
@@ -506,7 +608,38 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     );
   }
 
+  const platformStatsById = useMemo(
+    () => computePlatformAnalytics(apps, usageRecords, requestTraces),
+    [apps, usageRecords, requestTraces]
+  );
+
+  const tracesByAppId = useMemo(() => {
+    const map = new Map<string, RequestTraceRecord[]>();
+    for (const tr of requestTraces) {
+      if (!tr.applicationId) continue;
+      const arr = map.get(tr.applicationId) ?? [];
+      arr.push(tr);
+      map.set(tr.applicationId, arr);
+    }
+    return map;
+  }, [requestTraces]);
+
+  const filteredApps = useMemo(() => {
+    const q = platformSearch.trim().toLowerCase();
+    return apps.filter((a) => {
+      if (platformStatusFilter !== "all" && a.status !== platformStatusFilter) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.applicationId.toLowerCase().includes(q) ||
+        (a.description || "").toLowerCase().includes(q) ||
+        a.defaultRoutingProfile.toLowerCase().includes(q)
+      );
+    });
+  }, [apps, platformSearch, platformStatusFilter]);
+
   const activeKeysCount = apiKeys.filter((k) => k.status === "active").length;
+  const connectedPlatformsCount = apps.filter((a) => a.status === "active").length;
 
   return (
     <div className="space-y-6">
@@ -517,13 +650,13 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
             <Rocket className="w-3.5 h-3.5" />
             60-Second Application Onboarding
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-950 dark:text-white mt-1">
-            Applications & Integration Studio
+          <h1 className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1">
+            Connected Platforms &amp; Integration Studio
           </h1>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
-            Register any customer or ChanceTEK app, mint a scoped virtual API key, copy ready-to-run
-            SDK snippets & <code className="font-mono">.env.local</code>, and verify live routing in
-            one place.
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl">
+            Register and manage unlimited external websites, SaaS products, Copilots, and internal
+            tools. Assign scoped virtual API keys with custom expiration, toggle connect/disconnect,
+            and monitor per-platform request volume, tokens, active models, and cost in real time.
           </p>
         </div>
 
@@ -1066,18 +1199,38 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-white/[0.08]">
               {canWriteKeys ? (
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={autoIssueKey}
-                    onChange={(e) => setAutoIssueKey(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <span>
-                    Automatically mint a scoped <code className="font-mono">rllm_live_*</code>{" "}
-                    virtual API key & generate <code className="font-mono">.env.local</code> kit
-                  </span>
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoIssueKey}
+                      onChange={(e) => setAutoIssueKey(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>
+                      Auto-mint scoped <code className="font-mono">rllm_live_*</code> key &amp;{" "}
+                      <code className="font-mono">.env.local</code>
+                    </span>
+                  </label>
+                  {autoIssueKey && (
+                    <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Expiry:</span>
+                      <select
+                        value={keyExpiration}
+                        onChange={(e) =>
+                          setKeyExpiration(e.target.value as "1" | "30" | "90" | "never")
+                        }
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="1">1 Day</option>
+                        <option value="30">30 Days</option>
+                        <option value="90">90 Days</option>
+                        <option value="never">Never</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <span className="text-xs text-slate-500">
                   Your role can register apps (ask an admin for API key permissions).
@@ -1104,45 +1257,76 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         </div>
       )}
 
-      {/* Registered Applications & Per-App Integration Studio */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Registered Connected Platforms & Per-Platform Integration Studio */}
+      <div className="space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Box className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-            <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-              Your Registered Applications ({apps.length})
+            <Box className="w-5 h-5 text-blue-600 dark:text-cyan-400" />
+            <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
+              Connected Platforms ({filteredApps.length} of {apps.length} ·{" "}
+              {connectedPlatformsCount} active)
             </h2>
           </div>
-          <span className="text-[11px] text-slate-500">
-            Click any application to open its `.env`, SDK code, virtual keys, and Live Connection Test
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={platformSearch}
+                onChange={(e) => setPlatformSearch(e.target.value)}
+                placeholder="Search platform name or ID..."
+                className="pl-9 pr-3 py-1.5 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+            {(["all", "active", "paused"] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setPlatformStatusFilter(st)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition ${
+                  platformStatusFilter === st
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                {st === "active" ? "Connected" : st === "paused" ? "Paused" : "All"}
+              </button>
+            ))}
+          </div>
         </div>
 
         {loading && apps.length === 0 ? (
-          <div className="future-card rounded-2xl p-6 text-xs text-slate-500 flex items-center gap-2">
+          <div className="future-card rounded-2xl p-6 text-sm text-slate-500 flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />
-            Loading your applications from Firestore...
+            Loading your connected platforms from Firestore...
           </div>
-        ) : apps.length === 0 ? (
+        ) : filteredApps.length === 0 ? (
           <div className="future-card rounded-2xl p-6 text-center space-y-2">
-            <p className="text-sm font-semibold text-slate-900 dark:text-white">
-              No applications registered yet
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              {apps.length === 0
+                ? "No external platforms connected yet"
+                : "No platforms match the current search filter"}
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Use the 3-step Guided Application Setup Wizard above to register your first app and
-              get a working `.env` + SDK kit in under 60 seconds.
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {apps.length === 0
+                ? "Use the 3-step Guided Application Setup Wizard above to register your first platform and generate a working .env + SDK kit in under 60 seconds."
+                : "Clear your search or status filter to view all connected platforms."}
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
-            {apps.map((app) => {
+          <div className="space-y-3.5">
+            {filteredApps.map((app) => {
               const isExpanded = expandedAppId === app.applicationId;
+              const isEditing = editingAppId === app.applicationId;
               const appScopedKeys = keysForApp(app.applicationId);
               const activeScopedCount = appScopedKeys.filter((k) => k.status === "active").length;
               const mintedSecret = mintedSecretsByApp[app.applicationId] ?? null;
               const showSecret = Boolean(revealSecretByApp[app.applicationId]);
               const projectObj = projects.find((p) => p.projectId === app.projectId);
               const verify = verifyResults[app.applicationId];
+              const stats = platformStatsById.get(app.applicationId);
+              const appTraces = tracesByAppId.get(app.applicationId) ?? [];
 
               const kit = buildAppIntegrationKit({
                 gatewayUrl: GATEWAY_URL,
@@ -1159,82 +1343,287 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                   key={app.applicationId}
                   className={`future-card rounded-2xl overflow-hidden border transition ${
                     isExpanded
-                      ? "border-indigo-400/70 dark:border-cyan-400/40"
+                      ? "border-blue-500/70 dark:border-cyan-400/40"
                       : "border-slate-200 dark:border-white/[0.08]"
                   }`}
                 >
                   {/* Card Summary Header */}
-                  <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedAppId(isExpanded ? null : app.applicationId)}
-                      className="text-left flex-1 space-y-1 group"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-base font-semibold text-slate-950 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-cyan-300 transition">
-                          {app.name}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono uppercase">
-                          {app.status}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono">
-                          profile: {app.defaultRoutingProfile}
-                        </span>
-                        {projectObj && (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 text-[10px] font-mono">
-                            {projectObj.name}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {app.applicationId}
-                        {app.monthlyBudgetUsd != null ? ` · cap: $${app.monthlyBudgetUsd}/mo` : ""}
-                        {` · ${activeScopedCount} scoped key${activeScopedCount === 1 ? "" : "s"}`}
-                      </p>
-                    </button>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canWriteKeys && (
-                        <button
-                          type="button"
-                          disabled={mintingAppId === app.applicationId}
-                          onClick={() => void handleMintKeyForApp(app)}
-                          className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 border border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-200 text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          {mintingAppId === app.applicationId ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <KeyRound className="w-3.5 h-3.5" />
-                          )}
-                          Mint Virtual Key
-                        </button>
-                      )}
-
+                  <div className="p-4 sm:p-5 space-y-3">
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                       <button
                         type="button"
                         onClick={() => setExpandedAppId(isExpanded ? null : app.applicationId)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.1] text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="text-left flex-1 space-y-1.5 group"
                       >
-                        <Code2 className="w-3.5 h-3.5 text-indigo-600 dark:text-cyan-400" />
-                        Setup & Code
-                        {isExpanded ? (
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5" />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display text-lg font-semibold text-slate-950 dark:text-white group-hover:text-blue-600 dark:group-hover:text-cyan-300 transition">
+                            {app.name}
+                          </span>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full border text-xs font-mono font-semibold uppercase ${
+                              app.status === "active"
+                                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300"
+                                : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-700 dark:text-amber-300"
+                            }`}
+                          >
+                            {app.status === "active" ? "connected" : "paused"}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-400/30 text-blue-700 dark:text-blue-300 text-xs font-mono">
+                            profile: {app.defaultRoutingProfile}
+                          </span>
+                          {projectObj && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 text-xs font-mono">
+                              {projectObj.name}
+                            </span>
+                          )}
+                        </div>
+                        {app.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1">
+                            {app.description}
+                          </p>
                         )}
+                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                          {app.applicationId}
+                          {app.monthlyBudgetUsd != null ? ` · cap: $${app.monthlyBudgetUsd}/mo` : ""}
+                          {` · ${activeScopedCount} active key${activeScopedCount === 1 ? "" : "s"}`}
+                        </p>
                       </button>
 
-                      {canDeleteApps && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {canWriteApps && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isEditing ? setEditingAppId(null) : startEditApp(app)
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-white/[0.05] hover:bg-slate-100 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={togglingStatusAppId === app.applicationId}
+                              onClick={() => void handleToggleAppStatus(app)}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                                app.status === "active"
+                                  ? "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
+                                  : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                              }`}
+                            >
+                              {app.status === "active" ? (
+                                <>
+                                  <PauseCircle className="w-3.5 h-3.5" /> Disconnect
+                                </>
+                              ) : (
+                                <>
+                                  <PlayCircle className="w-3.5 h-3.5" /> Reconnect
+                                </>
+                              )}
+                            </button>
+                          </>
+                        )}
+
+                        {canWriteKeys && (
+                          <button
+                            type="button"
+                            disabled={mintingAppId === app.applicationId}
+                            onClick={() => void handleMintKeyForApp(app)}
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 border border-blue-200 dark:border-blue-400/30 text-blue-700 dark:text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            {mintingAppId === app.applicationId ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            Mint Key
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => void handleDeleteApp(app.applicationId)}
-                          title="Delete application"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                          onClick={() => setExpandedAppId(isExpanded ? null : app.applicationId)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.1] text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Code2 className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                          Studio &amp; Telemetry
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
                         </button>
-                      )}
+
+                        {canDeleteApps &&
+                          (confirmDeleteAppId === app.applicationId ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteApp(app.applicationId)}
+                                className="keep-white px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAppId(null)}
+                                className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-300"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAppId(app.applicationId)}
+                              title="Delete platform"
+                              className="p-2 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          ))}
+                      </div>
                     </div>
+
+                    {/* Per-Platform Live Metrics Strip (Section 9) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-200/70 dark:border-white/[0.06] text-xs">
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
+                        <span className="block text-slate-500 dark:text-slate-400">Requests</span>
+                        <span className="font-mono text-base font-bold text-slate-950 dark:text-white">
+                          {(stats?.requests ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
+                        <span className="block text-slate-500 dark:text-slate-400">
+                          Tokens (In / Out)
+                        </span>
+                        <span className="font-mono text-sm font-semibold text-slate-950 dark:text-white">
+                          {(stats?.totalTokens ?? 0).toLocaleString()}
+                          <span className="block text-[11px] font-normal text-slate-500">
+                            {(stats?.inputTokens ?? 0).toLocaleString()} in ·{" "}
+                            {(stats?.outputTokens ?? 0).toLocaleString()} out
+                          </span>
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
+                        <span className="block text-slate-500 dark:text-slate-400">Cost</span>
+                        <span className="font-mono text-base font-bold text-slate-950 dark:text-white">
+                          {stats?.costUsd != null ? `$${stats.costUsd.toFixed(4)}` : "Not Available"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
+                        <span className="block text-slate-500 dark:text-slate-400">
+                          Active Models
+                        </span>
+                        <span className="font-mono text-sm font-semibold text-blue-600 dark:text-cyan-400 truncate block">
+                          {stats && stats.activeModels.length > 0
+                            ? `${stats.activeModels.length} (${stats.activeModels[0]})`
+                            : "None yet"}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
+                        <span className="block text-slate-500 dark:text-slate-400">
+                          Last Activity
+                        </span>
+                        <span className="font-mono text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {stats?.lastActivityAt
+                            ? new Date(stats.lastActivityAt).toLocaleString(undefined, {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "No traffic yet"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Inline Edit Platform Panel */}
+                    {isEditing && (
+                      <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-sm font-semibold text-blue-950 dark:text-blue-200">
+                            Edit Connected Platform Settings
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setEditingAppId(null)}
+                            className="text-xs text-slate-600 dark:text-slate-400 hover:underline"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Platform Name
+                            </label>
+                            <input
+                              type="text"
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Routing Profile
+                            </label>
+                            <select
+                              value={editProfile}
+                              onChange={(e) => setEditProfile(e.target.value as RoutingProfile)}
+                              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                            >
+                              {ROUTING_PROFILES.map((rp) => (
+                                <option key={rp.value} value={rp.value}>
+                                  {rp.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Monthly Budget (USD)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={editBudget}
+                              onChange={(e) => setEditBudget(e.target.value)}
+                              placeholder="Optional"
+                              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Description
+                            </label>
+                            <input
+                              type="text"
+                              value={editDescription}
+                              onChange={(e) => setEditDescription(e.target.value)}
+                              placeholder="Platform purpose or domain"
+                              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={savingEditAppId === app.applicationId}
+                            onClick={() => void handleSaveEditApp(app.applicationId)}
+                            className="keep-white px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            {savingEditAppId === app.applicationId && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            Save Platform Changes
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Expanded Integration & Verification Studio */}
@@ -1521,23 +1910,99 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                       {k.status}
                                     </span>
                                   </p>
-                                  <p className="text-[10.5px] font-mono text-slate-500 truncate">
+                                  <p className="text-xs font-mono text-slate-500 truncate">
                                     {k.keyPrefix}_••••
                                     {k.rateLimitRpm ? ` · ${k.rateLimitRpm} RPM` : ""}
                                     {k.budgetLimitUsd != null ? ` · $${k.budgetLimitUsd} cap` : ""}
+                                    {` · ${k.requestCount ?? 0} req`}
                                   </p>
                                 </div>
                                 {canWriteKeys && k.status === "active" && (
                                   <button
                                     type="button"
                                     onClick={() => void handleRevokeKey(k.keyId)}
-                                    className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[10.5px] font-medium shrink-0"
+                                    className="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-medium shrink-0"
                                   >
                                     Revoke
                                   </button>
                                 )}
                               </div>
                             ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Per-Platform Live Request History (Section 9) */}
+                      <div className="pt-3 border-t border-slate-200 dark:border-white/[0.07] space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Activity className="w-4 h-4 text-emerald-500" />
+                            Recent Gateway Requests for {app.name} ({appTraces.length})
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => onNavigate?.("ai-gateway")}
+                            className="text-xs text-blue-600 dark:text-cyan-300 hover:underline font-medium"
+                          >
+                            Inspect Full 8-Stage Lifecycle →
+                          </button>
+                        </div>
+
+                        {appTraces.length === 0 ? (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            No requests attributed to this platform yet. Use this platform&apos;s
+                            scoped <code className="font-mono">rllm_live_*</code> virtual key or
+                            pass <code className="font-mono">application_id</code> to automatically
+                            track requests, tokens, active models, and cost here.
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-obsidian-950">
+                            <table className="w-full text-left border-collapse text-xs">
+                              <thead>
+                                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                                  <th className="py-2 px-3">Time</th>
+                                  <th className="py-2 px-3">Provider / Model</th>
+                                  <th className="py-2 px-3 text-right">Tokens (In/Out)</th>
+                                  <th className="py-2 px-3 text-right">Latency</th>
+                                  <th className="py-2 px-3 text-right">Cost</th>
+                                  <th className="py-2 px-3 text-right">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                                {appTraces.slice(0, 8).map((tr) => (
+                                  <tr key={tr.requestId}>
+                                    <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                      {new Date(tr.createdAt).toLocaleTimeString()}
+                                    </td>
+                                    <td className="py-2 px-3 font-mono text-slate-900 dark:text-white">
+                                      {tr.servingProvider}/{tr.resolvedModelId}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                                      {tr.inputTokens} / {tr.outputTokens} ({tr.totalTokens})
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                                      {Math.round(tr.latencyMs)} ms
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                                      {tr.estimatedCostUsd != null
+                                        ? `$${tr.estimatedCostUsd.toFixed(5)}`
+                                        : "Not Available"}
+                                    </td>
+                                    <td className="py-2 px-3 text-right">
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full font-mono uppercase text-[11px] ${
+                                          tr.status === "succeeded"
+                                            ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                            : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                        }`}
+                                      >
+                                        {tr.status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
                         )}
                       </div>

@@ -251,6 +251,16 @@ async def create_embeddings(
     return result
 
 
+@router.get("/requests", response_model=List[RequestExecutionRecord])
+def list_request_traces(
+    limit: int = Query(default=100, ge=1, le=500),
+    principal: GatewayPrincipal = Depends(get_readable_principal),
+    repo: RouteLLMRepository = Depends(get_repository),
+) -> List[RequestExecutionRecord]:
+    """List recent persisted execution & routing decision records strictly within the caller's tenant."""
+    return repo.list_request_records(principal.tenant_id, limit=limit)
+
+
 @router.get("/requests/{request_id}", response_model=RequestExecutionRecord)
 def get_request_trace(
     request_id: str,
@@ -266,7 +276,7 @@ def get_request_trace(
 
 @router.get("/usage", response_model=List[UsageMeteringRecord])
 def list_usage(
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=100, ge=1, le=500),
     principal: GatewayPrincipal = Depends(get_readable_principal),
     repo: RouteLLMRepository = Depends(get_repository),
 ) -> List[UsageMeteringRecord]:

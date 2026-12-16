@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 
 from app.auth.api_keys import generate_api_key, hash_api_key
 from app.auth.dependencies import (
@@ -18,6 +18,7 @@ from app.domain.models import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
     ApiKeyRecord,
+    ApiKeyRotateRequest,
     Permission,
     TenantContext,
 )
@@ -65,6 +66,49 @@ def revoke_api_key(
     if revoked is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found.")
     return revoked
+
+
+@router.post("/{key_id}/rotate", response_model=ApiKeyCreateResponse, status_code=status.HTTP_201_CREATED)
+def rotate_api_key(
+    key_id: str,
+    req: Optional[ApiKeyRotateRequest] = Body(default=None),
+    ctx: TenantContext = Depends(require_permission(Permission.API_KEYS_WRITE)),
+    repo: RouteLLMRepository = Depends(get_repository),
+    settings: Settings = Depends(get_settings),
+) -> ApiKeyCreateResponse:
+    """Securely rotate an existing API key: mints replacement secret ONCE and preserves audit trail."""
+    rotate_req = req or ApiKeyRotateRequest()
+    raw_key, key_prefix = generate_api_key()
+    key_hash = hash_api_key(raw_key, settings.api_key_pepper)
+    new_record = repo.rotate_api_key(
+        tenant_id=ctx.tenant_id,
+        actor_uid=ctx.user.uid,
+        key_id=key_id,
+        req=rotate_req,
+        new_key_prefix=key_prefix,
+        new_key_hash=key_hash,
+    )
+    if new_record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found.")
+    return ApiKeyCreateResponse(metadata=new_record, secretKey=raw_key)
+
+
+@router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_api_key(
+    key_id: str,
+    ctx: TenantContext = Depends(require_permission(Permission.API_KEYS_WRITE)),
+    repo: RouteLLMRepository = Depends(get_repository),
+) -> Response:
+    """Delete a revoked or expired API key record permanently from Firestore."""
+    outcome = repo.delete_api_key(ctx.tenant_id, ctx.user.uid, key_id)
+    if outcome == "not_found":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found.")
+    if outcome == "active_must_revoke":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Active API keys must be revoked before deletion.",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/introspect", response_model=ApiKeyContext)

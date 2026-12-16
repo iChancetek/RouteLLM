@@ -201,6 +201,8 @@ class ApplicationRecord(BaseModel):
 
 
 class ApiKeyCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     label: str = Field(min_length=2, max_length=100)
     scopes: List[str] = Field(default_factory=lambda: ["gateway:invoke"])
     project_ids: List[str] = Field(default_factory=list, alias="projectIds")
@@ -209,6 +211,19 @@ class ApiKeyCreateRequest(BaseModel):
     allowed_providers: List[str] = Field(default_factory=list, alias="allowedProviders")
     rate_limit_rpm: Optional[int] = Field(default=None, ge=1, alias="rateLimitRpm")
     budget_limit_usd: Optional[float] = Field(default=None, ge=0, alias="budgetLimitUsd")
+    expires_in_days: Optional[Literal[1, 30, 90]] = Field(default=None, alias="expiresInDays")
+
+
+class ApiKeyRotateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    expires_in_days: Optional[Literal[1, 30, 90]] = Field(default=None, alias="expiresInDays")
+    invalidate_previous_immediately: bool = Field(
+        default=True, alias="invalidatePreviousImmediately"
+    )
+    grace_period_minutes: Optional[int] = Field(
+        default=None, ge=1, le=10080, alias="gracePeriodMinutes"
+    )
 
 
 class ApiKeyRecord(BaseModel):
@@ -226,12 +241,17 @@ class ApiKeyRecord(BaseModel):
     allowed_models: List[str] = Field(default_factory=list, alias="allowedModels")
     allowed_providers: List[str] = Field(default_factory=list, alias="allowedProviders")
     rate_limit_rpm: Optional[int] = Field(default=None, alias="rateLimitRpm")
-    budget_limit_usd: Optional[float] = Field(default=None, alias="budgetLimitUsd")
-    status: Literal["active", "revoked"] = "active"
+    budget_limit_usd: Optional[float] = Field(default=None, ge=0, alias="budgetLimitUsd")
+    status: Literal["active", "revoked", "expired"] = "active"
     created_by: str = Field(alias="createdBy")
     created_at: datetime = Field(default_factory=utc_now, alias="createdAt")
+    expires_at: Optional[datetime] = Field(default=None, alias="expiresAt")
     last_used_at: Optional[datetime] = Field(default=None, alias="lastUsedAt")
     revoked_at: Optional[datetime] = Field(default=None, alias="revokedAt")
+    request_count: int = Field(default=0, alias="requestCount")
+    rotated_from_key_id: Optional[str] = Field(default=None, alias="rotatedFromKeyId")
+    rotated_to_key_id: Optional[str] = Field(default=None, alias="rotatedToKeyId")
+    rotation_history: List[Dict[str, Any]] = Field(default_factory=list, alias="rotationHistory")
 
 
 class ApiKeyCreateResponse(BaseModel):

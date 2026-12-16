@@ -5,7 +5,6 @@ import {
   Activity,
   ArrowUpRight,
   AudioLines,
-  BarChart3,
   Bot,
   Box,
   Check,
@@ -24,7 +23,6 @@ import {
   Layers,
   Mic,
   Pause,
-  PieChart,
   Play,
   Plug,
   Radio,
@@ -56,21 +54,18 @@ import {
   NeuralRoutingCanvas,
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
-import {
-  InteractiveBarChart,
-  InteractiveDonutChart,
-  RealtimeLatencySparkBars,
-} from "@/components/charts/TelemetryCharts";
+import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
+import { TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
 import {
   CopilotCapabilitiesSnapshot,
   WorkloadChannelId,
   WorkloadChannelSummary,
   buildModelPerformanceBars,
-  buildModelShareDonut,
   buildProviderDistribution,
   buildWorkloadChannels,
   classifyUsageRecordToWorkload,
+  computeTrafficShareAnalytics,
   getProviderPalette,
 } from "@/lib/live-telemetry";
 
@@ -117,8 +112,6 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [codeTab, setCodeTab] = useState<"curl" | "python" | "ts" | "openai">("ts");
-  const [donutTab, setDonutTab] = useState<"provider" | "model" | "workload">("provider");
-  const [barTab, setBarTab] = useState<"latency" | "tokens" | "requests">("latency");
   const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
 
   const load = useCallback(
@@ -147,9 +140,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           gatewayApi.getOverview(token, activeTenantId),
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId).catch(() => [] as ModelRegistryEntry[]),
-          gatewayApi.listUsage(token, activeTenantId).catch(() => [] as UsageMeteringRecord[]),
+          gatewayApi.listUsage(token, activeTenantId, 250).catch(() => [] as UsageMeteringRecord[]),
           gatewayApi.getProviderTelemetry(token, activeTenantId).catch(() => [] as ProviderModelTelemetrySummary[]),
-          gatewayApi.listApplications(token, activeTenantId).catch(() => [] as ApplicationRecord[]),
+          gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
           gatewayApi.listAgents(token, activeTenantId).catch(() => [] as AgentRecord[]),
           gatewayApi.listPipelines(token, activeTenantId).catch(() => [] as PipelineRecord[]),
           gatewayApi.listPipelineExecutions(token, activeTenantId).catch(() => [] as PipelineExecutionRecord[]),
@@ -233,54 +226,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     ]
   );
 
+  const trafficSummary = useMemo(() => computeTrafficShareAnalytics(usage), [usage]);
   const providerDist = useMemo(() => buildProviderDistribution(usage, models), [usage, models]);
-  const modelShareDonut = useMemo(() => buildModelShareDonut(usage), [usage]);
-  const workloadDonut = useMemo(
-    () =>
-      workloadChannels
-        .map((c) => ({
-          id: c.id,
-          label: c.title,
-          sublabel:
-            c.routedRequestsCount > 0
-              ? `${c.routedRequestsCount} routed · ${c.activeAssetsCount} ${c.activeAssetsUnit}`
-              : `${c.activeAssetsCount} ${c.activeAssetsUnit} ready`,
-          value:
-            usage.length > 0 && c.routedRequestsCount > 0
-              ? c.routedRequestsCount
-              : c.activeAssetsCount,
-          color: c.color,
-        }))
-        .filter((d) => d.value > 0),
-    [workloadChannels, usage.length]
-  );
-
-  const activeDonutData =
-    donutTab === "provider"
-      ? providerDist.data
-      : donutTab === "model"
-        ? modelShareDonut.length > 0
-          ? modelShareDonut
-          : providerDist.data
-        : workloadDonut;
-
-  const activeDonutCenter =
-    donutTab === "provider"
-      ? providerDist.mode === "traffic"
-        ? "Routed Calls"
-        : "Enabled Models"
-      : donutTab === "model"
-        ? modelShareDonut.length > 0
-          ? "Routed Calls"
-          : "Enabled Models"
-        : usage.length > 0
-          ? "Active Units"
-          : "Ready Assets";
-
-  const barData = useMemo(
-    () => buildModelPerformanceBars(usage, telemetry, barTab),
-    [usage, telemetry, barTab]
-  );
 
   const providerRequestCounts = useMemo(() => {
     const out: Record<string, number> = {};
@@ -1042,7 +989,8 @@ resp = client.chat.completions.create(
           <NeuralRoutingCanvas
             compact
             activeMode="auto"
-            activeProvidersCount={metrics?.activeProviders ?? providers.length}
+            activeProvidersCount={trafficSummary.providers.length || metrics?.activeProviders || providers.length}
+            activeModelsCount={trafficSummary.models.length}
             availableModelsCount={metrics?.availableModels ?? models.filter((m) => m.enabled).length}
             connectedProviders={providers}
             providerRequestCounts={providerRequestCounts}
@@ -1219,150 +1167,14 @@ resp = client.chat.completions.create(
         </div>
       </div>
 
-      {/* Colorful Interactive Bar & Pie/Donut Charts Section */}
-      <div className="grid xl:grid-cols-12 gap-5">
-        {/* Pie / Donut Chart Card */}
-        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-                <PieChart className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-                Live Traffic &amp; Catalog Share
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Click any slice or legend row to drill down into real Firestore records.
-              </p>
-            </div>
-            <div className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[10.5px] font-mono">
-              {(
-                [
-                  { id: "provider", label: "Providers" },
-                  { id: "model", label: "Models" },
-                  { id: "workload", label: "Workloads" },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setDonutTab(t.id)}
-                  className={`px-2.5 py-1 rounded-lg transition ${
-                    donutTab === t.id
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm font-semibold"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <InteractiveDonutChart
-            data={activeDonutData}
-            centerLabel={activeDonutCenter}
-            emptyText="Connect a provider or invoke a model to see live distribution charts."
-            onSliceClick={(slice) => {
-              if (donutTab === "workload") {
-                const ch = workloadChannels.find((c) => c.id === slice.id);
-                if (ch) openWorkloadDeepDive(ch);
-              } else if (donutTab === "provider") {
-                handleTopologyNodeSelect({ kind: "provider", id: slice.id, label: slice.label });
-              } else {
-                openKpiDeepDive("models");
-              }
-            }}
-          />
-        </div>
-
-        {/* Colorful Gradient Bar Chart Card */}
-        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                Model Performance &amp; Throughput Bars
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Measured Firestore latency, token volume, and call counts per routed model.
-              </p>
-            </div>
-            <div className="flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[10.5px] font-mono">
-              {(
-                [
-                  { id: "latency", label: "Latency (ms)" },
-                  { id: "tokens", label: "Tokens" },
-                  { id: "requests", label: "Requests" },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setBarTab(t.id)}
-                  className={`px-2.5 py-1 rounded-lg transition ${
-                    barTab === t.id
-                      ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm font-semibold"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <InteractiveBarChart
-            data={barData}
-            unit={barTab === "latency" ? "ms" : barTab === "tokens" ? "tok" : "req"}
-            emptyText="Invoke any model via AI Gateway, Playground, or your connected app to populate live performance bars."
-            onBarClick={(bar) => {
-              const matched = usage.filter(
-                (u) => `${u.servingProvider}/${u.modelId}` === bar.id
-              );
-              setDeepDive({
-                eyebrow: "Model Performance Deep Dive",
-                title: bar.id,
-                subtitle: bar.sublabel,
-                accentColor: bar.color,
-                kpis: [
-                  {
-                    label:
-                      barTab === "latency"
-                        ? "Avg Latency"
-                        : barTab === "tokens"
-                          ? "Total Tokens"
-                          : "Requests",
-                    value: `${bar.value.toLocaleString()}${barTab === "latency" ? " ms" : ""}`,
-                  },
-                  { label: "Sampled Calls", value: String(matched.length) },
-                  {
-                    label: "Success Rate",
-                    value:
-                      matched.length > 0
-                        ? `${Math.round(
-                            (matched.filter((m) => m.status === "succeeded").length /
-                              matched.length) *
-                              100
-                          )}%`
-                        : "—",
-                  },
-                ],
-                itemsTitle: "Recent Calls on This Model (Click for 4-Stage Trace)",
-                items: matched.slice(0, 12).map((u) => ({
-                  id: u.usageId,
-                  title: u.requestId,
-                  subtitle: `${u.inputTokens} in / ${u.outputTokens} out · ${u.status}`,
-                  badge: u.status,
-                  badgeTone: u.status === "succeeded" ? "emerald" : "rose",
-                  metric: `${Math.round(u.latencyMs)} ms`,
-                  onClick: () => void openRequestTrace(u),
-                })),
-                actionLabel: "Open Observability",
-                actionSection: "observability",
-              });
-            }}
-          />
-        </div>
-      </div>
+      {/* Reconciled Gateway Traffic Share, 3D Red/Blue/Yellow Charts & Active Providers/Models */}
+      <TrafficShareSection
+        usageRecords={usage}
+        onInspectProvider={(prov) =>
+          handleTopologyNodeSelect({ kind: "provider", id: prov, label: prov })
+        }
+        onInspectModel={() => openKpiDeepDive("models")}
+      />
 
       {/* Real-Time Routed Traffic Stream + Latency Pulse Bars */}
       <div className="future-glass rounded-2xl p-5 space-y-4">
