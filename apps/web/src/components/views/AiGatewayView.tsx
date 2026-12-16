@@ -31,6 +31,7 @@ import {
   ModelRegistryEntry,
   ProviderConnectionRecord,
   RequestTraceRecord,
+  RoutingPolicyRecord,
   RoutingProfile,
   UsageMeteringRecord,
 } from "@/lib/types";
@@ -40,13 +41,17 @@ import {
 } from "@/components/NeuralRoutingCanvas";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { RequestLifecyclePanel } from "@/components/RequestLifecyclePanel";
-import { TrafficShareSection } from "@/components/TrafficShareSection";
+import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
+  buildModelPerformanceBars,
   buildProviderConnectionLinks,
   computeTrafficShareAnalytics,
+  formatUsdCost,
   getProviderPalette,
+  resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
+import { buildCoreStageDeepDive, buildModelDeepDive } from "@/lib/stage-deep-dive";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
@@ -78,6 +83,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [routingPolicies, setRoutingPolicies] = useState<RoutingPolicyRecord[]>([]);
 
   const [selectedTrace, setSelectedTrace] = useState<RequestTraceRecord | null>(null);
   const [liveProcessingStage, setLiveProcessingStage] = useState<number | null>(null);
@@ -120,13 +126,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       if (!silent) setLoading(true);
       try {
         const token = await getIdToken();
-        const [pList, mList, uList, rList, aList, kList] = await Promise.all([
+        const [pList, mList, uList, rList, aList, kList, polList] = await Promise.all([
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId),
           gatewayApi.listUsage(token, activeTenantId, 100),
           gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
           gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
           gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
+          gatewayApi.listRoutingPolicies(token, activeTenantId).catch(() => [] as RoutingPolicyRecord[]),
         ]);
         const enabled = mList.filter((m) => m.enabled);
         setProviders(pList);
@@ -135,6 +142,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         setRequestTraces(rList);
         setApplications(aList);
         setApiKeys(kList);
+        setRoutingPolicies(polList);
         setSelectedModel((prev) =>
           prev || (enabled.length > 0 ? `${enabled[0].servingProvider}/${enabled[0].modelId}` : "")
         );
@@ -372,7 +380,13 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             inputTokens: r.inputTokens,
             outputTokens: r.outputTokens,
             totalTokens: r.totalTokens,
-            costUsd: r.estimatedCostUsd ?? null,
+            costUsd: resolveRecordCostUsd({
+              servingProvider: r.servingProvider,
+              modelId: r.resolvedModelId,
+              inputTokens: r.inputTokens,
+              outputTokens: r.outputTokens,
+              estimatedCostUsd: r.estimatedCostUsd,
+            }),
             latencyMs: r.latencyMs,
             strategy: r.routingDecision?.strategy ?? (r.routingDecision?.mode || "direct"),
             status: r.status,
@@ -391,7 +405,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             inputTokens: u.inputTokens,
             outputTokens: u.outputTokens,
             totalTokens: u.totalTokens,
-            costUsd: u.estimatedCostUsd,
+            costUsd: resolveRecordCostUsd(u),
             latencyMs: u.latencyMs,
             strategy: "auto",
             status: u.status,
@@ -473,6 +487,108 @@ const res = await client.chatCompletions({
   -d '{"model":"${exampleModel}","routing_profile":"${routingProfile}","messages":[{"role":"user","content":"Hello RouteLLM"}]}'`,
   };
 
+  function openGatewayModelDeepDive(modelKey: string) {
+    const match = requestTraces.find(
+      (r) => `${r.servingProvider}/${r.resolvedModelId}` === modelKey
+    );
+    if (match) setSelectedTrace(match);
+    setDeepDive(
+      buildModelDeepDive({
+        modelKey,
+        models,
+        usage: usageList,
+        applications,
+        onInspectRequestId: (id) => {
+          void inspectRequestById(id);
+          setDeepDive(null);
+        },
+      })
+    );
+  }
+
+  function openGatewayMetricDeepDive(metricId: TrafficMetricId) {
+    if (metricId === "footprint") {
+      setDeepDive({
+        eyebrow: "AI Gateway Active Runtime Footprint",
+        title: `Active Models (${analytics.models.length}) & Providers (${analytics.providers.length})`,
+        subtitle:
+          "Click any active model row below to inspect its dedicated traffic, cost, latency, and live execution traces.",
+        accentColor: "#dc2626",
+        kpis: [
+          { label: "Active Models", value: String(analytics.models.length) },
+          { label: "Active Providers", value: String(analytics.providers.length) },
+          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
+        ],
+        itemsTitle: "Active Models Currently Serving Traffic",
+        items: analytics.models.map((m) => ({
+          id: m.key,
+          title: `${m.provider}/${m.modelId}`,
+          subtitle: `${m.requests} req (${m.trafficSharePct.toFixed(1)}% share) · ${m.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(m.costUsd)}`,
+          badge: `${m.successRatePct.toFixed(0)}% ok`,
+          badgeTone: "emerald",
+          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
+          onClick: () => openGatewayModelDeepDive(m.key),
+        })),
+        actionLabel: "Open Model Registry",
+        actionSection: "model-registry",
+      });
+      return;
+    }
+
+    const titleMap: Record<Exclude<TrafficMetricId, "footprint">, string> = {
+      requests: `Total Gateway Requests (${analytics.totalRequests.toLocaleString()})`,
+      tokens: `Total Metered Tokens (${analytics.totalTokens.toLocaleString()})`,
+      cost: `Estimated Spend (${formatUsdCost(analytics.totalCostUsd)})`,
+      latency: `Avg Response Latency (${analytics.avgLatencyMs != null ? `${analytics.avgLatencyMs} ms` : "—"})`,
+    };
+
+    setDeepDive({
+      eyebrow: "AI Gateway Operational Deep Dive",
+      title: titleMap[metricId],
+      subtitle:
+        "Click any request below to load its full 8-stage processing lifecycle directly into the inspector.",
+      accentColor: metricId === "cost" ? "#eab308" : metricId === "tokens" ? "#dc2626" : "#2563eb",
+      kpis: [
+        { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
+        { label: "Total Tokens", value: analytics.totalTokens.toLocaleString() },
+        {
+          label: metricId === "cost" ? "Est. Cost" : "Avg Latency",
+          value:
+            metricId === "cost"
+              ? formatUsdCost(analytics.totalCostUsd)
+              : analytics.avgLatencyMs != null
+                ? `${analytics.avgLatencyMs} ms`
+                : "—",
+        },
+      ],
+      bars: {
+        title:
+          metricId === "tokens" ? "Token Consumption by Model" : "Average Latency by Model (ms)",
+        unit: metricId === "tokens" ? "tok" : "ms",
+        data: buildModelPerformanceBars(
+          usageList,
+          [],
+          metricId === "tokens" ? "tokens" : "latency"
+        ),
+      },
+      itemsTitle: "Recent Requests (Click to Load into 8-Stage Lifecycle)",
+      items: activityFeedRows.slice(0, 15).map((r) => ({
+        id: r.id,
+        title: `${r.provider}/${r.model}`,
+        subtitle: `${r.platformLabel} · ${r.totalTokens} tok · Cost: ${formatUsdCost(r.costUsd)} · ${r.strategy}`,
+        badge: r.status,
+        badgeTone: r.status === "succeeded" ? "emerald" : "rose",
+        metric: `${Math.round(r.latencyMs)} ms`,
+        onClick: () => {
+          void inspectRequestById(r.id);
+          setDeepDive(null);
+        },
+      })),
+      actionLabel: metricId === "cost" ? "Open Cost Intelligence" : "Open Observability",
+      actionSection: metricId === "cost" ? "cost-intelligence" : "observability",
+    });
+  }
+
   function handleNodeSelect(node: TopologyNodeSelection) {
     if (node.kind === "provider") {
       const matchedProviders = providers.filter(
@@ -548,22 +664,79 @@ const res = await client.chatCompletions({
         actionLabel: "Manage Providers",
         actionSection: "providers",
       });
+    } else if (node.kind === "stage") {
+      setDeepDive(
+        buildCoreStageDeepDive({
+          stageId: node.id,
+          providers,
+          models,
+          usage: usageList,
+          requestTraces,
+          applications,
+          apiKeys,
+          routingPolicies,
+          onInspectRequestId: (id) => {
+            void inspectRequestById(id);
+            setDeepDive(null);
+          },
+          onNavigate: (sec) => {
+            onNavigate?.(sec);
+            setDeepDive(null);
+          },
+        })
+      );
     } else {
+      // Ingress channel clicked on topology diagram (Platforms & Copilots, Agents, Voice/TTS/STT, Vision/MCP, or Active Models pill)
+      if (node.id === "llm") {
+        openGatewayMetricDeepDive("footprint");
+        return;
+      }
       setDeepDive({
-        eyebrow: "Gateway Pipeline Stage",
+        eyebrow: `Gateway Ingress Channel · ${node.label}`,
         title: node.label,
-        subtitle: "Scroll below to inspect all 8 live execution lifecycle stages.",
+        subtitle:
+          "Connected platforms, virtual keys, and live requests entering RouteLLM through this ingress channel.",
         accentColor: "#2563eb",
         kpis: [
-          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
-          { label: "Active Models", value: String(analytics.models.length) },
           {
-            label: "Avg Latency",
-            value: analytics.avgLatencyMs != null ? `${analytics.avgLatencyMs} ms` : "—",
+            label: "Connected Platforms",
+            value: String(applications.filter((a) => a.status === "active").length),
           },
+          {
+            label: "Active Virtual Keys",
+            value: String(apiKeys.filter((k) => k.status === "active").length),
+          },
+          { label: "Total Requests", value: analytics.totalRequests.toLocaleString() },
         ],
-        actionLabel: "Tune Routing Policies",
-        actionSection: "routing-policies",
+        itemsTitle: "Recent Inbound Requests (Click to Load into 8-Stage Lifecycle)",
+        items: [
+          ...applications.map((app) => ({
+            id: `ing-app-${app.applicationId}`,
+            title: `Platform · ${app.name}`,
+            subtitle: `ID: ${app.applicationId} · Default profile: ${app.defaultRoutingProfile}`,
+            badge: app.status,
+            badgeTone: (app.status === "active" ? "emerald" : "amber") as "emerald" | "amber",
+            metric: `${usageList.filter((u) => u.applicationId === app.applicationId).length} req`,
+            onClick: () => {
+              onNavigate?.("applications");
+              setDeepDive(null);
+            },
+          })),
+          ...activityFeedRows.slice(0, 10).map((r) => ({
+            id: `ing-req-${r.id}`,
+            title: `${r.provider}/${r.model}`,
+            subtitle: `${r.platformLabel} · ${r.totalTokens} tok · Cost: ${formatUsdCost(r.costUsd)}`,
+            badge: r.status,
+            badgeTone: (r.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
+            metric: `${Math.round(r.latencyMs)} ms`,
+            onClick: () => {
+              void inspectRequestById(r.id);
+              setDeepDive(null);
+            },
+          })),
+        ],
+        actionLabel: "Manage Applications",
+        actionSection: "applications",
       });
     }
   }
@@ -678,40 +851,15 @@ const res = await client.chatCompletions({
               key={card.id}
               type="button"
               onClick={() =>
-                setDeepDive({
-                  eyebrow: "AI Gateway Operational Deep Dive",
-                  title: `${card.label}: ${card.value}`,
-                  subtitle: card.sub,
-                  accentColor: card.id === "models" ? "#dc2626" : card.id === "latency" ? "#eab308" : "#2563eb",
-                  itemsTitle:
-                    card.id === "models"
-                      ? "Active Models Currently Processing Traffic"
-                      : "Recent Requests (Click to Load into 8-Stage Lifecycle)",
-                  items:
-                    card.id === "models"
-                      ? analytics.models.map((m) => ({
-                          id: m.key,
-                          title: `${m.provider}/${m.modelId}`,
-                          subtitle: `${m.requests} req · ${m.totalTokens.toLocaleString()} tok · ${m.trafficSharePct.toFixed(1)}% share`,
-                          badge: `${m.successRatePct.toFixed(0)}% ok`,
-                          badgeTone: "emerald",
-                          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
-                        }))
-                      : activityFeedRows.slice(0, 15).map((r) => ({
-                          id: r.id,
-                          title: `${r.provider}/${r.model}`,
-                          subtitle: `${r.platformLabel} · ${r.totalTokens} tok · ${r.strategy}`,
-                          badge: r.status,
-                          badgeTone: r.status === "succeeded" ? "emerald" : "rose",
-                          metric: `${Math.round(r.latencyMs)} ms`,
-                          onClick: () => {
-                            void inspectRequestById(r.id);
-                            setDeepDive(null);
-                          },
-                        })),
-                  actionLabel: card.id === "models" ? "Open Model Registry" : "Open Observability",
-                  actionSection: card.id === "models" ? "model-registry" : "observability",
-                })
+                openGatewayMetricDeepDive(
+                  card.id === "calls"
+                    ? "requests"
+                    : card.id === "models"
+                      ? "footprint"
+                      : card.id === "latency"
+                        ? "latency"
+                        : "tokens"
+                )
               }
               className="future-card future-card-interactive rounded-2xl p-5 text-left space-y-2.5 group"
             >
@@ -1054,12 +1202,8 @@ const res = await client.chatCompletions({
       <TrafficShareSection
         usageRecords={usageList}
         onInspectProvider={(prov) => handleNodeSelect({ kind: "provider", id: prov, label: prov })}
-        onInspectModel={(modelKey) => {
-          const match = requestTraces.find(
-            (r) => `${r.servingProvider}/${r.resolvedModelId}` === modelKey
-          );
-          if (match) setSelectedTrace(match);
-        }}
+        onInspectModel={(modelKey) => openGatewayModelDeepDive(modelKey)}
+        onInspectMetric={(metricId: TrafficMetricId) => openGatewayMetricDeepDive(metricId)}
       />
 
       {/* Section 3B: Filterable Live Gateway Activity Feed */}
@@ -1216,7 +1360,7 @@ const res = await client.chatCompletions({
                         {row.inputTokens} / {row.outputTokens} ({row.totalTokens})
                       </td>
                       <td className="pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {row.costUsd != null ? `$${row.costUsd.toFixed(5)}` : "Not Available"}
+                        {formatUsdCost(row.costUsd)}
                       </td>
                       <td className="pr-3 font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
                         {Math.round(row.latencyMs)} ms

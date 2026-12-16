@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import {
   ArrowDownUp,
+  ArrowUpRight,
   BarChart3,
   Calendar,
   Cpu,
@@ -18,6 +19,7 @@ import {
   TimeIntervalId,
   computeTrafficShareAnalytics,
   filterByTimeInterval,
+  formatUsdCost,
 } from "@/lib/live-telemetry";
 import { UsageMeteringRecord } from "@/lib/types";
 
@@ -40,10 +42,13 @@ const TIME_INTERVALS: Array<{ id: TimeIntervalId; label: string }> = [
   { id: "custom", label: "Custom" },
 ];
 
+export type TrafficMetricId = "requests" | "tokens" | "cost" | "latency" | "footprint";
+
 interface TrafficShareSectionProps {
   usageRecords: UsageMeteringRecord[];
   onInspectProvider?: (provider: string) => void;
   onInspectModel?: (modelKey: string) => void;
+  onInspectMetric?: (metricId: TrafficMetricId) => void;
 }
 
 /**
@@ -54,6 +59,7 @@ export function TrafficShareSection({
   usageRecords,
   onInspectProvider,
   onInspectModel,
+  onInspectMetric,
 }: TrafficShareSectionProps) {
   const [interval, setInterval] = useState<TimeIntervalId>("realtime");
   const [customStart, setCustomStart] = useState("");
@@ -80,7 +86,7 @@ export function TrafficShareSection({
           id: m.key,
           label: m.modelId,
           sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok · ${
-            m.costUsd != null ? `$${m.costUsd.toFixed(5)} est.` : "Cost N/A"
+            m.costUsd != null ? `${formatUsdCost(m.costUsd)} est.` : "Cost N/A"
           }`,
           value: m.requests,
           requests: m.requests,
@@ -101,7 +107,7 @@ export function TrafficShareSection({
         id: p.provider,
         label: p.displayName,
         sublabel: `${p.totalTokens.toLocaleString()} tok · ${
-          p.costUsd != null ? `$${p.costUsd.toFixed(5)} est.` : "Cost N/A"
+          p.costUsd != null ? `${formatUsdCost(p.costUsd)} est.` : "Cost N/A"
         }`,
         value: p.requests,
         requests: p.requests,
@@ -191,11 +197,10 @@ export function TrafficShareSection({
                 key={ti.id}
                 type="button"
                 onClick={() => setInterval(ti.id)}
-                className={`px-2.5 py-1.5 rounded-lg transition font-semibold ${
-                  interval === ti.id
+                className={`px-2.5 py-1.5 rounded-lg transition font-semibold ${interval === ti.id
                     ? "keep-white bg-blue-600 text-white shadow-sm"
                     : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
-                }`}
+                  }`}
               >
                 {ti.label}
               </button>
@@ -225,10 +230,19 @@ export function TrafficShareSection({
         </div>
       </div>
 
-      {/* Reconciled Traffic Totals Strip */}
+      {/* Reconciled Traffic Totals Strip (All Cards Clickable for Deep Dive) */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
-        <div className="future-card rounded-2xl p-4 border-t-4 border-t-blue-600">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Requests</p>
+        <button
+          type="button"
+          onClick={() => onInspectMetric?.("requests")}
+          className="future-card future-card-interactive rounded-2xl p-4 border-t-4 border-t-blue-600 text-left group"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Requests</p>
+            <span className="text-[10px] font-semibold text-blue-600 dark:text-cyan-300 opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5">
+              Inspect <ArrowUpRight className="w-3 h-3" />
+            </span>
+          </div>
           <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
             {analytics.totalRequests.toLocaleString()}
           </p>
@@ -241,10 +255,19 @@ export function TrafficShareSection({
               {analytics.failedRequests} failed
             </span>
           </p>
-        </div>
+        </button>
 
-        <div className="future-card rounded-2xl p-4 border-t-4 border-t-red-600">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Tokens</p>
+        <button
+          type="button"
+          onClick={() => onInspectMetric?.("tokens")}
+          className="future-card future-card-interactive rounded-2xl p-4 border-t-4 border-t-red-600 text-left group"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Tokens</p>
+            <span className="text-[10px] font-semibold text-red-600 dark:text-rose-300 opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5">
+              Inspect <ArrowUpRight className="w-3 h-3" />
+            </span>
+          </div>
           <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
             {analytics.totalTokens.toLocaleString()}
           </p>
@@ -252,36 +275,63 @@ export function TrafficShareSection({
             {analytics.totalInputTokens.toLocaleString()} in ·{" "}
             {analytics.totalOutputTokens.toLocaleString()} out
           </p>
-        </div>
+        </button>
 
-        <div className="future-card rounded-2xl p-4 border-t-4 border-t-yellow-500">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Est. Cost (Verified Pricing)
-          </p>
+        <button
+          type="button"
+          onClick={() => onInspectMetric?.("cost")}
+          className="future-card future-card-interactive rounded-2xl p-4 border-t-4 border-t-yellow-500 text-left group"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+              Est. Cost (Verified Pricing)
+            </p>
+            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5 shrink-0">
+              Inspect <ArrowUpRight className="w-3 h-3" />
+            </span>
+          </div>
           <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
-            {analytics.totalCostUsd != null ? `$${analytics.totalCostUsd.toFixed(4)}` : "N/A"}
+            {analytics.totalCostUsd != null ? formatUsdCost(analytics.totalCostUsd) : "N/A"}
           </p>
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1">
             {analytics.avgCostPerRequestUsd != null
-              ? `Avg $${analytics.avgCostPerRequestUsd.toFixed(5)} / req`
+              ? `Avg ${formatUsdCost(analytics.avgCostPerRequestUsd)} / req`
               : "Pending provider rates"}
           </p>
-        </div>
+        </button>
 
-        <div className="future-card rounded-2xl p-4 border-t-4 border-t-blue-500">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avg Latency</p>
+        <button
+          type="button"
+          onClick={() => onInspectMetric?.("latency")}
+          className="future-card future-card-interactive rounded-2xl p-4 border-t-4 border-t-blue-500 text-left group"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Avg Latency</p>
+            <span className="text-[10px] font-semibold text-blue-600 dark:text-cyan-300 opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5">
+              Inspect <ArrowUpRight className="w-3 h-3" />
+            </span>
+          </div>
           <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
             {analytics.avgLatencyMs != null ? `${analytics.avgLatencyMs} ms` : "—"}
           </p>
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1">
             Measured gateway RTT
           </p>
-        </div>
+        </button>
 
-        <div className="future-card rounded-2xl p-4 border-t-4 border-t-red-500 col-span-2 lg:col-span-1">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Active Footprint
-          </p>
+        <button
+          type="button"
+          onClick={() => onInspectMetric?.("footprint")}
+          className="future-card future-card-interactive rounded-2xl p-4 border-t-4 border-t-red-500 col-span-2 lg:col-span-1 text-left group"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Active Footprint
+            </p>
+            <span className="text-[10px] font-semibold text-red-600 dark:text-rose-300 opacity-0 group-hover:opacity-100 transition inline-flex items-center gap-0.5">
+              Inspect <ArrowUpRight className="w-3 h-3" />
+            </span>
+          </div>
           <p className="font-display text-3xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
             {analytics.models.length}
           </p>
@@ -289,7 +339,7 @@ export function TrafficShareSection({
             active model{analytics.models.length === 1 ? "" : "s"} · {analytics.providers.length}{" "}
             provider{analytics.providers.length === 1 ? "" : "s"}
           </p>
-        </div>
+        </button>
       </div>
 
       {/* 3D Red / Blue / Yellow Pie & Bar Visualizations */}
@@ -311,11 +361,10 @@ export function TrafficShareSection({
                   key={t.id}
                   type="button"
                   onClick={() => setDonutMode(t.id)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition ${
-                    donutMode === t.id
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition ${donutMode === t.id
                       ? "keep-white bg-blue-600 text-white shadow-sm"
                       : "text-slate-600 dark:text-slate-300"
-                  }`}
+                    }`}
                 >
                   {t.label}
                 </button>
@@ -353,11 +402,10 @@ export function TrafficShareSection({
                   key={m.id}
                   type="button"
                   onClick={() => setBarMetric(m.id)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition ${
-                    barMetric === m.id
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition ${barMetric === m.id
                       ? "keep-white bg-red-600 text-white shadow-sm"
                       : "text-slate-600 dark:text-slate-300"
-                  }`}
+                    }`}
                 >
                   {m.label}
                 </button>
@@ -441,11 +489,11 @@ export function TrafficShareSection({
                       {p.totalTokens.toLocaleString()}
                     </td>
                     <td className="pr-4 text-slate-900 dark:text-white">
-                      {p.costUsd != null ? `$${p.costUsd.toFixed(5)}` : "Not Available"}
+                      {formatUsdCost(p.costUsd)}
                     </td>
                     <td className="pr-4 text-slate-600 dark:text-slate-300">
                       {p.avgCostPerRequestUsd != null
-                        ? `$${p.avgCostPerRequestUsd.toFixed(5)}`
+                        ? formatUsdCost(p.avgCostPerRequestUsd)
                         : "—"}
                     </td>
                     <td className="pr-4 text-slate-900 dark:text-white">
@@ -542,7 +590,7 @@ export function TrafficShareSection({
                       {m.totalTokens.toLocaleString()}
                     </td>
                     <td className="pr-4 text-slate-900 dark:text-white">
-                      {m.costUsd != null ? `$${m.costUsd.toFixed(5)}` : "Not Available"}
+                      {formatUsdCost(m.costUsd)}
                     </td>
                     <td className="pr-4 text-slate-900 dark:text-white">
                       {m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : "—"}

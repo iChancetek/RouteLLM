@@ -48,8 +48,12 @@ import {
   OverviewMetricsResponse,
   PipelineExecutionRecord,
   PipelineRecord,
+  ProjectRecord,
   ProviderConnectionRecord,
   ProviderModelTelemetrySummary,
+  RequestTraceRecord,
+  RoutingPolicyRecord,
+  TenantMemberRecord,
   UsageMeteringRecord,
 } from "@/lib/types";
 import {
@@ -57,7 +61,7 @@ import {
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
-import { TrafficShareSection } from "@/components/TrafficShareSection";
+import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
   CopilotCapabilitiesSnapshot,
@@ -71,7 +75,9 @@ import {
   computeTrafficShareAnalytics,
   formatUsdCost,
   getProviderPalette,
+  resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
+import { buildCoreStageDeepDive, buildModelDeepDive } from "@/lib/stage-deep-dive";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
@@ -101,6 +107,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [providers, setProviders] = useState<ProviderConnectionRecord[]>([]);
   const [models, setModels] = useState<ModelRegistryEntry[]>([]);
   const [usage, setUsage] = useState<UsageMeteringRecord[]>([]);
+  const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
+  const [routingPolicies, setRoutingPolicies] = useState<RoutingPolicyRecord[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [members, setMembers] = useState<TenantMemberRecord[]>([]);
   const [telemetry, setTelemetry] = useState<ProviderModelTelemetrySummary[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
@@ -135,6 +145,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           provList,
           modelList,
           usageList,
+          traceList,
+          policyList,
+          projList,
+          memberList,
           telList,
           appList,
           keyList,
@@ -148,6 +162,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId).catch(() => [] as ModelRegistryEntry[]),
           gatewayApi.listUsage(token, activeTenantId, 100).catch(() => [] as UsageMeteringRecord[]),
+          gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
+          gatewayApi.listRoutingPolicies(token, activeTenantId).catch(() => [] as RoutingPolicyRecord[]),
+          gatewayApi.listProjects(token, activeTenantId).catch(() => [] as ProjectRecord[]),
+          gatewayApi.listMembers(token, activeTenantId).catch(() => [] as TenantMemberRecord[]),
           gatewayApi.getProviderTelemetry(token, activeTenantId).catch(() => [] as ProviderModelTelemetrySummary[]),
           gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
           gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
@@ -164,6 +182,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setProviders(provList);
         setModels(modelList);
         setUsage(usageList);
+        setRequestTraces(traceList);
+        setRoutingPolicies(policyList);
+        setProjects(projList);
+        setMembers(memberList);
         setTelemetry(telList);
         setApplications(appList);
         setApiKeys(keyList);
@@ -199,8 +221,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
 
     const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
       usageLimit: 250,
+      requestsLimit: 200,
       onStatusChange: (status) => setRealtimeMode(status),
       onLiveEvent: () => markTime(),
+      onRequests: (items) => setRequestTraces(items),
       onAggregate: (agg) => {
         setMetrics((prev) =>
           prev
@@ -344,10 +368,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         { label: "Total Tokens", value: record.totalTokens.toLocaleString() },
         {
           label: "Est. Cost",
-          value:
-            record.estimatedCostUsd != null
-              ? `$${record.estimatedCostUsd.toFixed(6)}`
-              : "Unverified",
+          value: formatUsdCost(resolveRecordCostUsd(record)),
         },
       ],
       actionLabel: "Open Observability",
@@ -516,6 +537,179 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     };
   }
 
+  function openModelDeepDive(modelKey: string) {
+    setDeepDive(
+      buildModelDeepDive({
+        modelKey,
+        models,
+        usage,
+        applications,
+        onInspectUsage: (u) => void openRequestTrace(u),
+      })
+    );
+  }
+
+  function openResourceDeepDive(
+    resourceId: "projects" | "applications" | "api-keys" | "members"
+  ) {
+    if (resourceId === "projects") {
+      setDeepDive({
+        eyebrow: "Tenant Workspace Resource",
+        title: `Projects (${projects.length})`,
+        subtitle:
+          "Isolated tenant projects grouping connected applications, budgets, and environment policies.",
+        accentColor: "#4f46e5",
+        kpis: [
+          { label: "Total Projects", value: String(projects.length) },
+          {
+            label: "Production",
+            value: String(projects.filter((p) => p.environment === "production").length),
+          },
+          { label: "Connected Apps", value: String(applications.length) },
+        ],
+        itemsTitle: "Registered Projects",
+        items: projects.map((p) => ({
+          id: p.projectId,
+          title: p.name,
+          subtitle: p.description || `Project ID: ${p.projectId}`,
+          badge: p.environment,
+          badgeTone: p.environment === "production" ? "emerald" : "indigo",
+          metric: new Date(p.createdAt).toLocaleDateString(),
+          onClick: () => {
+            onNavigate?.("applications");
+            setDeepDive(null);
+          },
+        })),
+        actionLabel: "Manage Projects & Apps",
+        actionSection: "applications",
+      });
+      return;
+    }
+
+    if (resourceId === "applications") {
+      setDeepDive({
+        eyebrow: "Connected Platforms & Applications",
+        title: `Applications (${applications.length})`,
+        subtitle:
+          "External platforms, web apps, and copilots registered to route traffic through this tenant gateway.",
+        accentColor: "#06b6d4",
+        kpis: [
+          {
+            label: "Active Platforms",
+            value: String(applications.filter((a) => a.status === "active").length),
+          },
+          { label: "Active Virtual Keys", value: String(apiKeys.filter((k) => k.status === "active").length) },
+          { label: "Routed Calls", value: String(metrics?.totalRequests ?? usage.length) },
+        ],
+        itemsTitle: "Registered Platforms",
+        items: applications.map((app) => {
+          const appReqs = usage.filter((u) => u.applicationId === app.applicationId).length;
+          return {
+            id: app.applicationId,
+            title: app.name,
+            subtitle: `${app.description || app.applicationId} · Default profile: ${app.defaultRoutingProfile}`,
+            badge: app.status,
+            badgeTone: app.status === "active" ? "emerald" : "amber",
+            metric: `${appReqs} req`,
+            tags:
+              app.monthlyBudgetUsd != null
+                ? [{ label: `Budget $${app.monthlyBudgetUsd}/mo`, tone: "amber" }]
+                : [{ label: "No monthly cap", tone: "slate" }],
+            onClick: () => {
+              onNavigate?.("applications");
+              setDeepDive(null);
+            },
+          };
+        }),
+        actionLabel: "Open Applications & Setup Wizard",
+        actionSection: "applications",
+      });
+      return;
+    }
+
+    if (resourceId === "api-keys") {
+      const activeKeys = apiKeys.filter((k) => k.status === "active");
+      setDeepDive({
+        eyebrow: "Gateway Virtual Key Security",
+        title: `Active API Keys (${activeKeys.length})`,
+        subtitle:
+          "HMAC-SHA256 virtual keys with tenant isolation, per-key rate limits, expiration schedules, and rotation telemetry.",
+        accentColor: "#10b981",
+        kpis: [
+          { label: "Active Keys", value: String(activeKeys.length) },
+          { label: "Total Issued", value: String(apiKeys.length) },
+          {
+            label: "Key Requests",
+            value: apiKeys.reduce((acc, k) => acc + (k.requestCount ?? 0), 0).toLocaleString(),
+          },
+        ],
+        itemsTitle: "Tenant Virtual Keys",
+        items: apiKeys.map((k) => ({
+          id: k.keyId,
+          title: `${k.label} (${k.keyPrefix}_••••)`,
+          subtitle: `Scopes: ${k.scopes.join(", ")} · Last used: ${
+            k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "Never"
+          }`,
+          badge: k.status,
+          badgeTone: k.status === "active" ? "emerald" : "rose",
+          metric: `${k.requestCount ?? 0} req`,
+          tags: [
+            ...(k.rateLimitRpm ? [{ label: `${k.rateLimitRpm} RPM`, tone: "cyan" as const }] : []),
+            ...(k.budgetLimitUsd != null
+              ? [{ label: `$${k.budgetLimitUsd} cap`, tone: "amber" as const }]
+              : []),
+            {
+              label: k.expiresAt
+                ? `Expires ${new Date(k.expiresAt).toLocaleDateString()}`
+                : "Never expires",
+              tone: "slate" as const,
+            },
+          ],
+          onClick: () => {
+            onNavigate?.("api-management");
+            setDeepDive(null);
+          },
+        })),
+        actionLabel: "Manage API Keys",
+        actionSection: "api-management",
+      });
+      return;
+    }
+
+    setDeepDive({
+      eyebrow: "Tenant Access Control & RBAC",
+      title: `Tenant Members (${members.length || metrics?.membersCount || 0})`,
+      subtitle:
+        "Firebase-authenticated users authorized inside this isolated tenant workspace and their assigned RBAC roles.",
+      accentColor: "#8b5cf6",
+      kpis: [
+        { label: "Members", value: String(members.length || metrics?.membersCount || 0) },
+        {
+          label: "Owners & Admins",
+          value: String(
+            members.filter((m) => m.role === "owner" || m.role === "admin").length
+          ),
+        },
+        { label: "Tenant Type", value: metrics?.tenantType ?? "personal" },
+      ],
+      itemsTitle: "Authorized Workspace Members",
+      items: members.map((m) => ({
+        id: m.uid,
+        title: m.displayName || m.email || m.uid,
+        subtitle: `${m.email ?? "No email"} · UID: ${m.uid}`,
+        badge: m.role,
+        badgeTone: m.role === "owner" || m.role === "admin" ? "indigo" : "cyan",
+        metric: m.status,
+        onClick: () => {
+          onNavigate?.("organizations");
+          setDeepDive(null);
+        },
+      })),
+      actionLabel: "Manage Organization & Members",
+      actionSection: "organizations",
+    });
+  }
+
   function openKpiDeepDive(kpiId: string) {
     if (kpiId === "providers") {
       setDeepDive({
@@ -578,7 +772,52 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       return;
     }
 
+    if (kpiId === "footprint") {
+      setDeepDive({
+        eyebrow: "Active Runtime Footprint",
+        title: `Active Models (${trafficSummary.models.length}) & Providers (${trafficSummary.providers.length})`,
+        subtitle:
+          "Only models and providers that have actively processed live traffic. Click any model row for its dedicated deep dive.",
+        accentColor: "#dc2626",
+        kpis: [
+          { label: "Active Models", value: String(trafficSummary.models.length) },
+          { label: "Active Providers", value: String(trafficSummary.providers.length) },
+          { label: "Total Calls", value: trafficSummary.totalRequests.toLocaleString() },
+        ],
+        donut:
+          trafficSummary.models.length > 0
+            ? {
+                title: "Active Model Traffic Distribution",
+                centerLabel: "Calls",
+                data: trafficSummary.models.slice(0, 6).map((m, idx) => ({
+                  id: m.key,
+                  label: m.modelId,
+                  value: m.requests,
+                  color: getProviderPalette(m.provider, idx).hex,
+                })),
+              }
+            : undefined,
+        itemsTitle: "Active Models Currently Serving Traffic (Click to Drill In)",
+        items: trafficSummary.models.map((m) => ({
+          id: m.key,
+          title: `${m.provider}/${m.modelId}`,
+          subtitle: `${m.requests} req (${m.trafficSharePct.toFixed(1)}% share) · ${m.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(m.costUsd)}`,
+          badge: `${m.successRatePct.toFixed(0)}% ok`,
+          badgeTone: "emerald" as const,
+          metric: m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : undefined,
+          onClick: () => openModelDeepDive(m.key),
+        })),
+        actionLabel: "Open Model Registry",
+        actionSection: "model-registry",
+      });
+      return;
+    }
+
     if (kpiId === "requests" || kpiId === "latency" || kpiId === "tokens" || kpiId === "cost") {
+      const displayCost =
+        metrics && metrics.estimatedCostUsd > 0
+          ? metrics.estimatedCostUsd
+          : (trafficSummary.totalCostUsd ?? metrics?.estimatedCostUsd ?? null);
       setDeepDive({
         eyebrow: "Real-Time Gateway Telemetry",
         title:
@@ -588,18 +827,20 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
               ? `Latency & Reliability (${metrics?.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : "Ready"})`
               : kpiId === "tokens"
                 ? `Metered Token Volume (${(metrics?.totalTokens ?? 0).toLocaleString()})`
-                : `Estimated Spend ($${(metrics?.estimatedCostUsd ?? 0).toFixed(4)})`,
+                : `Estimated Spend (${formatUsdCost(displayCost)})`,
         subtitle: "Click any execution row below to inspect its persisted 4-stage routing trace.",
         accentColor: kpiId === "cost" ? "#10b981" : kpiId === "latency" ? "#f59e0b" : "#06b6d4",
         kpis: [
           { label: "Total Requests", value: (metrics?.totalRequests ?? 0).toLocaleString() },
           { label: "Total Tokens", value: (metrics?.totalTokens ?? 0).toLocaleString() },
           {
-            label: "Success Rate",
+            label: kpiId === "cost" ? "Est. Spend" : "Success Rate",
             value:
-              metrics?.successRate != null
-                ? `${(metrics.successRate * 100).toFixed(1)}%`
-                : "100%",
+              kpiId === "cost"
+                ? formatUsdCost(displayCost)
+                : metrics?.successRate != null
+                  ? `${(metrics.successRate * 100).toFixed(1)}%`
+                  : "100%",
           },
         ],
         bars: {
@@ -618,7 +859,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         items: usage.slice(0, 20).map((u) => ({
           id: u.usageId,
           title: `${u.servingProvider}/${u.modelId}`,
-          subtitle: `${u.inputTokens} in / ${u.outputTokens} out · req ${u.requestId}`,
+          subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · req ${u.requestId}`,
           badge: u.status,
           badgeTone: u.status === "succeeded" ? "emerald" : "rose",
           metric: `${Math.round(u.latencyMs)} ms`,
@@ -670,42 +911,25 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       return;
     }
     if (node.kind === "stage") {
-      const stageMeta: Record<string, { title: string; desc: string; section: string }> = {
-        "stage-1": {
-          title: "Stage 1 · Intercept, Auth & Budgets",
-          desc: "Validates Firebase ID tokens or HMAC-SHA256 virtual keys (rllm_live_*), enforces multi-tenant isolation, RPM limits, concurrency, and hard-stop budgets before inference.",
-          section: "api-management",
-        },
-        "stage-2": {
-          title: "Stage 2 · Prompt & Modality Analysis",
-          desc: "Zero-LLM sub-millisecond inspection detecting task intent (16 categories), complexity tier, token length, required modalities (text, vision, audio/TTS/STT), and PII sensitivity.",
-          section: "intelligent-router",
-        },
-        "stage-3": {
-          title: "Stage 3 · Strategy & Multi-Factor Scoring",
-          desc: "Scores policy-eligible models across Rule-Based, Predictive, Cascading, and Reliability/Policy strategies with round-robin load balancing and Privacy Lock enforcement.",
-          section: "routing-policies",
-        },
-        "stage-4": {
-          title: "Stage 4 · Execute, Retry, Failover & OTel",
-          desc: "Normalizes provider payloads (including automatic OpenAI max_completion_tokens translation), runs bounded transient retries, trips circuit breakers, fails over across backups, and emits OpenTelemetry/WYRES spans.",
-          section: "observability",
-        },
-      };
-      const meta = stageMeta[node.id] ?? stageMeta["stage-1"];
-      setDeepDive({
-        eyebrow: "RouteLLM 4-Stage Core Engine",
-        title: meta.title,
-        subtitle: meta.desc,
-        accentColor: "#4f46e5",
-        kpis: [
-          { label: "Active Providers", value: String(metrics?.activeProviders ?? 0) },
-          { label: "Available Models", value: String(metrics?.availableModels ?? 0) },
-          { label: "Routed Requests", value: String(metrics?.totalRequests ?? 0) },
-        ],
-        actionLabel: "Open Intelligent Router",
-        actionSection: meta.section,
-      });
+      setDeepDive(
+        buildCoreStageDeepDive({
+          stageId: node.id,
+          providers,
+          models,
+          usage,
+          requestTraces,
+          applications,
+          apiKeys,
+          agents,
+          routingPolicies,
+          telemetry,
+          onInspectUsage: (u) => void openRequestTrace(u),
+          onNavigate: (sec) => {
+            onNavigate?.(sec);
+            setDeepDive(null);
+          },
+        })
+      );
     }
   }
 
@@ -936,11 +1160,18 @@ resp = client.chat.completions.create(
   ];
   const completedOnboarding = onboardingSteps.filter((s) => s.done).length;
 
-  const resources = [
-    { label: "Projects", value: metrics?.projectsCount ?? 0, icon: FolderKanban, section: "applications", color: "text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/25" },
-    { label: "Applications", value: metrics?.applicationsCount ?? 0, icon: Box, section: "applications", color: "text-cyan-600 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-500/15 border-cyan-200 dark:border-cyan-400/25" },
-    { label: "Active API Keys", value: metrics?.activeApiKeysCount ?? 0, icon: KeyRound, section: "api-management", color: "text-emerald-600 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/25" },
-    { label: "Tenant Members", value: metrics?.membersCount ?? 0, icon: Users, section: "organizations", color: "text-violet-600 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border-violet-200 dark:border-violet-400/25" },
+  const resources: Array<{
+    id: "projects" | "applications" | "api-keys" | "members";
+    label: string;
+    value: number;
+    icon: React.ComponentType<{ className?: string }>;
+    section: string;
+    color: string;
+  }> = [
+    { id: "projects", label: "Projects", value: metrics?.projectsCount ?? projects.length, icon: FolderKanban, section: "applications", color: "text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/25" },
+    { id: "applications", label: "Applications", value: metrics?.applicationsCount ?? applications.length, icon: Box, section: "applications", color: "text-cyan-600 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-500/15 border-cyan-200 dark:border-cyan-400/25" },
+    { id: "api-keys", label: "Active API Keys", value: metrics?.activeApiKeysCount ?? apiKeys.filter((k) => k.status === "active").length, icon: KeyRound, section: "api-management", color: "text-emerald-600 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/25" },
+    { id: "members", label: "Tenant Members", value: metrics?.membersCount ?? members.length, icon: Users, section: "organizations", color: "text-violet-600 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border-violet-200 dark:border-violet-400/25" },
   ];
 
   const voiceTtsSttTotal = workloadChannels
@@ -1319,7 +1550,8 @@ resp = client.chat.completions.create(
         onInspectProvider={(prov) =>
           handleTopologyNodeSelect({ kind: "provider", id: prov, label: prov })
         }
-        onInspectModel={() => openKpiDeepDive("models")}
+        onInspectModel={(modelKey) => openModelDeepDive(modelKey)}
+        onInspectMetric={(metricId: TrafficMetricId) => openKpiDeepDive(metricId)}
       />
 
       {/* Real-Time Routed Traffic Stream + Latency Pulse Bars */}
@@ -1446,9 +1678,9 @@ resp = client.chat.completions.create(
           const Icon = item.icon;
           return (
             <button
-              key={item.label}
+              key={item.id}
               type="button"
-              onClick={() => onNavigate?.(item.section)}
+              onClick={() => openResourceDeepDive(item.id)}
               className="future-glass future-card-interactive rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-left group hover:border-indigo-400/60 dark:hover:border-cyan-400/40 transition"
             >
               <div className="flex items-center gap-3">
@@ -1461,7 +1693,7 @@ resp = client.chat.completions.create(
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-cyan-300 transition">
                     {item.label}
                   </p>
-                  <p className="text-[10px] text-slate-400">Open →</p>
+                  <p className="text-[10px] text-slate-400">Inspect →</p>
                 </div>
               </div>
               <p className="font-display text-xl font-bold text-slate-950 dark:text-white tabular-nums">

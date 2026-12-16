@@ -32,6 +32,7 @@ from app.providers.self_hosted import build_self_hosted_engine_extensions
 
 _MAX_COMPLETION_TOKEN_PREFIXES = (
     "gpt-5",
+    "gpt-6",
     "o1",
     "o3",
     "o4",
@@ -301,7 +302,7 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                 modalities = [non_chat_modality]
             else:
                 modalities = ["text"]
-                if any(tok in lower for tok in ("vision", "-vl", "4o", "gpt-4.1", "gpt-5", "pixtral", "llava")):
+                if any(tok in lower for tok in ("vision", "-vl", "4o", "gpt-4.1", "gpt-5", "gpt-6", "pixtral", "llava")):
                     if "image" not in modalities:
                         modalities.append("image")
 
@@ -337,7 +338,10 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                             or "reasoner" in lower
                             or "thinking" in lower
                             or "-r1" in lower
-                            or (lower.startswith("gpt-5") and not any(tok in lower for tok in ("nano", "mini")))
+                            or (
+                                lower.startswith(("gpt-5", "gpt-6"))
+                                and not any(tok in lower for tok in ("nano", "mini"))
+                            )
                         )
                     ),
                     supports_tools=(
@@ -345,7 +349,7 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                         and not is_embed
                         and any(
                             tok in lower
-                            for tok in ("gpt-4", "gpt-5", "o3", "o4", "claude", "gemini", "deepseek", "llama-3")
+                            for tok in ("gpt-4", "gpt-5", "gpt-6", "o3", "o4", "claude", "gemini", "deepseek", "llama-3")
                         )
                     ),
                     input_price_per_million_usd=float(in_price) if in_price is not None else None,

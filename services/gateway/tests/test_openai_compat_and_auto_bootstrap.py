@@ -33,6 +33,7 @@ def _verifier(tok: str) -> Dict[str, Any]:
 def test_openai_max_completion_tokens_detection_and_non_chat_classification():
     assert uses_max_completion_tokens("gpt-5") is True
     assert uses_max_completion_tokens("gpt-5-mini") is True
+    assert uses_max_completion_tokens("gpt-6.1-terra") is True
     assert uses_max_completion_tokens("openai/chat-latest") is True
     assert uses_max_completion_tokens("o3-mini") is True
     assert uses_max_completion_tokens("o4-mini") is True
@@ -50,6 +51,7 @@ def test_openai_max_completion_tokens_detection_and_non_chat_classification():
     assert classify_non_chat_model_modality("codex-mini-latest") == "responses_only"
     assert classify_non_chat_model_modality("gpt-4o-mini") is None
     assert classify_non_chat_model_modality("gpt-5.4-mini") is None
+    assert classify_non_chat_model_modality("gpt-6.1-terra") is None
     assert classify_non_chat_model_modality("chat-latest") is None
     assert classify_non_chat_model_modality("meta-llama/Llama-3.3-70B-Instruct-Turbo") is None
 

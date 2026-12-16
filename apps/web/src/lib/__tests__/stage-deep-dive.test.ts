@@ -1,0 +1,295 @@
+import { describe, expect, it } from "vitest";
+import { buildCoreStageDeepDive, buildModelDeepDive } from "../stage-deep-dive";
+import {
+  ApiKeyRecord,
+  ApplicationRecord,
+  ModelRegistryEntry,
+  ProviderConnectionRecord,
+  RequestTraceRecord,
+  RoutingPolicyRecord,
+  UsageMeteringRecord,
+} from "../types";
+
+const SAMPLE_PROVIDERS: ProviderConnectionRecord[] = [
+  {
+    connectionId: "prov_ok",
+    tenantId: "t1",
+    name: "OpenAI",
+    servingProvider: "openai",
+    protocol: "openai_compatible",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    maskedKey: "••••_t8A",
+    enabled: true,
+    priority: 100,
+    healthStatus: "healthy",
+    lastLatencyMs: 920,
+    discoveredModelsCount: 94,
+    notes: "",
+    createdBy: "u1",
+    createdAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_MODELS: ModelRegistryEntry[] = [
+  {
+    entryId: "m1",
+    tenantId: "t1",
+    connectionId: "prov_ok",
+    connectionName: "OpenAI",
+    servingProvider: "openai",
+    endpointUrl: "https://api.openai.com/v1",
+    modelId: "gpt-4.1",
+    displayName: "GPT-4.1",
+    modelFamily: "openai",
+    modalities: ["text", "image"],
+    contextWindow: 1000000,
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsVision: true,
+    supportsReasoning: false,
+    supportsEmbeddings: false,
+    pricingProvenance: "provider_documented",
+    capabilityProvenance: "discovered_live",
+    deprecationStatus: "active",
+    enabled: true,
+    discoveredAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_APPS: ApplicationRecord[] = [
+  {
+    applicationId: "app_ichancetek",
+    tenantId: "t1",
+    name: "ichancetek.com",
+    slug: "ichancetek-com",
+    description: "Production Copilot",
+    defaultRoutingProfile: "balanced",
+    allowedModels: [],
+    monthlyBudgetUsd: 50,
+    status: "active",
+    createdBy: "u1",
+    createdAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_KEYS: ApiKeyRecord[] = [
+  {
+    keyId: "key_1",
+    tenantId: "t1",
+    label: "iChanceTEK.com",
+    keyPrefix: "rllm_live_64ca6e9b",
+    scopes: ["gateway:invoke"],
+    applicationIds: ["app_ichancetek"],
+    allowedModels: [],
+    allowedProviders: [],
+    rateLimitRpm: 120,
+    budgetLimitUsd: 50,
+    status: "active",
+    requestCount: 11,
+    createdBy: "u1",
+    createdAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_POLICIES: RoutingPolicyRecord[] = [
+  {
+    policyId: "pol_default",
+    tenantId: "t1",
+    version: 1,
+    name: "Enterprise Cost-Balanced",
+    description: "Balances quality & cost",
+    enabled: true,
+    isDefault: true,
+    defaultProfile: "balanced",
+    defaultStrategy: "predictive",
+    blockExternalOnSensitiveData: true,
+    enableLoadBalancing: true,
+    allowedProviders: ["openai"],
+    blockedProviders: [],
+    allowedModels: [],
+    blockedModels: [],
+    allowedRegions: [],
+    allowSameProviderFallback: true,
+    allowCrossProviderFallback: true,
+    maxFallbackAttempts: 2,
+    createdBy: "u1",
+    createdAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_USAGE: UsageMeteringRecord[] = [
+  {
+    usageId: "u1",
+    requestId: "req_1",
+    tenantId: "t1",
+    connectionId: "prov_ok",
+    applicationId: "app_ichancetek",
+    servingProvider: "openai",
+    modelId: "gpt-4.1",
+    modelFamily: "openai",
+    inputTokens: 1200,
+    outputTokens: 600,
+    totalTokens: 1800,
+    estimatedCostUsd: null,
+    latencyMs: 940,
+    status: "succeeded",
+    createdAt: "2026-12-16T12:00:00Z",
+  },
+  {
+    usageId: "u2",
+    requestId: "req_2",
+    tenantId: "t1",
+    connectionId: "prov_ok",
+    servingProvider: "openai",
+    modelId: "gpt-6.1-terra",
+    modelFamily: "openai",
+    inputTokens: 400,
+    outputTokens: 200,
+    totalTokens: 600,
+    estimatedCostUsd: null,
+    latencyMs: 1420,
+    status: "succeeded",
+    createdAt: "2026-12-16T12:05:00Z",
+  },
+];
+
+const SAMPLE_TRACES: RequestTraceRecord[] = [
+  {
+    requestId: "req_1",
+    tenantId: "t1",
+    endpoint: "/v1/chat/completions",
+    authMode: "api_key",
+    applicationId: "app_ichancetek",
+    requestedModel: "auto",
+    resolvedModelId: "gpt-4.1",
+    connectionId: "prov_ok",
+    servingProvider: "openai",
+    modelFamily: "openai",
+    stream: false,
+    status: "succeeded",
+    latencyMs: 940,
+    inputTokens: 1200,
+    outputTokens: 600,
+    totalTokens: 1800,
+    routingDecision: {
+      mode: "auto",
+      strategy: "predictive",
+      requestedModelOrAlias: "auto",
+      resolvedProfile: "balanced",
+      detectedTaskCategory: "coding",
+      promptAnalysis: {
+        intent: "coding",
+        complexityTier: "complex",
+        complexityScore: 0.84,
+        promptLengthChars: 420,
+        estimatedInputTokens: 1200,
+        domain: "software_engineering",
+        latencyNeed: "standard",
+        dataSensitivity: "internal",
+        detectedPiiCategories: [],
+      },
+      estimatedInputTokens: 1200,
+      requiredModalities: ["text"],
+      requiresTools: false,
+      requiresStructuredOutputs: false,
+      routingScope: "same_provider",
+      selectedConnectionId: "prov_ok",
+      selectedServingProvider: "openai",
+      selectedModelId: "gpt-4.1",
+      selectedModelFamily: "openai",
+      candidatesEvaluated: [
+        {
+          entryId: "m1",
+          connectionId: "prov_ok",
+          servingProvider: "openai",
+          modelId: "gpt-4.1",
+          modelFamily: "openai",
+          eligible: true,
+          exclusionReasons: [],
+          totalScore: 0.91,
+          scoreBreakdown: { cost: 0.8 },
+          circuitState: "healthy",
+        },
+      ],
+      fallbackEvents: [],
+      cascadeEvents: [],
+    },
+    createdAt: "2026-12-16T12:00:00Z",
+  },
+];
+
+describe("buildCoreStageDeepDive", () => {
+  it("produces 4 completely distinct stage deep dives with unique KPIs, charts, and items", () => {
+    const baseCtx = {
+      providers: SAMPLE_PROVIDERS,
+      models: SAMPLE_MODELS,
+      usage: SAMPLE_USAGE,
+      requestTraces: SAMPLE_TRACES,
+      applications: SAMPLE_APPS,
+      apiKeys: SAMPLE_KEYS,
+      routingPolicies: SAMPLE_POLICIES,
+    };
+
+    const s1 = buildCoreStageDeepDive({ ...baseCtx, stageId: "stage-1" });
+    const s2 = buildCoreStageDeepDive({ ...baseCtx, stageId: "stage-2" });
+    const s3 = buildCoreStageDeepDive({ ...baseCtx, stageId: "stage-3" });
+    const s4 = buildCoreStageDeepDive({ ...baseCtx, stageId: "stage-4" });
+
+    // Every stage has a unique title and distinct KPI labels (never duplicated 3-KPI boilerplate)
+    const titles = new Set([s1.title, s2.title, s3.title, s4.title]);
+    expect(titles.size).toBe(4);
+
+    const kpiSets = [s1, s2, s3, s4].map((s) =>
+      (s.kpis ?? []).map((k) => k.label).join("|")
+    );
+    expect(new Set(kpiSets).size).toBe(4);
+
+    // Stage 1: Auth, Virtual Keys & Connected Platforms
+    expect(s1.kpis?.[0].label).toBe("Active Virtual Keys");
+    expect(s1.kpis?.[0].value).toBe("1");
+    expect(s1.kpis?.[1].value).toBe("1");
+    expect(s1.donut?.data.length).toBeGreaterThan(0);
+    expect(s1.items?.some((i) => i.title.includes("iChanceTEK.com"))).toBe(true);
+
+    // Stage 2: Prompt, Complexity & Modality Analysis
+    expect(s2.kpis?.[0].label).toBe("Avg Prompt / Output");
+    expect(s2.kpis?.[2].value).toContain("1 Complex");
+    expect(s2.donut?.title).toContain("Task Intent");
+    expect(s2.bars?.data.length).toBe(2);
+
+    // Stage 3: Strategy, Policies & Candidate Scoring
+    expect(s3.kpis?.[0].label).toBe("Active Routing Policies");
+    expect(s3.kpis?.[0].value).toBe("1");
+    expect(s3.kpis?.[1].value).toContain("1 Auto");
+    expect(s3.items?.some((i) => i.title.includes("Enterprise Cost-Balanced"))).toBe(true);
+
+    // Stage 4: Execution, Failover & Circuit Health
+    expect(s4.kpis?.[0].label).toBe("Success Rate");
+    expect(s4.kpis?.[0].value).toBe("100.0%");
+    expect(s4.donut?.title).toContain("Outcome");
+    expect(s4.bars?.title).toContain("Latency");
+    expect(s4.items?.some((i) => i.title.includes("Endpoint · OpenAI"))).toBe(true);
+  });
+
+  it("builds a dedicated model deep dive scoped strictly to the clicked model", () => {
+    const dive = buildModelDeepDive({
+      modelKey: "openai/gpt-4.1",
+      models: SAMPLE_MODELS,
+      usage: SAMPLE_USAGE,
+      applications: SAMPLE_APPS,
+    });
+
+    expect(dive.title).toBe("openai/gpt-4.1");
+    expect(dive.kpis?.[0].value).toBe("1");
+    expect(dive.kpis?.[1].value).toBe("1,800");
+    // Reconciles documented pricing for gpt-4.1 (1200 in * $2/M + 600 out * $8/M = $0.0072)
+    expect(dive.kpis?.[1].hint).toContain("$0.0072");
+    expect(dive.items).toHaveLength(1);
+    expect(dive.items?.[0].title).toContain("ichancetek.com");
+  });
+});
