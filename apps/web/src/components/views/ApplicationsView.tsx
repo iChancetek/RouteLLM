@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   APP_SETUP_TEMPLATES,
   AppSetupTemplate,
@@ -226,6 +227,21 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     setWizardInitialized(false);
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTenantId]);
+
+  // Sub-second real-time Firestore push for per-platform live requests, tokens, cost & active models
+  useEffect(() => {
+    if (!activeTenantId) return;
+    const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
+      usageLimit: 500,
+      requestsLimit: 250,
+      onUsage: (items) => setUsageRecords(items),
+      onRequests: (items) => setRequestTraces(items),
+      onApplications: (items) => setApps(items),
+      onApiKeys: (items) => setApiKeys(items),
+      onProviders: (items) => setProviders(items),
+    });
+    return () => unsubscribe();
   }, [activeTenantId]);
 
   function copyValue(id: string, value: string) {

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import { ApiKeyRecord, ApplicationRecord } from "@/lib/types";
 
 type ExpirationChoice = "1" | "30" | "90" | "never";
@@ -116,6 +117,14 @@ export function ApiManagementView() {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTenantId]);
+
+  useEffect(() => {
+    if (!activeTenantId) return;
+    return subscribeTenantRealtimeTelemetry(activeTenantId, {
+      onApiKeys: (items) => setKeys(items),
+      onApplications: (items) => setApps(items),
+    });
   }, [activeTenantId]);
 
   const counts = useMemo(() => {

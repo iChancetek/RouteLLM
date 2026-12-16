@@ -15,6 +15,13 @@ import {
   buildUnifiedConversationContext,
   deterministicRouteFallback,
 } from "../copilot/supervisor";
+import {
+  buildVoiceResumeInstructions,
+  computeRemainingSpokenText,
+  isCheckpointFresh,
+  type ScreenBlankCheckpoint,
+} from "../copilot/continuity";
+import { normalizeFirestoreData, parseAggregateDoc } from "../firebase/realtime";
 
 describe("RouteLLM Multimodal Copilot Core", () => {
   it("exposes expected model defaults and legacy tts-1 voice mapping", () => {
@@ -83,6 +90,57 @@ describe("RouteLLM Multimodal Copilot Core", () => {
     );
     expect(route.agents).toContain("routing_architect");
     expect(route.agents).toContain("firebase_security");
+  });
+
+  it("builds intelligent screen-blank voice resumption instructions and TTS sentence continuation", () => {
+    const now = Date.parse("2026-12-16T15:00:00Z");
+    const cp: ScreenBlankCheckpoint = {
+      interruptedAt: now - 30_000,
+      mode: "voice",
+      wasSpeaking: true,
+      partialAssistantSpoken: "When Cascading Routing validates the first response, it checks",
+      lastCompletedAssistant: "Earlier I explained the 4-stage pipeline.",
+      lastUserPrompt: "How does Cascading Routing escalate?",
+      voice: "marin",
+      voiceProfile: "realtime_voice_primary",
+    };
+
+    expect(isCheckpointFresh(cp, now)).toBe(true);
+    expect(isCheckpointFresh({ ...cp, interruptedAt: now - 30 * 60 * 1000 }, now)).toBe(false);
+
+    const instructions = buildVoiceResumeInstructions(cp);
+    expect(instructions).toContain("Do NOT repeat your welcome greeting");
+    expect(instructions).toContain("Cascading Routing");
+    expect(instructions).toContain("When Cascading Routing validates");
+
+    const speech =
+      "First sentence introduces RouteLLM. Second sentence covers real-time push. Third sentence explains failover.";
+    const remaining = computeRemainingSpokenText(speech, 5, 10);
+    expect(remaining).toContain("Second sentence covers real-time push");
+    expect(remaining).toContain("Third sentence explains failover");
+  });
+
+  it("normalizes Firestore Timestamp payloads and aggregate telemetry docs for real-time push", () => {
+    const fakeTs = {
+      toDate: () => new Date("2026-12-16T15:00:00.000Z"),
+    };
+    const normalized = normalizeFirestoreData<{ createdAt: string; nested: { updatedAt: string } }>({
+      createdAt: fakeTs,
+      nested: { updatedAt: { seconds: 1797433200, nanoseconds: 0 } },
+    });
+    expect(normalized.createdAt).toBe("2026-12-16T15:00:00.000Z");
+    expect(typeof normalized.nested.updatedAt).toBe("string");
+
+    const agg = parseAggregateDoc({
+      totalRequests: 10,
+      succeededRequests: 9,
+      totalTokens: 8400,
+      estimatedCostUsd: 0.0125,
+      totalLatencyMs: 6500,
+    });
+    expect(agg.totalRequests).toBe(10);
+    expect(agg.averageLatencyMs).toBe(650);
+    expect(agg.successRate).toBe(0.9);
   });
 });
 

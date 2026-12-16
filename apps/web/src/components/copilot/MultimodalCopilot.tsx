@@ -15,6 +15,8 @@ import {
   Mic,
   MicOff,
   PhoneOff,
+  Play,
+  RefreshCw,
   Send,
   Share2,
   Sparkles,
@@ -25,6 +27,15 @@ import {
 } from "lucide-react";
 import { RouteLLMLogo, RouteLLMMark } from "@/components/RouteLLMLogo";
 import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
+import {
+  ScreenBlankCheckpoint,
+  buildVoiceResumeInstructions,
+  computeRemainingSpokenText,
+  loadCopilotHistory,
+  loadScreenBlankCheckpoint,
+  saveCopilotHistory,
+  saveScreenBlankCheckpoint,
+} from "@/lib/copilot/continuity";
 
 interface CopilotSource {
   id: string;
@@ -180,12 +191,15 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceLevel, setVoiceLevel] = useState(0);
   const [activeVoiceTool, setActiveVoiceTool] = useState<string | null>(null);
+  const [resumeBanner, setResumeBanner] = useState<string | null>(null);
+  const [pendingManualResume, setPendingManualResume] = useState<ScreenBlankCheckpoint | null>(null);
 
-  // Refs for atomic locks, anti-echo gating, Vision bridge & cleanup
+  // Refs for atomic locks, anti-echo gating, Vision bridge, Screen-Blank recovery & cleanup
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsMetaRef = useRef<{ messageId: string; text: string } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
 
@@ -194,6 +208,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
   const localStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const levelRafRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const voiceStartingRef = useRef(false);
   const voiceSessionSeqRef = useRef(0);
@@ -202,15 +217,25 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
   const greetingSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenVoiceItemIdsRef = useRef<Set<string>>(new Set());
   const voiceMutedRef = useRef(false);
+  const voiceStatusRef = useRef(voiceStatus);
+  const playingTtsIdRef = useRef<string | null>(playingTtsId);
+  const userEndedVoiceRef = useRef(false);
+  const inProgressAssistantTranscriptRef = useRef("");
+  const screenBlankCheckpointRef = useRef<ScreenBlankCheckpoint | null>(null);
+  const resumeInFlightRef = useRef(false);
   const attachedImageRef = useRef<AttachedImage | null>(null);
   const messagesRef = useRef<CopilotMessage[]>(messages);
   const autoSpeakRef = useRef(false);
   const voiceRef = useRef(voice);
+  const voiceProfileRef = useRef(voiceProfile);
   const msgCounterRef = useRef(1);
 
   useEffect(() => {
     messagesRef.current = messages;
-  }, [messages]);
+    if (mounted) {
+      saveCopilotHistory(messages);
+    }
+  }, [messages, mounted]);
 
   useEffect(() => {
     attachedImageRef.current = attachedImage;
@@ -225,8 +250,84 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
   }, [voice]);
 
   useEffect(() => {
+    voiceProfileRef.current = voiceProfile;
+  }, [voiceProfile]);
+
+  useEffect(() => {
     voiceMutedRef.current = voiceMuted;
   }, [voiceMuted]);
+
+  useEffect(() => {
+    voiceStatusRef.current = voiceStatus;
+  }, [voiceStatus]);
+
+  useEffect(() => {
+    playingTtsIdRef.current = playingTtsId;
+  }, [playingTtsId]);
+
+  // Screen Wake Lock helpers (keeps screen awake while Copilot is actively talking)
+  const acquireWakeLock = useCallback(async () => {
+    if (typeof navigator === "undefined" || document.visibilityState !== "visible") return;
+    const navWithWakeLock = navigator as Navigator & {
+      wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!navWithWakeLock.wakeLock || wakeLockRef.current) return;
+    try {
+      wakeLockRef.current = await navWithWakeLock.wakeLock.request("screen");
+    } catch {
+      // Unsupported browser or low-battery mode — recovery handler still handles blanking
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    const wl = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (wl) {
+      void wl.release().catch(() => undefined);
+    }
+  }, []);
+
+  const buildCurrentCheckpoint = useCallback(
+    (mode: "voice" | "tts"): ScreenBlankCheckpoint => {
+      const msgs = messagesRef.current;
+      let lastUserPrompt = "";
+      let lastCompletedAssistant = "";
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (!lastUserPrompt && m.role === "user") lastUserPrompt = m.content;
+        if (!lastCompletedAssistant && m.role === "assistant" && m.id !== "welcome-static") {
+          lastCompletedAssistant = m.content;
+        }
+        if (lastUserPrompt && lastCompletedAssistant) break;
+      }
+
+      const audioEl = ttsAudioRef.current;
+      const ttsMeta = ttsMetaRef.current;
+
+      return {
+        interruptedAt: Date.now(),
+        mode,
+        wasSpeaking:
+          mode === "tts"
+            ? Boolean(playingTtsIdRef.current)
+            : voiceStatusRef.current === "speaking" ||
+              inProgressAssistantTranscriptRef.current.trim().length > 0,
+        partialAssistantSpoken: inProgressAssistantTranscriptRef.current.trim(),
+        lastCompletedAssistant,
+        lastUserPrompt,
+        voice: voiceRef.current,
+        voiceProfile: voiceProfileRef.current,
+        ttsMessageId: mode === "tts" ? (ttsMeta?.messageId ?? playingTtsIdRef.current ?? undefined) : undefined,
+        ttsText: mode === "tts" ? ttsMeta?.text : undefined,
+        ttsCurrentTimeSec: mode === "tts" && audioEl ? audioEl.currentTime : undefined,
+        ttsDurationSec:
+          mode === "tts" && audioEl && Number.isFinite(audioEl.duration)
+            ? audioEl.duration
+            : undefined,
+      };
+    },
+    []
+  );
 
   const nextId = (prefix: string) => {
     msgCounterRef.current += 1;
@@ -255,99 +356,130 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
     }
   }, []);
 
-  const stopLiveVoice = useCallback(() => {
-    voiceSessionSeqRef.current += 1;
-    voiceStartingRef.current = false;
-    ungateGreetingMic();
-    setActiveVoiceTool(null);
+  const stopLiveVoice = useCallback(
+    (opts?: { intentional?: boolean }) => {
+      const intentional = opts?.intentional ?? true;
+      if (intentional) {
+        userEndedVoiceRef.current = true;
+        screenBlankCheckpointRef.current = null;
+        saveScreenBlankCheckpoint(null);
+        setPendingManualResume(null);
+        setResumeBanner(null);
+      }
 
-    if (levelRafRef.current !== null) {
-      cancelAnimationFrame(levelRafRef.current);
-      levelRafRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      void audioCtxRef.current.close().catch(() => undefined);
-      audioCtxRef.current = null;
-    }
-    if (dataChannelRef.current) {
-      try {
-        dataChannelRef.current.close();
-      } catch {
-        // ignore
+      voiceSessionSeqRef.current += 1;
+      voiceStartingRef.current = false;
+      ungateGreetingMic();
+      releaseWakeLock();
+      setActiveVoiceTool(null);
+      inProgressAssistantTranscriptRef.current = "";
+
+      if (levelRafRef.current !== null) {
+        cancelAnimationFrame(levelRafRef.current);
+        levelRafRef.current = null;
       }
-      dataChannelRef.current = null;
-    }
-    if (pcRef.current) {
-      try {
-        pcRef.current.close();
-      } catch {
-        // ignore
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => undefined);
+        audioCtxRef.current = null;
       }
-      pcRef.current = null;
-    }
-    if (localStreamRef.current) {
-      for (const track of localStreamRef.current.getTracks()) {
-        track.stop();
+      if (dataChannelRef.current) {
+        try {
+          dataChannelRef.current.close();
+        } catch {
+          // ignore
+        }
+        dataChannelRef.current = null;
       }
-      localStreamRef.current = null;
-    }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = null;
-    }
-    setVoiceLevel(0);
-    setVoiceMuted(false);
-    setVoiceStatus("idle");
-  }, [ungateGreetingMic]);
+      if (pcRef.current) {
+        try {
+          pcRef.current.close();
+        } catch {
+          // ignore
+        }
+        pcRef.current = null;
+      }
+      if (localStreamRef.current) {
+        for (const track of localStreamRef.current.getTracks()) {
+          track.stop();
+        }
+        localStreamRef.current = null;
+      }
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = null;
+      }
+      setVoiceLevel(0);
+      setVoiceMuted(false);
+      setVoiceStatus("idle");
+    },
+    [releaseWakeLock, ungateGreetingMic]
+  );
 
   // Clean up WebRTC & TTS audio on unmount
   useEffect(() => {
     return () => {
-      stopLiveVoice();
+      stopLiveVoice({ intentional: false });
       if (ttsAudioRef.current) {
         ttsAudioRef.current.pause();
         ttsAudioRef.current = null;
       }
+      ttsMetaRef.current = null;
     };
   }, [stopLiveVoice]);
 
-  // Play TTS via POST /api/copilot/tts
-  const speakText = useCallback(async (messageId: string, text: string) => {
-    if (ttsAudioRef.current) {
-      ttsAudioRef.current.pause();
-      ttsAudioRef.current = null;
-    }
-    if (playingTtsId === messageId) {
-      setPlayingTtsId(null);
-      return;
-    }
-    setPlayingTtsId(messageId);
-    try {
-      const res = await fetch("/api/copilot/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, voice: voiceRef.current }),
-      });
-      if (!res.ok) {
-        throw new Error("Unable to synthesize audio.");
+  // Play TTS via POST /api/copilot/tts (with Screen Wake Lock & screen-blank position tracking)
+  const speakText = useCallback(
+    async (messageId: string, text: string, opts?: { forceStart?: boolean }) => {
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current = null;
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      ttsAudioRef.current = audio;
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        setPlayingTtsId((cur) => (cur === messageId ? null : cur));
-      };
-      audio.onerror = () => {
-        URL.revokeObjectURL(url);
+      if (!opts?.forceStart && playingTtsIdRef.current === messageId) {
+        ttsMetaRef.current = null;
         setPlayingTtsId(null);
-      };
-      await audio.play();
-    } catch (err) {
-      setPlayingTtsId(null);
-      setErrorBanner(err instanceof Error ? err.message : "Audio playback failed.");
-    }
-  }, [playingTtsId]);
+        releaseWakeLock();
+        saveScreenBlankCheckpoint(null);
+        return;
+      }
+      ttsMetaRef.current = { messageId, text };
+      setPlayingTtsId(messageId);
+      void acquireWakeLock();
+      try {
+        const res = await fetch("/api/copilot/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, voice: voiceRef.current }),
+        });
+        if (!res.ok) {
+          throw new Error("Unable to synthesize audio.");
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        ttsAudioRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          ttsMetaRef.current = null;
+          setPlayingTtsId((cur) => (cur === messageId ? null : cur));
+          if (voiceStatusRef.current === "idle") {
+            releaseWakeLock();
+          }
+          saveScreenBlankCheckpoint(null);
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          ttsMetaRef.current = null;
+          setPlayingTtsId(null);
+          releaseWakeLock();
+        };
+        await audio.play();
+      } catch (err) {
+        setPlayingTtsId(null);
+        releaseWakeLock();
+        setErrorBanner(err instanceof Error ? err.message : "Audio playback failed.");
+      }
+    },
+    [acquireWakeLock, releaseWakeLock]
+  );
 
   // Send Chat / Vision request via SSE stream to POST /api/copilot/chat
   const sendChatMessage = useCallback(
@@ -616,249 +748,343 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
     []
   );
 
-  // Full-Duplex WebRTC Live Voice Connection with Single-Greeting & Anti-Echo Hardening
-  const startLiveVoice = useCallback(async () => {
-    if (voiceStartingRef.current) return;
-    if (pcRef.current && dataChannelRef.current?.readyState === "open") return;
+  // Full-Duplex WebRTC Live Voice Connection with Single-Greeting, Anti-Echo & Screen-Blank Resume
+  const startLiveVoice = useCallback(
+    async (opts?: { resumeCheckpoint?: ScreenBlankCheckpoint | null }) => {
+      if (voiceStartingRef.current) return;
+      if (pcRef.current && dataChannelRef.current?.readyState === "open") return;
 
-    voiceStartingRef.current = true;
-    const seq = voiceSessionSeqRef.current + 1;
-    voiceSessionSeqRef.current = seq;
-    setErrorBanner(null);
-    setVoiceStatus("connecting");
-
-    try {
-      // 1. Acquire local mic with browser echo cancellation & noise suppression
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      if (voiceSessionSeqRef.current !== seq) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      localStreamRef.current = stream;
-
-      // Temporarily gate local mic during initial 1-sentence welcome greeting (anti-echo!)
-      greetingMicGateRef.current = true;
-      for (const track of stream.getAudioTracks()) {
-        track.enabled = false;
+      const resumeCp = opts?.resumeCheckpoint ?? null;
+      userEndedVoiceRef.current = false;
+      voiceStartingRef.current = true;
+      const seq = voiceSessionSeqRef.current + 1;
+      voiceSessionSeqRef.current = seq;
+      setErrorBanner(null);
+      setPendingManualResume(null);
+      setVoiceStatus("connecting");
+      if (resumeCp) {
+        setResumeBanner("Reconnecting Live Voice and picking up right where we left off...");
       }
 
-      // 2. Mint short-lived ephemeral Realtime client secret (ek_...)
-      const sessRes = await fetch("/api/copilot/realtime/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          voice,
-          profile: voiceProfile,
-          pageContext: pathname || "/",
-        }),
-      });
-      const sessJson = (await sessRes.json()) as {
-        clientSecret?: string;
-        webrtcUrl?: string;
-        model?: string;
-        error?: string;
-      };
-      if (!sessRes.ok || !sessJson.clientSecret || !sessJson.webrtcUrl) {
-        throw new Error(sessJson.error || "Failed to mint Realtime voice session.");
-      }
-      if (voiceSessionSeqRef.current !== seq) return;
+      try {
+        // 1. Acquire local mic with browser echo cancellation & noise suppression
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        if (voiceSessionSeqRef.current !== seq) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        localStreamRef.current = stream;
+        void acquireWakeLock();
 
-      // 3. Create RTCPeerConnection + DataChannel 'oai-events'
-      const pc = new RTCPeerConnection();
-      pcRef.current = pc;
-
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-      pc.ontrack = (event) => {
-        const remoteStream = event.streams[0];
-        if (remoteAudioRef.current && remoteStream) {
-          remoteAudioRef.current.srcObject = remoteStream;
-          void remoteAudioRef.current.play().catch(() => undefined);
+        // Temporarily gate local mic during initial greeting or resume pick-up (anti-echo!)
+        greetingMicGateRef.current = true;
+        for (const track of stream.getAudioTracks()) {
+          track.enabled = false;
         }
 
-        // Reactive Web Audio API AnalyserNode RMS level meter for the Voice Orb
-        try {
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          const actx = new AudioCtx();
-          audioCtxRef.current = actx;
-          const sourceNode = actx.createMediaStreamSource(remoteStream);
-          const analyser = actx.createAnalyser();
-          analyser.fftSize = 256;
-          sourceNode.connect(analyser);
-          const dataArr = new Uint8Array(analyser.frequencyBinCount);
+        // 2. Mint short-lived ephemeral Realtime client secret (ek_...)
+        const sessRes = await fetch("/api/copilot/realtime/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            voice: resumeCp?.voice || voiceRef.current,
+            profile: resumeCp?.voiceProfile || voiceProfileRef.current,
+            pageContext: pathname || "/",
+          }),
+        });
+        const sessJson = (await sessRes.json()) as {
+          clientSecret?: string;
+          webrtcUrl?: string;
+          model?: string;
+          error?: string;
+        };
+        if (!sessRes.ok || !sessJson.clientSecret || !sessJson.webrtcUrl) {
+          throw new Error(sessJson.error || "Failed to mint Realtime voice session.");
+        }
+        if (voiceSessionSeqRef.current !== seq) return;
 
-          const tick = () => {
-            if (voiceSessionSeqRef.current !== seq) return;
-            analyser.getByteTimeDomainData(dataArr);
-            let sumSq = 0;
-            for (let i = 0; i < dataArr.length; i++) {
-              const norm = (dataArr[i] - 128) / 128;
-              sumSq += norm * norm;
-            }
-            const rms = Math.sqrt(sumSq / dataArr.length);
-            setVoiceLevel(Math.min(1, rms * 4.5));
+        // 3. Create RTCPeerConnection + DataChannel 'oai-events'
+        const pc = new RTCPeerConnection();
+        pcRef.current = pc;
+
+        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+        pc.ontrack = (event) => {
+          const remoteStream = event.streams[0];
+          if (remoteAudioRef.current && remoteStream) {
+            remoteAudioRef.current.srcObject = remoteStream;
+            void remoteAudioRef.current.play().catch(() => undefined);
+          }
+
+          // Reactive Web Audio API AnalyserNode RMS level meter for the Voice Orb
+          try {
+            const AudioCtx =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const actx = new AudioCtx();
+            audioCtxRef.current = actx;
+            const sourceNode = actx.createMediaStreamSource(remoteStream);
+            const analyser = actx.createAnalyser();
+            analyser.fftSize = 256;
+            sourceNode.connect(analyser);
+            const dataArr = new Uint8Array(analyser.frequencyBinCount);
+
+            const tick = () => {
+              if (voiceSessionSeqRef.current !== seq) return;
+              analyser.getByteTimeDomainData(dataArr);
+              let sumSq = 0;
+              for (let i = 0; i < dataArr.length; i++) {
+                const norm = (dataArr[i] - 128) / 128;
+                sumSq += norm * norm;
+              }
+              const rms = Math.sqrt(sumSq / dataArr.length);
+              setVoiceLevel(Math.min(1, rms * 4.5));
+              levelRafRef.current = requestAnimationFrame(tick);
+            };
             levelRafRef.current = requestAnimationFrame(tick);
-          };
-          levelRafRef.current = requestAnimationFrame(tick);
-        } catch {
-          // Ignore audio analyser errors on restricted mobile browsers
-        }
-      };
+          } catch {
+            // Ignore audio analyser errors on restricted mobile browsers
+          }
+        };
 
-      const dc = pc.createDataChannel("oai-events");
-      dataChannelRef.current = dc;
-
-      dc.onopen = () => {
-        if (voiceSessionSeqRef.current !== seq) return;
-        setVoiceStatus("connected");
-
-        // Mandatory single-greeting lock + buffer flush + safety timer
-        if (greetingSentSeqRef.current !== seq) {
-          greetingSentSeqRef.current = seq;
-          dc.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
-          dc.send(
-            JSON.stringify({
-              type: "response.create",
-              response: {
-                instructions:
-                  "Deliver a warm, concise single-sentence greeting introducing yourself as RouteLLM AI Copilot and asking how you can help with RouteLLM today.",
-              },
-            })
-          );
-          greetingSafetyTimerRef.current = setTimeout(() => {
-            ungateGreetingMic();
-          }, 5500);
-        }
-      };
-
-      dc.onmessage = (event) => {
-        if (voiceSessionSeqRef.current !== seq) return;
-        try {
-          const msg = JSON.parse(event.data as string) as {
-            type?: string;
-            item_id?: string;
-            transcript?: string;
-            call_id?: string;
-            name?: string;
-            arguments?: string;
-          };
-
-          if (msg.type === "output_audio_buffer.started" || msg.type === "response.audio.delta") {
-            setVoiceStatus("speaking");
-          } else if (
-            msg.type === "output_audio_buffer.stopped" ||
-            msg.type === "response.done"
+        pc.onconnectionstatechange = () => {
+          if (voiceSessionSeqRef.current !== seq) return;
+          if (
+            (pc.connectionState === "disconnected" ||
+              pc.connectionState === "failed" ||
+              pc.connectionState === "closed") &&
+            !userEndedVoiceRef.current
           ) {
-            ungateGreetingMic();
-            setVoiceStatus("listening");
-          } else if (msg.type === "input_audio_buffer.speech_started") {
-            setVoiceStatus("listening");
-          } else if (msg.type === "conversation.item.input_audio_transcription.completed") {
-            const userTranscript = (msg.transcript || "").trim();
-            if (userTranscript) {
-              // If user has an image staged while talking, bridge it through Vision immediately!
-              if (attachedImageRef.current) {
-                const stagedImg = attachedImageRef.current;
-                setAttachedImage(null);
-                attachedImageRef.current = null;
-                void sendChatMessage(userTranscript, {
-                  imageOverride: stagedImg,
-                  bridgeToActiveVoice: true,
-                  source: "vision",
-                });
-              } else {
+            // Preserve interruption checkpoint if OS dropped WebRTC while screen was blanked
+            if (!screenBlankCheckpointRef.current) {
+              const cp = buildCurrentCheckpoint("voice");
+              screenBlankCheckpointRef.current = cp;
+              saveScreenBlankCheckpoint(cp);
+            }
+          }
+        };
+
+        const dc = pc.createDataChannel("oai-events");
+        dataChannelRef.current = dc;
+
+        dc.onopen = () => {
+          if (voiceSessionSeqRef.current !== seq) return;
+          setVoiceStatus("connected");
+
+          // Mandatory single-greeting / resume-continuation lock + buffer flush + safety timer
+          if (greetingSentSeqRef.current !== seq) {
+            greetingSentSeqRef.current = seq;
+            dc.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
+
+            if (resumeCp) {
+              // Hydrate recent conversation memory into the reconnected WebRTC session
+              const recentTurns = messagesRef.current
+                .filter((m) => m.id !== "welcome-static" && m.content.trim().length > 0)
+                .slice(-6);
+              for (const turn of recentTurns) {
+                dc.send(
+                  JSON.stringify({
+                    type: "conversation.item.create",
+                    item: {
+                      type: "message",
+                      role: turn.role,
+                      content: [
+                        {
+                          type: turn.role === "user" ? "input_text" : "text",
+                          text: turn.content.slice(0, 1200),
+                        },
+                      ],
+                    },
+                  })
+                );
+              }
+
+              dc.send(
+                JSON.stringify({
+                  type: "response.create",
+                  response: {
+                    instructions: buildVoiceResumeInstructions(resumeCp),
+                  },
+                })
+              );
+              screenBlankCheckpointRef.current = null;
+              saveScreenBlankCheckpoint(null);
+              setResumeBanner("Welcome back — picking up right where we left off.");
+              window.setTimeout(() => setResumeBanner(null), 5000);
+            } else {
+              dc.send(
+                JSON.stringify({
+                  type: "response.create",
+                  response: {
+                    instructions:
+                      "Deliver a warm, concise single-sentence greeting introducing yourself as RouteLLM AI Copilot and asking how you can help with RouteLLM today.",
+                  },
+                })
+              );
+            }
+
+            greetingSafetyTimerRef.current = setTimeout(() => {
+              ungateGreetingMic();
+            }, 5500);
+          }
+        };
+
+        dc.onmessage = (event) => {
+          if (voiceSessionSeqRef.current !== seq) return;
+          try {
+            const msg = JSON.parse(event.data as string) as {
+              type?: string;
+              item_id?: string;
+              transcript?: string;
+              delta?: string;
+              call_id?: string;
+              name?: string;
+              arguments?: string;
+            };
+
+            if (msg.type === "output_audio_buffer.started" || msg.type === "response.audio.delta") {
+              setVoiceStatus("speaking");
+            } else if (
+              (msg.type === "response.output_audio_transcript.delta" ||
+                msg.type === "response.audio_transcript.delta") &&
+              typeof msg.delta === "string"
+            ) {
+              inProgressAssistantTranscriptRef.current += msg.delta;
+              setVoiceStatus("speaking");
+            } else if (
+              msg.type === "output_audio_buffer.stopped" ||
+              msg.type === "response.done"
+            ) {
+              ungateGreetingMic();
+              setVoiceStatus("listening");
+            } else if (msg.type === "input_audio_buffer.speech_started") {
+              inProgressAssistantTranscriptRef.current = "";
+              setVoiceStatus("listening");
+            } else if (msg.type === "conversation.item.input_audio_transcription.completed") {
+              const userTranscript = (msg.transcript || "").trim();
+              if (userTranscript) {
+                // If user has an image staged while talking, bridge it through Vision immediately!
+                if (attachedImageRef.current) {
+                  const stagedImg = attachedImageRef.current;
+                  setAttachedImage(null);
+                  attachedImageRef.current = null;
+                  void sendChatMessage(userTranscript, {
+                    imageOverride: stagedImg,
+                    bridgeToActiveVoice: true,
+                    source: "vision",
+                  });
+                } else {
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: nextId("vusr"),
+                      role: "user",
+                      content: userTranscript,
+                      source: "voice",
+                    },
+                  ]);
+                }
+              }
+            } else if (
+              msg.type === "response.output_audio_transcript.done" ||
+              msg.type === "response.audio_transcript.done"
+            ) {
+              const itemId = msg.item_id || "";
+              const transcript = (msg.transcript || "").trim();
+              inProgressAssistantTranscriptRef.current = "";
+              if (transcript && (!itemId || !seenVoiceItemIdsRef.current.has(itemId))) {
+                if (itemId) seenVoiceItemIdsRef.current.add(itemId);
                 setMessages((prev) => [
                   ...prev,
                   {
-                    id: nextId("vusr"),
-                    role: "user",
-                    content: userTranscript,
+                    id: nextId("vasst"),
+                    role: "assistant",
+                    content: transcript,
                     source: "voice",
                   },
                 ]);
               }
+            } else if (
+              msg.type === "response.function_call_arguments.done" &&
+              msg.call_id &&
+              msg.name
+            ) {
+              void handleRealtimeFunctionCall(msg.call_id, msg.name, msg.arguments || "{}");
             }
-          } else if (
-            msg.type === "response.output_audio_transcript.done" ||
-            msg.type === "response.audio_transcript.done"
-          ) {
-            const itemId = msg.item_id || "";
-            const transcript = (msg.transcript || "").trim();
-            if (transcript && (!itemId || !seenVoiceItemIdsRef.current.has(itemId))) {
-              if (itemId) seenVoiceItemIdsRef.current.add(itemId);
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: nextId("vasst"),
-                  role: "assistant",
-                  content: transcript,
-                  source: "voice",
-                },
-              ]);
-            }
-          } else if (
-            msg.type === "response.function_call_arguments.done" &&
-            msg.call_id &&
-            msg.name
-          ) {
-            void handleRealtimeFunctionCall(msg.call_id, msg.name, msg.arguments || "{}");
+          } catch {
+            // ignore malformed frames
           }
-        } catch {
-          // ignore malformed frames
+        };
+
+        dc.onclose = () => {
+          if (voiceSessionSeqRef.current === seq) {
+            if (!userEndedVoiceRef.current && !screenBlankCheckpointRef.current) {
+              const cp = buildCurrentCheckpoint("voice");
+              screenBlankCheckpointRef.current = cp;
+              saveScreenBlankCheckpoint(cp);
+            }
+            stopLiveVoice({ intentional: false });
+          }
+        };
+
+        // 4. SDP Offer/Answer exchange directly with OpenAI Realtime WebRTC endpoint
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        const sdpRes = await fetch(sessJson.webrtcUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${sessJson.clientSecret}`,
+            "Content-Type": "application/sdp",
+          },
+          body: offer.sdp,
+        });
+
+        if (!sdpRes.ok) {
+          const sdpErr = await sdpRes.text();
+          throw new Error(
+            `Realtime WebRTC handshake failed (${sdpRes.status}): ${sdpErr.slice(0, 180)}`
+          );
         }
-      };
+        if (voiceSessionSeqRef.current !== seq) return;
 
-      dc.onclose = () => {
-        if (voiceSessionSeqRef.current === seq) {
-          stopLiveVoice();
+        const answerSdp = await sdpRes.text();
+        await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      } catch (err) {
+        stopLiveVoice({ intentional: false });
+        if (resumeCp) {
+          // Mobile browsers may require a fresh tap after screen wake to re-open mic/audio
+          setPendingManualResume(resumeCp);
+          setResumeBanner(
+            "Screen woke up — tap Resume to pick up your voice conversation right where we left off."
+          );
+          setVoiceStatus("idle");
+        } else {
+          setVoiceStatus("error");
+          setErrorBanner(
+            err instanceof Error ? err.message : "Could not connect to Live Voice."
+          );
         }
-      };
-
-      // 4. SDP Offer/Answer exchange directly with OpenAI Realtime WebRTC endpoint
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const sdpRes = await fetch(sessJson.webrtcUrl, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${sessJson.clientSecret}`,
-          "Content-Type": "application/sdp",
-        },
-        body: offer.sdp,
-      });
-
-      if (!sdpRes.ok) {
-        const sdpErr = await sdpRes.text();
-        throw new Error(`Realtime WebRTC handshake failed (${sdpRes.status}): ${sdpErr.slice(0, 180)}`);
+      } finally {
+        voiceStartingRef.current = false;
       }
-      if (voiceSessionSeqRef.current !== seq) return;
-
-      const answerSdp = await sdpRes.text();
-      await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
-    } catch (err) {
-      stopLiveVoice();
-      setVoiceStatus("error");
-      setErrorBanner(
-        err instanceof Error ? err.message : "Could not connect to Live Voice."
-      );
-    } finally {
-      voiceStartingRef.current = false;
-    }
-  }, [
-    handleRealtimeFunctionCall,
-    pathname,
-    sendChatMessage,
-    stopLiveVoice,
-    ungateGreetingMic,
-    voice,
-    voiceProfile,
-  ]);
+    },
+    [
+      acquireWakeLock,
+      buildCurrentCheckpoint,
+      handleRealtimeFunctionCall,
+      pathname,
+      sendChatMessage,
+      stopLiveVoice,
+      ungateGreetingMic,
+    ]
+  );
 
   const toggleVoiceMute = useCallback(() => {
     ungateGreetingMic();
@@ -883,10 +1109,209 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
     }
   }, [ungateGreetingMic]);
 
-  // Client mount + deep-link hydration (?copilot=open / ?copilot=voice)
+  // Resume interrupted Live Voice or TTS seamlessly when screen wakes up
+  const resumeFromCheckpoint = useCallback(
+    async (cp: ScreenBlankCheckpoint, fromUserGesture = false) => {
+      if (resumeInFlightRef.current) return;
+      resumeInFlightRef.current = true;
+      try {
+        if (cp.mode === "tts") {
+          const audioEl = ttsAudioRef.current;
+          if (audioEl && !audioEl.ended && audioEl.readyState >= 2) {
+            try {
+              await audioEl.play();
+              screenBlankCheckpointRef.current = null;
+              saveScreenBlankCheckpoint(null);
+              setPendingManualResume(null);
+              setResumeBanner("Resumed audio right where we left off.");
+              window.setTimeout(() => setResumeBanner(null), 4000);
+              void acquireWakeLock();
+              return;
+            } catch {
+              // Browser requires a tap gesture after wake
+              if (!fromUserGesture) {
+                setPendingManualResume(cp);
+                setResumeBanner("Screen woke up — tap Resume to continue speaking where we left off.");
+                return;
+              }
+            }
+          }
+          if (cp.ttsText && cp.ttsMessageId) {
+            const remaining = computeRemainingSpokenText(
+              cp.ttsText,
+              cp.ttsCurrentTimeSec ?? 0,
+              cp.ttsDurationSec ?? 0
+            );
+            if (remaining) {
+              setPendingManualResume(null);
+              screenBlankCheckpointRef.current = null;
+              saveScreenBlankCheckpoint(null);
+              setResumeBanner("Picking up right where we left off...");
+              window.setTimeout(() => setResumeBanner(null), 4000);
+              await speakText(cp.ttsMessageId, remaining, { forceStart: true });
+              return;
+            }
+          }
+          saveScreenBlankCheckpoint(null);
+          return;
+        }
+
+        // Mode === "voice"
+        const dc = dataChannelRef.current;
+        const pc = pcRef.current;
+        const channelHealthy =
+          dc &&
+          dc.readyState === "open" &&
+          pc &&
+          pc.connectionState !== "failed" &&
+          pc.connectionState !== "closed";
+
+        if (channelHealthy) {
+          // WebRTC connection survived screen sleep! Restore AudioContext & remote playback first
+          if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
+            await audioCtxRef.current.resume().catch(() => undefined);
+          }
+          if (remoteAudioRef.current) {
+            await remoteAudioRef.current.play().catch(() => undefined);
+          }
+          void acquireWakeLock();
+
+          if (cp.wasSpeaking) {
+            // Seamlessly finish interrupted utterance without repeating initial greeting
+            dc.send(JSON.stringify({ type: "response.cancel" }));
+            dc.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
+            dc.send(
+              JSON.stringify({
+                type: "response.create",
+                response: {
+                  instructions: buildVoiceResumeInstructions(cp),
+                },
+              })
+            );
+            setResumeBanner("Welcome back — picking up right where we left off.");
+          } else {
+            setResumeBanner("Live Voice re-activated.");
+          }
+          screenBlankCheckpointRef.current = null;
+          saveScreenBlankCheckpoint(null);
+          setPendingManualResume(null);
+          window.setTimeout(() => setResumeBanner(null), 4500);
+          return;
+        }
+
+        // WebRTC dropped while screen was blank — auto-reconnect with full memory & exact continuation
+        setIsOpen(true);
+        setActiveTab("voice");
+        await startLiveVoice({ resumeCheckpoint: cp });
+      } finally {
+        resumeInFlightRef.current = false;
+      }
+    },
+    [acquireWakeLock, speakText, startLiveVoice]
+  );
+
+  // Screen Blank / Sleep / Wake lifecycle listener (visibilitychange + pagehide + pageshow + focus)
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+
+    const captureIfActive = () => {
+      const voiceActive =
+        !userEndedVoiceRef.current &&
+        (voiceStatusRef.current === "connected" ||
+          voiceStatusRef.current === "listening" ||
+          voiceStatusRef.current === "speaking" ||
+          voiceStatusRef.current === "connecting" ||
+          dataChannelRef.current?.readyState === "open");
+
+      if (voiceActive) {
+        const cp = buildCurrentCheckpoint("voice");
+        screenBlankCheckpointRef.current = cp;
+        saveScreenBlankCheckpoint(cp);
+        releaseWakeLock();
+        return;
+      }
+
+      if (playingTtsIdRef.current && ttsMetaRef.current) {
+        const cp = buildCurrentCheckpoint("tts");
+        screenBlankCheckpointRef.current = cp;
+        saveScreenBlankCheckpoint(cp);
+        releaseWakeLock();
+      }
+    };
+
+    const handleWake = () => {
+      if (document.visibilityState !== "visible") return;
+      const cp = screenBlankCheckpointRef.current ?? loadScreenBlankCheckpoint();
+      if (!cp) {
+        // Re-acquire wake lock if Live Voice or TTS is still actively running
+        if (
+          voiceStatusRef.current === "connected" ||
+          voiceStatusRef.current === "listening" ||
+          voiceStatusRef.current === "speaking" ||
+          Boolean(playingTtsIdRef.current)
+        ) {
+          void acquireWakeLock();
+          if (audioCtxRef.current?.state === "suspended") {
+            void audioCtxRef.current.resume().catch(() => undefined);
+          }
+          if (remoteAudioRef.current?.paused && remoteAudioRef.current.srcObject) {
+            void remoteAudioRef.current.play().catch(() => undefined);
+          }
+        }
+        return;
+      }
+      // Small grace delay lets OS restore network & audio hardware after screen unlock
+      window.setTimeout(() => {
+        if (document.visibilityState === "visible") {
+          void resumeFromCheckpoint(cp, false);
+        }
+      }, 350);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        captureIfActive();
+      } else if (document.visibilityState === "visible") {
+        handleWake();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", captureIfActive);
+    window.addEventListener("pageshow", handleWake);
+    window.addEventListener("focus", handleWake);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", captureIfActive);
+      window.removeEventListener("pageshow", handleWake);
+      window.removeEventListener("focus", handleWake);
+    };
+  }, [acquireWakeLock, buildCurrentCheckpoint, releaseWakeLock, resumeFromCheckpoint]);
+
+  // Client mount + restore persisted conversation history & interrupted screen-blank checkpoint
   useEffect(() => {
     setMounted(true);
     try {
+      const savedTurns = loadCopilotHistory();
+      if (savedTurns.length > 0) {
+        setMessages([INITIAL_WELCOME_MESSAGE, ...savedTurns]);
+      }
+
+      const savedCp = loadScreenBlankCheckpoint();
+      if (savedCp) {
+        setIsOpen(true);
+        if (savedCp.mode === "voice") {
+          setActiveTab("voice");
+          setVoice(savedCp.voice || "marin");
+          setVoiceProfile(savedCp.voiceProfile || "realtime_voice_primary");
+        }
+        setPendingManualResume(savedCp);
+        setResumeBanner(
+          "Your previous Copilot conversation was paused when the screen went blank. Tap Resume to pick up right where we left off."
+        );
+      }
+
       const params = new URLSearchParams(window.location.search);
       const q = params.get("copilot");
       if (q === "open") {
@@ -1211,6 +1636,40 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
         </button>
       </div>
 
+      {resumeBanner && (
+        <div className="mx-4 mt-3 p-3 rounded-xl bg-blue-50 dark:bg-cyan-500/10 border border-blue-200 dark:border-cyan-400/35 text-blue-900 dark:text-cyan-200 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <RefreshCw className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
+            <span>{resumeBanner}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {pendingManualResume && (
+              <button
+                type="button"
+                onClick={() => void resumeFromCheckpoint(pendingManualResume, true)}
+                className="keep-white px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <Play className="w-3 h-3" />
+                Resume
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setResumeBanner(null);
+                setPendingManualResume(null);
+                screenBlankCheckpointRef.current = null;
+                saveScreenBlankCheckpoint(null);
+              }}
+              className="p-0.5 text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              aria-label="Dismiss resume notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {errorBanner && (
         <div className="mx-4 mt-3 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2 shrink-0">
           <span>{errorBanner}</span>
@@ -1362,7 +1821,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
 
                 <button
                   type="button"
-                  onClick={stopLiveVoice}
+                  onClick={() => stopLiveVoice({ intentional: true })}
                   className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <PhoneOff className="w-3.5 h-3.5" />

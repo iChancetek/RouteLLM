@@ -257,3 +257,106 @@ def test_economical_openai_selection_and_multiple_platform_request_attribution()
         assert c.get("/v1/requests", headers=hb).json() == []
         assert c.get("/v1/applications", headers=hb).json() == []
 
+
+def test_responses_api_flat_tools_vision_and_healthy_connection_priority(monkeypatch):
+    """External Copilots (like ichancetek.com) calling /v1/responses with flat tools + input_image
+    must succeed and always prefer healthy connections over unhealthy duplicates."""
+    from app.domain.providers import CanonicalResponse, CanonicalUsage, ModelFamily
+    from app.providers.openai_compat import OpenAICompatibleAdapter
+
+    repo = InMemoryRouteLLMRepository()
+    app = create_app(
+        repository=repo,
+        token_verifier=_verifier,
+        secret_store=LocalEncryptedSecretStore("ent-resp-vault"),
+        adapter_factory=ProviderAdapterFactory(),
+        circuit_breakers=CircuitBreakerRegistry(),
+        settings=Settings(environment="test", api_key_pepper="ent-resp-pepper"),
+    )
+
+    with TestClient(app) as c:
+        alice_tid = c.post(
+            "/v1/tenants/bootstrap", headers={"Authorization": "Bearer tok-alice"}
+        ).json()["personalTenant"]["tenantId"]
+        ha = {"Authorization": "Bearer tok-alice", "X-Tenant-Id": alice_tid}
+        used_conn_ids: List[str] = []
+
+        # Create an unhealthy OpenAI connection first (same priority 100) AND a healthy one second
+        bad_conn = c.post(
+            "/v1/providers",
+            headers=ha,
+            json={
+                "name": "OpenAI Broken",
+                "servingProvider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-bad-key",
+                "priority": 100,
+            },
+        ).json()
+        good_conn = c.post(
+            "/v1/providers",
+            headers=ha,
+            json={
+                "name": "OpenAI Healthy",
+                "servingProvider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-good-key",
+                "priority": 100,
+            },
+        ).json()
+
+        # Mark first connection unhealthy, second healthy
+        repo.update_provider_connection(
+            alice_tid, "uid_ent_alice", bad_conn["connectionId"], {"health_status": "unhealthy"}
+        )
+        repo.update_provider_connection(
+            alice_tid, "uid_ent_alice", good_conn["connectionId"], {"health_status": "healthy"}
+        )
+
+        async def fake_invoke(self, connection, secret, request):
+            used_conn_ids.append(connection.connection_id)
+            return CanonicalResponse(
+                id="resp_ok",
+                model=request.model,
+                serving_provider=connection.serving_provider,
+                model_family=ModelFamily.OPENAI,
+                content="Responses API OK",
+                usage=CanonicalUsage(input_tokens=45, output_tokens=15, total_tokens=60),
+                latency_ms=110.0,
+            )
+
+        monkeypatch.setattr(OpenAICompatibleAdapter, "invoke", fake_invoke)
+
+        # Call /v1/responses with flat Responses API tool definition + input_image + explicit model
+        resp = c.post(
+            "/v1/responses",
+            headers=ha,
+            json={
+                "model": "gpt-5.4-mini",
+                "instructions": "Be concise.",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": "Inspect this screenshot"},
+                            {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                        ],
+                    }
+                ],
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "search_platform_knowledge",
+                        "description": "Search RouteLLM knowledge",
+                        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["output_text"] == "Responses API OK"
+        # Must route to the HEALTHY connection, not the unhealthy duplicate!
+        assert used_conn_ids == [good_conn["connectionId"]]
+
+

@@ -237,19 +237,36 @@ def translate_responses_request(
                             else str(img_val)
                         )
                         if img_url:
-                            parts.append(CanonicalContentPart(type="image_url", image_url=img_url))
+                            parts.append(CanonicalContentPart(type="image_url", url=img_url))
                     elif p.get("text"):
                         parts.append(CanonicalContentPart(type="text", text=str(p["text"])))
                 messages.append(CanonicalMessage(role=role, content=parts or ""))
 
-    tools = [
-        CanonicalToolDefinition(
-            name=t.function.name,
-            description=t.function.description,
-            parameters=t.function.parameters,
-        )
-        for t in (req.tools or [])
-    ]
+    tools: List[CanonicalToolDefinition] = []
+    for raw_t in (req.tools or []):
+        if not isinstance(raw_t, dict):
+            continue
+        # Support both Chat Completions nested {type:"function", function:{name,...}}
+        # and OpenAI Responses API flat {type:"function", name, description, parameters}
+        if isinstance(raw_t.get("function"), dict):
+            fn = raw_t["function"]
+            fn_name = str(fn.get("name") or "").strip()
+            if fn_name:
+                tools.append(
+                    CanonicalToolDefinition(
+                        name=fn_name,
+                        description=fn.get("description"),
+                        parameters=fn.get("parameters") or {},
+                    )
+                )
+        elif raw_t.get("type") == "function" and raw_t.get("name"):
+            tools.append(
+                CanonicalToolDefinition(
+                    name=str(raw_t["name"]).strip(),
+                    description=raw_t.get("description"),
+                    parameters=raw_t.get("parameters") or {},
+                )
+            )
 
     resp_fmt = None
     if isinstance(req.text, dict) and isinstance(req.text.get("format"), dict):
@@ -490,28 +507,49 @@ class UnifiedGatewayService:
                     if mapped:
                         synth_conns = [c for c in enabled_connections if c.serving_provider == mapped]
 
-                synth_conns.sort(key=lambda c: c.priority)
-                if synth_conns:
-                    c0 = synth_conns[0]
+                # Prefer healthy connections over degraded/unknown/unhealthy when synthesizing
+                # direct-mode candidates (prevents picking a broken duplicate OpenAI connection!).
+                health_rank = {"healthy": 0, "degraded": 1, "unknown": 2, "unhealthy": 3}
+
+                def _health_str(conn: ProviderConnectionRecord) -> str:
+                    return (
+                        conn.health_status.value
+                        if hasattr(conn.health_status, "value")
+                        else str(conn.health_status)
+                    )
+
+                healthy_or_ok = [
+                    c for c in synth_conns if _health_str(c) != "unhealthy"
+                ]
+                ordered_synth = healthy_or_ok or synth_conns
+                ordered_synth.sort(
+                    key=lambda c: (health_rank.get(_health_str(c), 2), c.priority)
+                )
+                if ordered_synth:
                     is_embed = "embed" in model_id.lower()
-                    models = list(models) + [
-                        ModelRegistryEntry(
-                            entryId=f"direct__{c0.connection_id}__{model_id}",
-                            tenantId=principal.tenant_id,
-                            connectionId=c0.connection_id,
-                            connectionName=c0.name,
-                            servingProvider=c0.serving_provider,
-                            endpointUrl=c0.base_url,
-                            modelId=model_id,
-                            displayName=model_id,
-                            modelFamily=infer_model_family(model_id, c0.serving_provider),
-                            enabled=True,
-                            modalities=["embedding"] if is_embed else ["text"],
-                            supportsStreaming=not is_embed,
-                            supportsEmbeddings=is_embed,
-                            region=c0.region,
+                    synthesized_direct: List[ModelRegistryEntry] = []
+                    for cand_c in ordered_synth:
+                        synthesized_direct.append(
+                            ModelRegistryEntry(
+                                entryId=f"direct__{cand_c.connection_id}__{model_id}",
+                                tenantId=principal.tenant_id,
+                                connectionId=cand_c.connection_id,
+                                connectionName=cand_c.name,
+                                servingProvider=cand_c.serving_provider,
+                                endpointUrl=cand_c.base_url,
+                                modelId=model_id,
+                                displayName=model_id,
+                                modelFamily=infer_model_family(model_id, cand_c.serving_provider),
+                                enabled=True,
+                                modalities=["embedding"] if is_embed else ["text", "image"],
+                                supportsStreaming=not is_embed,
+                                supportsVision=not is_embed,
+                                supportsTools=not is_embed,
+                                supportsEmbeddings=is_embed,
+                                region=cand_c.region,
+                            )
                         )
-                    ]
+                    models = list(models) + synthesized_direct
 
         return self._router.plan_route(
             principal=effective_principal,

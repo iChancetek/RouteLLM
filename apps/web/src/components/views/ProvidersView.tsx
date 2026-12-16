@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   detectProviderUrlMismatch,
   sanitizeProviderApiKey,
@@ -93,6 +94,17 @@ export function ProvidersView() {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTenantId]);
+
+  useEffect(() => {
+    if (!activeTenantId) return;
+    return subscribeTenantRealtimeTelemetry(activeTenantId, {
+      usageLimit: 500,
+      onUsage: (items) => setUsageRecords(items),
+      onProviders: (items) => setConnections(items),
+      onApplications: (items) => setApplications(items),
+      onApiKeys: (items) => setApiKeys(items),
+    });
   }, [activeTenantId]);
 
   const trafficAnalytics = useMemo(

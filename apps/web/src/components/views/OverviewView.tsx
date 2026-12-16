@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   AgentRecord,
   ApiKeyRecord,
@@ -111,6 +112,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [livePolling, setLivePolling] = useState(true);
+  const [realtimeMode, setRealtimeMode] = useState<"live_push" | "fallback">("fallback");
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string>("");
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -185,16 +187,95 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     void load(false);
   }, [load]);
 
-  // Real-time live polling every 8 seconds when enabled
+  // True sub-second real-time push via Firebase Cloud Firestore onSnapshot WebSockets
   useEffect(() => {
     if (!livePolling || !activeTenantId) return;
+
+    const markTime = () =>
+      setLastSyncedLabel(
+        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      );
+
+    const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
+      usageLimit: 250,
+      onStatusChange: (status) => setRealtimeMode(status),
+      onLiveEvent: () => markTime(),
+      onAggregate: (agg) => {
+        setMetrics((prev) =>
+          prev
+            ? {
+                ...prev,
+                totalRequests: agg.totalRequests,
+                totalTokens: agg.totalTokens,
+                estimatedCostUsd: agg.estimatedCostUsd,
+                actualCostUsd: agg.actualCostUsd ?? prev.actualCostUsd,
+                averageLatencyMs: agg.averageLatencyMs,
+                successRate: agg.successRate,
+              }
+            : prev
+        );
+      },
+      onUsage: (items) => {
+        setUsage(items);
+      },
+      onProviders: (items) => {
+        setProviders(items);
+        setMetrics((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeProviders: items.filter((p) => p.enabled).length,
+              }
+            : prev
+        );
+      },
+      onApplications: (items) => {
+        setApplications(items);
+        setMetrics((prev) =>
+          prev
+            ? {
+                ...prev,
+                applicationsCount: items.length,
+              }
+            : prev
+        );
+      },
+      onApiKeys: (items) => {
+        setApiKeys(items);
+        setMetrics((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeApiKeysCount: items.filter((k) => k.status === "active").length,
+              }
+            : prev
+        );
+      },
+    });
+
+    // Immediate sync on tab return / focus + lightweight backup refresh (never requires manual reload)
+    const onWakeSync = () => {
+      if (document.visibilityState === "visible") {
+        void load(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onWakeSync);
+    window.addEventListener("focus", onWakeSync);
+
+    const backupMs = realtimeMode === "live_push" ? 15000 : 3500;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void load(true);
       }
-    }, 8000);
-    return () => window.clearInterval(id);
-  }, [livePolling, activeTenantId, load]);
+    }, backupMs);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onWakeSync);
+      window.removeEventListener("focus", onWakeSync);
+      window.clearInterval(id);
+    };
+  }, [livePolling, activeTenantId, load, realtimeMode]);
 
   function copyText(id: string, value: string) {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -885,7 +966,11 @@ resp = client.chat.completions.create(
                   livePolling ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
                 }`}
               />
-              {livePolling ? "LIVE · 8s" : "PAUSED"}
+              {!livePolling
+                ? "PAUSED"
+                : realtimeMode === "live_push"
+                  ? "REAL-TIME · LIVE PUSH"
+                  : "LIVE · 3.5s"}
               {livePolling ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
             </button>
             {lastSyncedLabel && (

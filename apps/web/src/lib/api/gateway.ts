@@ -185,8 +185,18 @@ export const gatewayApi = {
       tenantId,
     });
   },
-  listApplications(token: string, tenantId: string, limit = 200) {
-    return request<ApplicationRecord[]>(`/v1/applications?limit=${limit}`, { token, tenantId });
+  async listApplications(token: string, tenantId: string, limit = 200) {
+    try {
+      return await request<ApplicationRecord[]>(`/v1/applications?limit=${limit}`, {
+        token,
+        tenantId,
+      });
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 422 && limit > 100) {
+        return request<ApplicationRecord[]>("/v1/applications?limit=100", { token, tenantId });
+      }
+      throw err;
+    }
   },
   createApplication(
     token: string,
@@ -506,11 +516,28 @@ export const gatewayApi = {
       }
     }
   },
-  listUsage(token: string, tenantId: string, limit = 250) {
-    return request<UsageMeteringRecord[]>(`/v1/usage?limit=${limit}`, { token, tenantId });
+  async listUsage(token: string, tenantId: string, limit = 250) {
+    try {
+      return await request<UsageMeteringRecord[]>(`/v1/usage?limit=${limit}`, { token, tenantId });
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 422 && limit > 100) {
+        return request<UsageMeteringRecord[]>("/v1/usage?limit=100", { token, tenantId });
+      }
+      throw err;
+    }
   },
-  listRequestTraces(token: string, tenantId: string, limit = 200) {
-    return request<RequestTraceRecord[]>(`/v1/requests?limit=${limit}`, { token, tenantId });
+  async listRequestTraces(token: string, tenantId: string, limit = 200) {
+    try {
+      return await request<RequestTraceRecord[]>(`/v1/requests?limit=${limit}`, {
+        token,
+        tenantId,
+      });
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 422 && limit > 100) {
+        return request<RequestTraceRecord[]>("/v1/requests?limit=100", { token, tenantId });
+      }
+      throw err;
+    }
   },
   getRequestTrace(token: string, tenantId: string, requestId: string) {
     return request<RequestTraceRecord>(`/v1/requests/${requestId}`, { token, tenantId });

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   ApiKeyRecord,
   ApplicationRecord,
@@ -98,6 +99,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
 
   // Live Gateway Activity Feed Filters (Section 3B)
   const [feedPaused, setFeedPaused] = useState(false);
+  const [realtimeMode, setRealtimeMode] = useState<"live_push" | "fallback">("fallback");
+  const [lastLiveTick, setLastLiveTick] = useState<string>("");
   const [filterProvider, setFilterProvider] = useState("");
   const [filterModel, setFilterModel] = useState("");
   const [filterPlatform, setFilterPlatform] = useState("");
@@ -151,15 +154,60 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     void load(false);
   }, [load]);
 
+  // True sub-second Firestore real-time push for 8-Stage Lifecycle & Live Activity Feed
   useEffect(() => {
     if (feedPaused || !activeTenantId) return;
+
+    const markTick = () =>
+      setLastLiveTick(
+        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      );
+
+    const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
+      usageLimit: 250,
+      requestsLimit: 200,
+      onStatusChange: (status) => setRealtimeMode(status),
+      onLiveEvent: () => markTick(),
+      onUsage: (items) => setUsageList(items),
+      onRequests: (items) => {
+        setRequestTraces(items);
+        if (items.length > 0 && !running) {
+          setSelectedTrace((prev) => {
+            // Auto-advance selected trace to the newest incoming request unless user is inspecting an older specific one
+            if (!prev || prev.requestId === items[0].requestId || items[0].createdAt > prev.createdAt) {
+              return items[0];
+            }
+            return prev;
+          });
+        }
+      },
+      onProviders: (items) => setProviders(items),
+      onApplications: (items) => setApplications(items),
+      onApiKeys: (items) => setApiKeys(items),
+    });
+
+    const onWake = () => {
+      if (document.visibilityState === "visible" && !running) {
+        void load(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+
+    const backupMs = realtimeMode === "live_push" ? 15000 : 3500;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible" && !running) {
         void load(true);
       }
-    }, 8000);
-    return () => window.clearInterval(id);
-  }, [feedPaused, activeTenantId, running, load]);
+    }, backupMs);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+      window.clearInterval(id);
+    };
+  }, [feedPaused, activeTenantId, running, load, realtimeMode]);
 
   function copyValue(id: string, value: string) {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -542,7 +590,11 @@ const res = await client.chatCompletions({
                   !feedPaused ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
                 }`}
               />
-              {!feedPaused ? "LIVE FEED · 8s" : "FEED PAUSED"}
+              {feedPaused
+                ? "FEED PAUSED"
+                : realtimeMode === "live_push"
+                  ? `REAL-TIME PUSH${lastLiveTick ? ` · ${lastLiveTick}` : ""}`
+                  : "LIVE FEED · 3.5s"}
               {!feedPaused ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             </button>
           </div>

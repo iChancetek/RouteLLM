@@ -137,7 +137,7 @@ class ResponsesCreateRequest(BaseModel):
     instructions: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     max_output_tokens: Optional[int] = Field(default=None, ge=1)
-    tools: Optional[List[OpenAITool]] = None
+    tools: Optional[List[Dict[str, Any]]] = None
     text: Optional[Dict[str, Any]] = None
     stream: bool = False
     routing_profile: Optional[RoutingProfile] = None
