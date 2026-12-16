@@ -22,6 +22,7 @@ from app.domain.routing import (
     RoutingPolicyRecord,
 )
 
+from app.providers.openai_compat import classify_non_chat_model_modality
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.intelligence import estimate_input_tokens
 
@@ -185,11 +186,30 @@ def evaluate_policy_eligibility(
             if not (model.supports_embeddings is True or "embedding" in model.modalities):
                 reasons.append("missing_embedding_capability")
         else:
-            # Do not route chat requests to embedding-only models
+            # Do not route chat requests to embedding-only or non-chat models (TTS, STT, image/video gen, legacy completions, realtime)
+            non_chat = classify_non_chat_model_modality(model.model_id)
             if model.modalities == ["embedding"] or (
                 model.supports_embeddings is True and model.supports_streaming is False
             ):
                 reasons.append("embedding_only_model_ineligible_for_chat")
+            elif non_chat is not None or (
+                model.modalities
+                and "text" not in model.modalities
+                and any(
+                    m in model.modalities
+                    for m in (
+                        "audio_tts",
+                        "audio_stt",
+                        "audio_realtime",
+                        "image_generation",
+                        "video_generation",
+                        "moderation",
+                        "completions_legacy",
+                        "responses_only",
+                    )
+                )
+            ):
+                reasons.append("non_chat_model_ineligible_for_chat")
 
         if requirements.requires_tools and model.supports_tools is False:
             reasons.append("missing_tool_calling_capability")

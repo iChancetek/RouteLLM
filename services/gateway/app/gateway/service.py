@@ -59,6 +59,7 @@ from app.observability.telemetry import (
     start_genai_span,
     telemetry_ttl_timestamp,
 )
+from app.providers.openai_compat import classify_non_chat_model_modality
 from app.providers.presets import infer_model_family
 from app.providers.registry import ProviderAdapterFactory
 from app.repositories.base import RouteLLMRepository
@@ -66,6 +67,19 @@ from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.engine import IntelligentRoutingEngine, RoutingPlan
 
 _SERVING_PROVIDER_VALUES = {p.value for p in ServingProvider}
+
+# Verified baseline chat models used ONLY when a tenant has enabled a provider
+# connection and invokes `model="auto"` before running model discovery (`models: 0`).
+# Pricing provenance stays strictly UNKNOWN (zero fabricated prices).
+_AUTO_BOOTSTRAP_CHAT_MODELS: Dict[ServingProvider, List[str]] = {
+    ServingProvider.OPENAI: ["gpt-4o-mini", "gpt-4o"],
+    ServingProvider.ANTHROPIC: ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+    ServingProvider.GEMINI: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    ServingProvider.DEEPSEEK: ["deepseek-chat"],
+    ServingProvider.MOONSHOT: ["moonshot-v1-8k"],
+    ServingProvider.ZHIPU: ["glm-4-plus"],
+    ServingProvider.GROQ: ["llama-3.3-70b-versatile"],
+}
 
 
 def parse_model_selector(
@@ -399,6 +413,46 @@ class UnifiedGatewayService:
         parsed_provider, model_id = parse_model_selector(
             effective_model, explicit_serving_provider
         )
+
+        # In Auto Mode, if an enabled commercial provider has zero chat models discovered yet
+        # (e.g. a customer just connected OpenAI and immediately ran `Verify Live` before clicking
+        # Discover Models), synthesize safe baseline chat candidates so Auto Mode works out of the box.
+        if auto_mode and not require_embedding:
+            existing_chat_conns = {
+                m.connection_id
+                for m in models
+                if m.enabled and classify_non_chat_model_modality(m.model_id) is None
+            }
+            synthesized_auto: List[ModelRegistryEntry] = []
+            for conn in enabled_connections:
+                if conn.connection_id in existing_chat_conns:
+                    continue
+                if provider_connection_id and conn.connection_id != provider_connection_id:
+                    continue
+                if explicit_serving_provider and conn.serving_provider != explicit_serving_provider:
+                    continue
+                for boot_model in _AUTO_BOOTSTRAP_CHAT_MODELS.get(conn.serving_provider, []):
+                    synthesized_auto.append(
+                        ModelRegistryEntry(
+                            entryId=f"autoboot__{conn.connection_id}__{boot_model}",
+                            tenantId=principal.tenant_id,
+                            connectionId=conn.connection_id,
+                            connectionName=conn.name,
+                            servingProvider=conn.serving_provider,
+                            endpointUrl=conn.base_url,
+                            modelId=boot_model,
+                            displayName=boot_model,
+                            modelFamily=infer_model_family(boot_model, conn.serving_provider),
+                            enabled=True,
+                            modalities=["text", "image"] if "4o" in boot_model or "gemini" in boot_model else ["text"],
+                            supportsStreaming=True,
+                            supportsVision=("4o" in boot_model or "gemini" in boot_model),
+                            supportsEmbeddings=False,
+                            region=conn.region,
+                        )
+                    )
+            if synthesized_auto:
+                models = list(models) + synthesized_auto
 
         # In Direct Mode, if the user invokes an explicit model ID directly on an enabled connection
         # before running model discovery, synthesize an ephemeral candidate entry so Layer 1 still runs.
@@ -752,6 +806,7 @@ class UnifiedGatewayService:
                         exc.retryable
                         or exc.kind.value
                         in ("auth_error", "network_error", "timeout", "server_error", "rate_limit")
+                        or (decision.mode == "auto" and exc.kind.value == "invalid_request")
                     ) and (idx + 1 < len(chain))
                     if not can_failover:
                         raise last_exc

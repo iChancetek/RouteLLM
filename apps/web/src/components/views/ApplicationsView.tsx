@@ -438,11 +438,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         const chatRes = await gatewayApi.invokeChatWithVirtualKey(mintedKey, {
           model: "auto",
           routing_profile: (app.defaultRoutingProfile as RoutingProfile) || "balanced",
-          max_tokens: 48,
           messages: [
             {
               role: "user",
-              content: `Reply in one short sentence confirming "${app.name}" is live on RouteLLM Gateway.`,
+              content: `Reply in 6 words or fewer confirming "${app.name}" is live on RouteLLM Gateway.`,
             },
           ],
         });
@@ -465,11 +464,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         const chatRes = await gatewayApi.invokeChatCompletion(token, activeTenantId, {
           model: "auto",
           routing_profile: (app.defaultRoutingProfile as RoutingProfile) || "balanced",
-          max_tokens: 48,
           messages: [
             {
               role: "user",
-              content: `Reply in one short sentence confirming "${app.name}" is ready on RouteLLM Gateway.`,
+              content: `Reply in 6 words or fewer confirming "${app.name}" is ready on RouteLLM Gateway.`,
             },
           ],
         });
@@ -1376,7 +1374,36 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                 }`}
                               >
                                 {verify.error ? (
-                                  <p>{verify.error}</p>
+                                  <div className="space-y-2">
+                                    <p>{verify.error}</p>
+                                    {providers.some((p) => p.enabled && p.discoveredModelsCount === 0) &&
+                                      canWriteProviders && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            if (!activeTenantId) return;
+                                            const token = await getIdToken();
+                                            const unSynced = providers.filter(
+                                              (p) => p.enabled && p.discoveredModelsCount === 0
+                                            );
+                                            for (const p of unSynced) {
+                                              await gatewayApi
+                                                .discoverProviderModels(
+                                                  token,
+                                                  activeTenantId,
+                                                  p.connectionId
+                                                )
+                                                .catch(() => null);
+                                            }
+                                            await load();
+                                            await handleVerifyConnection(app);
+                                          }}
+                                          className="keep-white px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                        >
+                                          Sync Provider Models &amp; Retry
+                                        </button>
+                                      )}
+                                  </div>
                                 ) : (
                                   <>
                                     <div className="flex flex-wrap items-center gap-2 font-mono font-semibold">

@@ -99,8 +99,12 @@ async function request<T>(
       const errJson = await res.json();
       if (typeof errJson?.detail === "string") {
         detail = errJson.detail;
+      } else if (typeof errJson?.detail?.error?.message === "string") {
+        detail = errJson.detail.error.message;
       } else if (typeof errJson?.detail?.message === "string") {
         detail = errJson.detail.message;
+      } else if (typeof errJson?.error?.message === "string") {
+        detail = errJson.error.message;
       }
     } catch {
       // ignore non-json error body

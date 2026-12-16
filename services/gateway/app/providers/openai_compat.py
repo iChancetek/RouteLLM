@@ -30,6 +30,94 @@ from app.providers.presets import infer_model_family
 from app.providers.self_hosted import build_self_hosted_engine_extensions
 
 
+_MAX_COMPLETION_TOKEN_PREFIXES = (
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "chatgpt-",
+    "chat-latest",
+)
+
+
+def uses_max_completion_tokens(
+    model_id: str, connection: Optional[ProviderConnectionRecord] = None
+) -> bool:
+    """Return True for OpenAI models that require `max_completion_tokens` instead of `max_tokens`."""
+    if connection is not None and connection.serving_provider.value != "openai":
+        return False
+    lower = model_id.strip().lower()
+    if "/" in lower:
+        lower = lower.split("/", 1)[1]
+    return lower.startswith(_MAX_COMPLETION_TOKEN_PREFIXES) or "-chat-latest" in lower
+
+
+def classify_non_chat_model_modality(model_id: str) -> Optional[str]:
+    """Identify models returned by /v1/models that do NOT support /v1/chat/completions."""
+    lower = model_id.strip().lower()
+    if "/" in lower:
+        lower = lower.split("/", 1)[1]
+    if "embed" in lower:
+        return "embedding"
+    if lower.startswith("tts-") or "-tts" in lower:
+        return "audio_tts"
+    if "whisper" in lower or "transcribe" in lower:
+        return "audio_stt"
+    if lower.startswith(("dall-e", "gpt-image", "chatgpt-image")):
+        return "image_generation"
+    if lower.startswith("sora"):
+        return "video_generation"
+    if "realtime" in lower or lower.startswith(("gpt-live", "gpt-audio")) or "-audio-preview" in lower:
+        return "audio_realtime"
+    if "moderation" in lower:
+        return "moderation"
+    if (
+        lower.startswith(
+            (
+                "babbage-",
+                "davinci-",
+                "text-davinci-",
+                "text-curie-",
+                "text-babbage-",
+                "text-ada-",
+                "gpt-3.5-turbo-instruct",
+            )
+        )
+    ):
+        return "completions_legacy"
+    if "codex" in lower or "computer-use" in lower:
+        return "responses_only"
+    return None
+
+
+def _adapt_payload_after_400(payload: Dict[str, Any], error_text: str) -> Optional[Dict[str, Any]]:
+    """Transparently adapt legacy OpenAI parameters when a newer model rejects them with 400."""
+    lower = (error_text or "").lower()
+    updated = dict(payload)
+    changed = False
+
+    if "max_tokens" in updated and (
+        "max_completion_tokens" in lower
+        or ("max_tokens" in lower and "not supported" in lower)
+    ):
+        updated["max_completion_tokens"] = updated.pop("max_tokens")
+        changed = True
+
+    if "temperature" in updated and "temperature" in lower and (
+        "not supported" in lower or "only the default" in lower or "unsupported" in lower
+    ):
+        updated.pop("temperature", None)
+        changed = True
+
+    if "top_p" in updated and "top_p" in lower and (
+        "not supported" in lower or "unsupported" in lower
+    ):
+        updated.pop("top_p", None)
+        changed = True
+
+    return updated if changed else None
+
+
 class OpenAICompatibleAdapter(BaseProviderAdapter):
     """Protocol adapter for OpenAI and verified OpenAI-compatible inference providers."""
 
@@ -102,7 +190,10 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
         if request.top_p is not None:
             payload["top_p"] = request.top_p
         if request.max_tokens is not None:
-            payload["max_tokens"] = request.max_tokens
+            if uses_max_completion_tokens(request.model, connection):
+                payload["max_completion_tokens"] = request.max_tokens
+            else:
+                payload["max_tokens"] = request.max_tokens
         if request.stop:
             payload["stop"] = request.stop
         if request.tools:
@@ -202,11 +293,17 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                 continue
 
             lower = model_id.lower()
-            is_embed = "embed" in lower or item.get("type") == "embedding"
-            modalities = ["embedding"] if is_embed else ["text"]
-            if any(tok in lower for tok in ("vision", "-vl", "4o", "pixtral", "llava")):
-                if "image" not in modalities:
-                    modalities.append("image")
+            non_chat_modality = classify_non_chat_model_modality(model_id)
+            is_embed = non_chat_modality == "embedding" or item.get("type") == "embedding"
+            if is_embed:
+                modalities = ["embedding"]
+            elif non_chat_modality is not None:
+                modalities = [non_chat_modality]
+            else:
+                modalities = ["text"]
+                if any(tok in lower for tok in ("vision", "-vl", "4o", "gpt-4.1", "gpt-5", "pixtral", "llava")):
+                    if "image" not in modalities:
+                        modalities.append("image")
 
             # Use ONLY context_length/max_model_len explicitly returned by the endpoint
             ctx_window = (
@@ -230,7 +327,7 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                         if isinstance(item.get("max_output_tokens"), (int, float))
                         else None
                     ),
-                    supports_streaming=not is_embed,
+                    supports_streaming=(not is_embed and non_chat_modality is None),
                     supports_embeddings=is_embed,
                     supports_vision="image" in modalities,
                     input_price_per_million_usd=float(in_price) if in_price is not None else None,
@@ -281,9 +378,12 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
         started = time.perf_counter()
         try:
             async with self._build_client() as client:
-                res = await client.post(
-                    url, headers=self._headers(connection, secret), json=payload
-                )
+                headers = self._headers(connection, secret)
+                res = await client.post(url, headers=headers, json=payload)
+                if res.status_code == 400:
+                    adapted = _adapt_payload_after_400(payload, res.text)
+                    if adapted is not None:
+                        res = await client.post(url, headers=headers, json=adapted)
         except httpx.TimeoutException as exc:
             raise ProviderExecutionError(
                 "Upstream inference request timed out.",
@@ -347,63 +447,72 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
         payload = self._build_chat_payload(request, stream=True, connection=connection)
         try:
             async with self._build_client() as client:
-                async with client.stream(
-                    "POST", url, headers=self._headers(connection, secret), json=payload
-                ) as res:
-                    if res.status_code >= 400:
-                        raw_body = (await res.aread()).decode("utf-8", errors="replace")
-                        raise classify_http_error(
-                            res.status_code,
-                            raw_body,
-                            connection.serving_provider.value,
-                            res.headers,
-                        )
+                headers = self._headers(connection, secret)
+                active_payload = payload
+                for attempt in range(2):
+                    async with client.stream(
+                        "POST", url, headers=headers, json=active_payload
+                    ) as res:
+                        if res.status_code >= 400:
+                            raw_body = (await res.aread()).decode("utf-8", errors="replace")
+                            if res.status_code == 400 and attempt == 0:
+                                adapted = _adapt_payload_after_400(active_payload, raw_body)
+                                if adapted is not None:
+                                    active_payload = adapted
+                                    continue
+                            raise classify_http_error(
+                                res.status_code,
+                                raw_body,
+                                connection.serving_provider.value,
+                                res.headers,
+                            )
 
-                    async for line in res.aiter_lines():
-                        stripped = line.strip()
-                        if not stripped or not stripped.startswith("data:"):
-                            continue
-                        data_str = stripped.removeprefix("data:").strip()
-                        if data_str == "[DONE]":
-                            yield CanonicalStreamEvent(event_type="done")
-                            return
+                        async for line in res.aiter_lines():
+                            stripped = line.strip()
+                            if not stripped or not stripped.startswith("data:"):
+                                continue
+                            data_str = stripped.removeprefix("data:").strip()
+                            if data_str == "[DONE]":
+                                yield CanonicalStreamEvent(event_type="done")
+                                return
 
-                        chunk = json.loads(data_str)
-                        if chunk.get("usage"):
-                            yield CanonicalStreamEvent(
-                                event_type="usage",
-                                usage=self._parse_usage(chunk["usage"]),
-                            )
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        delta = choice.get("delta") or {}
+                            chunk = json.loads(data_str)
+                            if chunk.get("usage"):
+                                yield CanonicalStreamEvent(
+                                    event_type="usage",
+                                    usage=self._parse_usage(chunk["usage"]),
+                                )
+                            choices = chunk.get("choices") or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            delta = choice.get("delta") or {}
 
-                        if delta.get("reasoning_content"):
-                            yield CanonicalStreamEvent(
-                                event_type="reasoning_delta",
-                                reasoning_delta=str(delta["reasoning_content"]),
-                            )
-                        if delta.get("content"):
-                            yield CanonicalStreamEvent(
-                                event_type="text_delta",
-                                delta_text=str(delta["content"]),
-                            )
-                        for tc in delta.get("tool_calls") or []:
-                            fn = tc.get("function") or {}
-                            yield CanonicalStreamEvent(
-                                event_type="tool_call_delta",
-                                tool_call_index=tc.get("index", 0),
-                                tool_call_id=tc.get("id"),
-                                tool_call_name=fn.get("name"),
-                                tool_call_arguments_delta=fn.get("arguments"),
-                            )
-                        if choice.get("finish_reason"):
-                            yield CanonicalStreamEvent(
-                                event_type="done",
-                                finish_reason=str(choice["finish_reason"]),
-                            )
+                            if delta.get("reasoning_content"):
+                                yield CanonicalStreamEvent(
+                                    event_type="reasoning_delta",
+                                    reasoning_delta=str(delta["reasoning_content"]),
+                                )
+                            if delta.get("content"):
+                                yield CanonicalStreamEvent(
+                                    event_type="text_delta",
+                                    delta_text=str(delta["content"]),
+                                )
+                            for tc in delta.get("tool_calls") or []:
+                                fn = tc.get("function") or {}
+                                yield CanonicalStreamEvent(
+                                    event_type="tool_call_delta",
+                                    tool_call_index=tc.get("index", 0),
+                                    tool_call_id=tc.get("id"),
+                                    tool_call_name=fn.get("name"),
+                                    tool_call_arguments_delta=fn.get("arguments"),
+                                )
+                            if choice.get("finish_reason"):
+                                yield CanonicalStreamEvent(
+                                    event_type="done",
+                                    finish_reason=str(choice["finish_reason"]),
+                                )
+                        return
         except httpx.TimeoutException as exc:
             raise ProviderExecutionError(
                 "Upstream stream timed out.",
