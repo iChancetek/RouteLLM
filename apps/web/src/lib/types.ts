@@ -338,10 +338,43 @@ export interface GatewayChatResponse {
   };
 }
 
+export interface RequestTraceRecord {
+  requestId: string;
+  tenantId: string;
+  endpoint: string;
+  authMode: string;
+  actorUid?: string | null;
+  apiKeyId?: string | null;
+  applicationId?: string | null;
+  projectId?: string | null;
+  agentId?: string | null;
+  requestedModel: string;
+  resolvedModelId: string;
+  connectionId: string;
+  servingProvider: ServingProvider;
+  modelFamily: ModelFamily;
+  stream: boolean;
+  status: "succeeded" | "failed";
+  errorKind?: string | null;
+  errorMessage?: string | null;
+  latencyMs: number;
+  ttftMs?: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd?: number | null;
+  routingDecision?: RoutingDecisionRecord | null;
+  createdAt: string;
+}
+
 export interface UsageMeteringRecord {
   usageId: string;
   requestId: string;
   tenantId: string;
+  applicationId?: string | null;
+  projectId?: string | null;
+  agentId?: string | null;
+  connectionId?: string;
   servingProvider: ServingProvider;
   modelId: string;
   modelFamily: ModelFamily;
@@ -349,6 +382,7 @@ export interface UsageMeteringRecord {
   outputTokens: number;
   totalTokens: number;
   estimatedCostUsd: number | null;
+  pricingProvenance?: MetadataProvenance;
   latencyMs: number;
   status: "succeeded" | "failed" | "cancelled";
   createdAt: string;

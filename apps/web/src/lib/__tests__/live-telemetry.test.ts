@@ -1,0 +1,173 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildModelPerformanceBars,
+  buildProviderDistribution,
+  buildWorkloadChannels,
+  classifyModelIdToWorkload,
+} from "../live-telemetry";
+import { ModelRegistryEntry, UsageMeteringRecord } from "../types";
+
+const SAMPLE_MODELS: ModelRegistryEntry[] = [
+  {
+    entryId: "m1",
+    tenantId: "t1",
+    connectionId: "c1",
+    connectionName: "OpenAI",
+    servingProvider: "openai",
+    endpointUrl: "https://api.openai.com/v1",
+    modelId: "gpt-4o-mini",
+    displayName: "gpt-4o-mini",
+    modelFamily: "openai",
+    enabled: true,
+    modalities: ["text", "image"],
+    supportsVision: true,
+    pricingProvenance: "unknown",
+    capabilityProvenance: "discovered_live",
+    deprecationStatus: "active",
+    discoveredAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+  {
+    entryId: "m2",
+    tenantId: "t1",
+    connectionId: "c1",
+    connectionName: "OpenAI",
+    servingProvider: "openai",
+    endpointUrl: "https://api.openai.com/v1",
+    modelId: "gpt-realtime-2.1-mini",
+    displayName: "gpt-realtime-2.1-mini",
+    modelFamily: "openai",
+    enabled: true,
+    modalities: ["audio_realtime"],
+    pricingProvenance: "unknown",
+    capabilityProvenance: "discovered_live",
+    deprecationStatus: "active",
+    discoveredAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+  {
+    entryId: "m3",
+    tenantId: "t1",
+    connectionId: "c1",
+    connectionName: "OpenAI",
+    servingProvider: "openai",
+    endpointUrl: "https://api.openai.com/v1",
+    modelId: "gpt-4o-mini-tts",
+    displayName: "gpt-4o-mini-tts",
+    modelFamily: "openai",
+    enabled: true,
+    modalities: ["audio_tts"],
+    pricingProvenance: "unknown",
+    capabilityProvenance: "discovered_live",
+    deprecationStatus: "active",
+    discoveredAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+  {
+    entryId: "m4",
+    tenantId: "t1",
+    connectionId: "c1",
+    connectionName: "OpenAI",
+    servingProvider: "openai",
+    endpointUrl: "https://api.openai.com/v1",
+    modelId: "whisper-1",
+    displayName: "whisper-1",
+    modelFamily: "openai",
+    enabled: true,
+    modalities: ["audio_stt"],
+    pricingProvenance: "unknown",
+    capabilityProvenance: "discovered_live",
+    deprecationStatus: "active",
+    discoveredAt: "2026-12-16T00:00:00Z",
+    updatedAt: "2026-12-16T00:00:00Z",
+  },
+];
+
+const SAMPLE_USAGE: UsageMeteringRecord[] = [
+  {
+    usageId: "u1",
+    requestId: "req1",
+    tenantId: "t1",
+    connectionId: "c1",
+    servingProvider: "openai",
+    modelId: "gpt-4o-mini",
+    modelFamily: "openai",
+    inputTokens: 120,
+    outputTokens: 60,
+    totalTokens: 180,
+    estimatedCostUsd: 0.0002,
+    pricingProvenance: "admin_verified",
+    latencyMs: 420,
+    status: "succeeded",
+    createdAt: "2026-12-16T00:00:00Z",
+  },
+  {
+    usageId: "u2",
+    requestId: "req2",
+    tenantId: "t1",
+    agentId: "agent_1",
+    connectionId: "c2",
+    servingProvider: "anthropic",
+    modelId: "claude-sonnet-4-20250514",
+    modelFamily: "claude",
+    inputTokens: 300,
+    outputTokens: 150,
+    totalTokens: 450,
+    estimatedCostUsd: 0.001,
+    pricingProvenance: "admin_verified",
+    latencyMs: 850,
+    status: "succeeded",
+    createdAt: "2026-12-16T00:01:00Z",
+  },
+];
+
+describe("live-telemetry analytics", () => {
+  it("classifies models accurately across LLM, Voice, TTS, STT, and Multimodal", () => {
+    expect(classifyModelIdToWorkload("gpt-4o-mini", ["text"])).toBe("llm");
+    expect(classifyModelIdToWorkload("gpt-realtime-2.1-mini")).toBe("voice");
+    expect(classifyModelIdToWorkload("gpt-live-1.1")).toBe("voice");
+    expect(classifyModelIdToWorkload("gpt-4o-mini-tts")).toBe("tts");
+    expect(classifyModelIdToWorkload("tts-1")).toBe("tts");
+    expect(classifyModelIdToWorkload("whisper-1")).toBe("stt");
+    expect(classifyModelIdToWorkload("gpt-4o-mini-transcribe")).toBe("stt");
+    expect(classifyModelIdToWorkload("text-embedding-3-small")).toBe("multimodal_mcp");
+  });
+
+  it("builds all 8 live workload channels and colorful provider/model chart datasets", () => {
+    const channels = buildWorkloadChannels({
+      providers: [],
+      models: SAMPLE_MODELS,
+      usage: SAMPLE_USAGE,
+      telemetry: [],
+      applications: [],
+      agents: [],
+      pipelines: [],
+      pipelineExecutions: [],
+      mcpServers: [],
+      copilotCaps: {
+        models: {
+          realtime_voice_primary: "gpt-realtime-2.1-mini",
+          tts: "gpt-4o-mini-tts",
+          recorded_stt: "gpt-transcribe",
+        },
+        agents: [{ id: "architect", name: "RouteLLM Architect" }],
+      },
+    });
+
+    expect(channels).toHaveLength(8);
+    expect(channels.find((c) => c.id === "llm")?.routedRequestsCount).toBe(1);
+    expect(channels.find((c) => c.id === "agent")?.routedRequestsCount).toBe(1);
+    expect(channels.find((c) => c.id === "voice")?.activeAssetsCount).toBeGreaterThanOrEqual(1);
+    expect(channels.find((c) => c.id === "tts")?.activeAssetsCount).toBeGreaterThanOrEqual(1);
+    expect(channels.find((c) => c.id === "stt")?.activeAssetsCount).toBeGreaterThanOrEqual(2);
+
+    const dist = buildProviderDistribution(SAMPLE_USAGE, SAMPLE_MODELS);
+    expect(dist.mode).toBe("traffic");
+    expect(dist.data).toHaveLength(2);
+
+    const bars = buildModelPerformanceBars(SAMPLE_USAGE, [], "latency");
+    expect(bars[0].id).toBe("anthropic/claude-sonnet-4-20250514");
+    expect(bars[0].value).toBe(850);
+  });
+});
+

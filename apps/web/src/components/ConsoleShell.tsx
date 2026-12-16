@@ -290,8 +290,8 @@ export function ConsoleShell({
                           setMobileOpen(false);
                         }}
                         className={`relative w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center gap-2.5 transition ${isActive
-                            ? "bg-gradient-to-r from-indigo-50 via-sky-50/70 to-transparent dark:from-indigo-500/20 dark:via-cyan-500/10 dark:to-transparent text-indigo-950 dark:text-white border border-indigo-200/90 dark:border-cyan-400/30 font-semibold shadow-sm dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                            : "text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] hover:text-slate-950 dark:hover:text-slate-100 border border-transparent"
+                          ? "bg-gradient-to-r from-indigo-50 via-sky-50/70 to-transparent dark:from-indigo-500/20 dark:via-cyan-500/10 dark:to-transparent text-indigo-950 dark:text-white border border-indigo-200/90 dark:border-cyan-400/30 font-semibold shadow-sm dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] hover:text-slate-950 dark:hover:text-slate-100 border border-transparent"
                           }`}
                       >
                         {isActive && (
@@ -299,8 +299,8 @@ export function ConsoleShell({
                         )}
                         <Icon
                           className={`w-3.5 h-3.5 shrink-0 ${isActive
-                              ? "text-indigo-600 dark:text-cyan-300"
-                              : "text-slate-400 dark:text-slate-500"
+                            ? "text-indigo-600 dark:text-cyan-300"
+                            : "text-slate-400 dark:text-slate-500"
                             }`}
                         />
                         <span className="truncate">{item.label}</span>
@@ -347,8 +347,9 @@ export function ConsoleShell({
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#03050A] text-slate-900 dark:text-slate-100 flex relative transition-colors duration-200">
       {/* Subtle Ambient Daylight / Space Backdrop */}
-      <div className="pointer-events-none fixed inset-0 future-grid-bg opacity-70" />
-      <div className="pointer-events-none fixed top-0 left-1/3 w-[680px] h-[300px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.1),rgba(6,182,212,0.06)_50%,transparent_75%)] dark:bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.12),rgba(34,211,238,0.06)_50%,transparent_75%)] blur-3xl" />
+      <div className="pointer-events-none fixed inset-0 future-grid-bg opacity-65" />
+      <div className="pointer-events-none fixed -top-24 left-1/4 w-[760px] h-[360px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.14),rgba(6,182,212,0.09)_48%,transparent_75%)] dark:bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.16),rgba(34,211,238,0.09)_48%,transparent_75%)] blur-3xl" />
+      <div className="pointer-events-none fixed bottom-0 right-1/6 w-[540px] h-[320px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(236,72,153,0.07),rgba(139,92,246,0.06)_50%,transparent_75%)] dark:bg-[radial-gradient(ellipse_at_center,rgba(168,85,247,0.1),rgba(14,165,233,0.06)_50%,transparent_75%)] blur-3xl" />
 
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 h-screen sticky top-0 z-30">

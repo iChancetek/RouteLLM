@@ -178,6 +178,21 @@ html.dark {
     border: 1px solid rgba(15, 23, 42, 0.16);
     box-shadow: 0 14px 32px -18px rgba(15, 23, 42, 0.45);
   }
+
+  /* Interactive clickable card enhancement */
+  .future-card-interactive {
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .future-card-interactive:hover {
+    transform: translateY(-2px);
+  }
+
+  .future-card-interactive:active {
+    transform: translateY(0px);
+  }
 }
 
 /* ==========================================================================
@@ -188,9 +203,15 @@ html.dark {
 html.light main .bg-obsidian-900,
 html.light main .bg-obsidian-900\/70,
 html.light main .bg-obsidian-900\/90 {
+  background-image: linear-gradient(165deg, rgba(255, 255, 255, 0.99) 0%, rgba(248, 250, 252, 0.94) 100%);
   box-shadow:
-    0 10px 28px -20px rgba(15, 23, 42, 0.14),
-    0 1px 2px rgba(15, 23, 42, 0.05);
+    inset 0 1px 0 0 rgba(255, 255, 255, 1),
+    0 12px 30px -20px rgba(15, 23, 42, 0.16),
+    0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+html.light main .bg-obsidian-950 {
+  background-color: #f8fafc;
 }
 
 html.light main .border-slate-800,
@@ -203,16 +224,21 @@ html.light main .border-slate-700 {
   border-color: rgba(15, 23, 42, 0.15);
 }
 
-html.light main .text-white:not(button.bg-indigo-500):not(button.bg-indigo-600):not(button.bg-cyan-500):not(button.bg-emerald-500):not(button.bg-rose-500):not(button.bg-slate-900):not(.keep-white):not(.code-terminal *) {
+html.light main .text-white:not(button.bg-indigo-500):not(button.bg-indigo-600):not(button.bg-cyan-500):not(button.bg-emerald-500):not(button.bg-emerald-600):not(button.bg-rose-500):not(button.bg-slate-900):not(.keep-white):not(.keep-white *):not(.code-terminal *) {
   color: #0f172a;
 }
 
-html.light main .text-slate-100:not(.code-terminal *),
-html.light main .text-slate-200:not(.code-terminal *) {
+html.light main .text-slate-100:not(.keep-white):not(.keep-white *):not(.code-terminal *),
+html.light main .text-slate-200:not(.keep-white):not(.keep-white *):not(.code-terminal *) {
   color: #1e293b;
 }
 
-html.light main .text-slate-300:not(.code-terminal *) {
+html.light main .keep-white,
+html.light main .keep-white * {
+  color: #ffffff;
+}
+
+html.light main .text-slate-300:not(.keep-white):not(.keep-white *):not(.code-terminal *) {
   color: #334155;
 }
 

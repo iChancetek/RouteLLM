@@ -40,6 +40,7 @@ import {
   ProviderHealthCheckResult,
   ProviderModelTelemetrySummary,
   ProviderPresetDescriptor,
+  RequestTraceRecord,
   RoutingDecisionRecord,
   RoutingPolicyRecord,
   RoutingProfile,
@@ -482,6 +483,9 @@ export const gatewayApi = {
   },
   listUsage(token: string, tenantId: string) {
     return request<UsageMeteringRecord[]>("/v1/usage", { token, tenantId });
+  },
+  getRequestTrace(token: string, tenantId: string, requestId: string) {
+    return request<RequestTraceRecord>(`/v1/requests/${requestId}`, { token, tenantId });
   },
   listRoutingPolicies(token: string, tenantId: string) {
     return request<RoutingPolicyRecord[]>("/v1/routing/policies", { token, tenantId });

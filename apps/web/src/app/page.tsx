@@ -58,7 +58,7 @@ export default function HomePage() {
       case "overview":
         return <OverviewView onNavigate={setActiveSection} />;
       case "ai-gateway":
-        return <AiGatewayView />;
+        return <AiGatewayView onNavigate={setActiveSection} />;
       case "model-marketplace":
         return <ModelMarketplaceView />;
       case "providers":
@@ -80,13 +80,13 @@ export default function HomePage() {
       case "benchmarks":
         return <ModelIntelligenceLabView initialTab="benchmarks" />;
       case "observability":
-        return <ObservabilityView />;
+        return <ObservabilityView onNavigate={setActiveSection} />;
       case "usage":
-        return <BillingCostView initialTab="usage" />;
+        return <BillingCostView initialTab="usage" onNavigate={setActiveSection} />;
       case "cost-intelligence":
-        return <BillingCostView initialTab="cost" />;
+        return <BillingCostView initialTab="cost" onNavigate={setActiveSection} />;
       case "billing":
-        return <BillingCostView initialTab="billing" />;
+        return <BillingCostView initialTab="billing" onNavigate={setActiveSection} />;
       case "cache-management":
         return <CacheManagementView />;
       case "context-intelligence":
