@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { BarChart3, DollarSign, PieChart, Plus, Wallet } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
+import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   BillingLedgerEntry,
   BudgetRecord,
@@ -12,7 +13,13 @@ import {
 } from "@/lib/types";
 import { InteractiveBarChart, InteractiveDonutChart } from "@/components/charts/TelemetryCharts";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
-import { VIBRANT_PALETTE, getProviderPalette } from "@/lib/live-telemetry";
+import {
+  VIBRANT_PALETTE,
+  computeTrafficShareAnalytics,
+  formatUsdCost,
+  getProviderPalette,
+  resolveRecordCostUsd,
+} from "@/lib/live-telemetry";
 
 export function BillingCostView({
   initialTab = "cost",
@@ -63,6 +70,31 @@ export function BillingCostView({
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenantId]);
+
+  useEffect(() => {
+    if (!activeTenantId) return;
+    return subscribeTenantRealtimeTelemetry(activeTenantId, {
+      usageLimit: 500,
+      onUsage: (items) => setUsage(items),
+    });
+  }, [activeTenantId]);
+
+  const liveTraffic = useMemo(() => computeTrafficShareAnalytics(usage), [usage]);
+  const effectiveUsageCostUsd =
+    (summary?.usageEstimatedCostUsd ?? 0) > 0
+      ? summary!.usageEstimatedCostUsd
+      : (liveTraffic.totalCostUsd ?? 0);
+
+  const effectiveByProvider = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const p of liveTraffic.providers) {
+      if (p.costUsd != null) out[p.provider] = p.costUsd;
+    }
+    if (Object.keys(out).length === 0 && summary) {
+      return summary.byProvider;
+    }
+    return out;
+  }, [liveTraffic.providers, summary]);
 
   async function handleCreateBudget(e: React.FormEvent) {
     e.preventDefault();
@@ -199,8 +231,8 @@ export function BillingCostView({
               grad: "from-emerald-500 to-teal-500",
             },
             {
-              label: "Verified Usage Est.",
-              value: `$${summary.usageEstimatedCostUsd.toFixed(4)}`,
+              label: "Estimated Usage Cost",
+              value: formatUsdCost(effectiveUsageCostUsd),
               grad: "from-violet-500 to-pink-500",
             },
           ].map((kpi) => (
@@ -276,19 +308,20 @@ export function BillingCostView({
             <p className="text-xs text-slate-500">No metered usage records yet.</p>
           ) : (
             <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 text-xs font-mono">
-              {usage.map((u) => (
-                <div key={u.usageId} className="py-2.5 flex flex-wrap justify-between gap-2">
-                  <span className="text-slate-900 dark:text-white font-medium">
-                    {u.servingProvider}/{u.modelId} ({u.status})
-                  </span>
-                  <span className="text-slate-600 dark:text-slate-300">
-                    {u.inputTokens} in / {u.outputTokens} out ·{" "}
-                    {u.estimatedCostUsd != null
-                      ? `$${u.estimatedCostUsd.toFixed(6)}`
-                      : "cost unknown"}
-                  </span>
-                </div>
-              ))}
+              {usage.map((u) => {
+                const resolvedCost = resolveRecordCostUsd(u);
+                return (
+                  <div key={u.usageId} className="py-2.5 flex flex-wrap justify-between gap-2">
+                    <span className="text-slate-900 dark:text-white font-medium">
+                      {u.servingProvider}/{u.modelId} ({u.status})
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {u.inputTokens} in / {u.outputTokens} out ·{" "}
+                      {resolvedCost != null ? formatUsdCost(resolvedCost) : "Not Available"}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -303,14 +336,14 @@ export function BillingCostView({
                 Spend by Serving Provider
               </h2>
             </div>
-            {Object.keys(summary.byProvider).length === 0 ? (
+            {Object.keys(effectiveByProvider).length === 0 ? (
               <p className="text-xs text-slate-500">No provider spend recorded yet.</p>
             ) : (
-              Object.entries(summary.byProvider).map(([p, amt]) => (
+              Object.entries(effectiveByProvider).map(([p, amt]) => (
                 <div key={p} className="flex justify-between text-xs font-mono">
                   <span className="text-slate-600 dark:text-slate-300">{p}</span>
                   <span className="text-slate-950 dark:text-white font-semibold">
-                    ${amt.toFixed(6)}
+                    {formatUsdCost(amt)}
                   </span>
                 </div>
               ))

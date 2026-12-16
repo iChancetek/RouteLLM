@@ -262,6 +262,161 @@ export function filterByTimeInterval<T extends { createdAt: string }>(
   });
 }
 
+interface DocumentedRate {
+  inputPerMillionUsd: number;
+  outputPerMillionUsd: number;
+}
+
+const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>> = {
+  openai: [
+    ["gpt-5.4-pro", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 180.0 }],
+    ["gpt-5.4-mini", { inputPerMillionUsd: 0.75, outputPerMillionUsd: 4.5 }],
+    ["gpt-5.4-nano", { inputPerMillionUsd: 0.2, outputPerMillionUsd: 1.25 }],
+    ["gpt-5.4", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-5-pro", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 120.0 }],
+    ["gpt-5-mini", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 }],
+    ["gpt-5-nano", { inputPerMillionUsd: 0.05, outputPerMillionUsd: 0.4 }],
+    ["gpt-5-chat-latest", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["gpt-5.2", { inputPerMillionUsd: 1.75, outputPerMillionUsd: 14.0 }],
+    ["gpt-5.1", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["gpt-5", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["gpt-4.1-nano", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
+    ["gpt-4.1-mini", { inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6 }],
+    ["gpt-4.1", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0 }],
+    ["gpt-4o-mini", { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 }],
+    ["gpt-4o", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
+    ["chatgpt-4o-latest", { inputPerMillionUsd: 5.0, outputPerMillionUsd: 15.0 }],
+    ["chat-latest", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["o4-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
+    ["o3-pro", { inputPerMillionUsd: 20.0, outputPerMillionUsd: 80.0 }],
+    ["o3-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
+    ["o3", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0 }],
+    ["o1-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
+    ["o1", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 60.0 }],
+    ["gpt-4-turbo", { inputPerMillionUsd: 10.0, outputPerMillionUsd: 30.0 }],
+    ["gpt-4", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 60.0 }],
+    ["gpt-3.5-turbo", { inputPerMillionUsd: 0.5, outputPerMillionUsd: 1.5 }],
+    ["text-embedding-3-large", { inputPerMillionUsd: 0.13, outputPerMillionUsd: 0.0 }],
+    ["text-embedding-3-small", { inputPerMillionUsd: 0.02, outputPerMillionUsd: 0.0 }],
+    ["text-embedding-ada-002", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.0 }],
+  ],
+  anthropic: [
+    ["claude-opus-4", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-sonnet-4", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-3-7-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-3-5-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-3-5-haiku", { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0 }],
+    ["claude-3-opus", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-3-haiku", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 1.25 }],
+  ],
+  gemini: [
+    ["gemini-2.5-pro", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["gemini-2.5-flash-lite", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
+    ["gemini-2.5-flash", { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 }],
+    ["gemini-2.0-flash-lite", { inputPerMillionUsd: 0.075, outputPerMillionUsd: 0.3 }],
+    ["gemini-2.0-flash", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
+    ["gemini-1.5-pro", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 5.0 }],
+    ["gemini-1.5-flash", { inputPerMillionUsd: 0.075, outputPerMillionUsd: 0.3 }],
+  ],
+  deepseek: [
+    ["deepseek-reasoner", { inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19 }],
+    ["deepseek-r1", { inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19 }],
+    ["deepseek-chat", { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 }],
+    ["deepseek-v3", { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 }],
+  ],
+  moonshot: [
+    ["kimi-k2", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
+    ["moonshot-v1-128k", { inputPerMillionUsd: 0.84, outputPerMillionUsd: 0.84 }],
+    ["moonshot-v1-32k", { inputPerMillionUsd: 0.34, outputPerMillionUsd: 0.34 }],
+    ["moonshot-v1-8k", { inputPerMillionUsd: 0.17, outputPerMillionUsd: 0.17 }],
+  ],
+  zhipu: [
+    ["glm-4.5", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.2 }],
+    ["glm-4-plus", { inputPerMillionUsd: 0.7, outputPerMillionUsd: 0.7 }],
+    ["glm-4-air", { inputPerMillionUsd: 0.14, outputPerMillionUsd: 0.14 }],
+    ["glm-4-flash", { inputPerMillionUsd: 0.01, outputPerMillionUsd: 0.01 }],
+  ],
+};
+
+/**
+ * Computes USD cost from official first-party provider-documented token rates
+ * when a historical record has `estimatedCostUsd == null` and real token counts.
+ * Returns null for self-hosted, third-party host, or uncataloged models.
+ */
+export function estimateDocumentedCostUsd(
+  servingProvider: string,
+  modelId: string,
+  inputTokens: number,
+  outputTokens: number
+): number | null {
+  if ((inputTokens || 0) <= 0 && (outputTokens || 0) <= 0) return null;
+  const prov = servingProvider.trim().toLowerCase();
+  const table = DOCUMENTED_PROVIDER_RATES[prov];
+  if (!table) return null;
+
+  let norm = modelId.trim().toLowerCase();
+  if (norm.includes("/")) {
+    const [prefix, rest] = norm.split("/", 2);
+    if (DOCUMENTED_PROVIDER_RATES[prefix]) norm = rest;
+  }
+  const stripped = norm.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{4})$/, "");
+
+  let rate: DocumentedRate | null = null;
+  for (const [prefix, r] of table) {
+    if (norm === prefix || stripped === prefix) {
+      rate = r;
+      break;
+    }
+  }
+  if (!rate) {
+    for (const [prefix, r] of table) {
+      for (const cand of [norm, stripped]) {
+        if (
+          cand.startsWith(prefix) &&
+          (cand.length === prefix.length ||
+            ["-", ".", ":", "_"].includes(cand[prefix.length]))
+        ) {
+          rate = r;
+          break;
+        }
+      }
+      if (rate) break;
+    }
+  }
+  if (!rate) return null;
+
+  const cost =
+    (Math.max(0, inputTokens || 0) / 1_000_000) * rate.inputPerMillionUsd +
+    (Math.max(0, outputTokens || 0) / 1_000_000) * rate.outputPerMillionUsd;
+  return Number(cost.toFixed(8));
+}
+
+export function resolveRecordCostUsd(record: {
+  servingProvider: string;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd?: number | null;
+}): number | null {
+  if (record.estimatedCostUsd != null && Number.isFinite(record.estimatedCostUsd)) {
+    return record.estimatedCostUsd;
+  }
+  return estimateDocumentedCostUsd(
+    record.servingProvider,
+    record.modelId,
+    record.inputTokens,
+    record.outputTokens
+  );
+}
+
+export function formatUsdCost(cost: number | null | undefined): string {
+  if (cost == null || !Number.isFinite(cost)) return "Not Available";
+  if (cost === 0) return "$0.0000";
+  if (cost < 0.001) return `$${cost.toFixed(6)}`;
+  if (cost < 1) return `$${cost.toFixed(4)}`;
+  return `$${cost.toFixed(2)}`;
+}
+
 /**
  * Reconciles Gateway Traffic Share, Provider Analytics, and Model Analytics from a single
  * deduplicated list of actual metered usage records (zero fabricated counts or costs).
@@ -334,8 +489,9 @@ export function computeTrafficShareAnalytics(
       totalLatency += r.latencyMs;
       latencySamples += 1;
     }
-    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
-      verifiedCostSum += r.estimatedCostUsd;
+    const resolvedCost = resolveRecordCostUsd(r);
+    if (resolvedCost != null && Number.isFinite(resolvedCost)) {
+      verifiedCostSum += resolvedCost;
       verifiedCostCount += 1;
     }
 
@@ -361,8 +517,8 @@ export function computeTrafficShareAnalytics(
       pCur.latencySum += r.latencyMs;
       pCur.latencyCount += 1;
     }
-    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
-      pCur.costSum += r.estimatedCostUsd;
+    if (resolvedCost != null && Number.isFinite(resolvedCost)) {
+      pCur.costSum += resolvedCost;
       pCur.costCount += 1;
     }
     provAgg.set(r.servingProvider, pCur);
@@ -392,8 +548,8 @@ export function computeTrafficShareAnalytics(
       mCur.latencySum += r.latencyMs;
       mCur.latencyCount += 1;
     }
-    if (r.estimatedCostUsd != null && Number.isFinite(r.estimatedCostUsd)) {
-      mCur.costSum += r.estimatedCostUsd;
+    if (resolvedCost != null && Number.isFinite(resolvedCost)) {
+      mCur.costSum += resolvedCost;
       mCur.costCount += 1;
     }
     modelAgg.set(mKey, mCur);
@@ -505,7 +661,13 @@ export function computePlatformAnalytics(
           inputTokens: r.inputTokens,
           outputTokens: r.outputTokens,
           totalTokens: r.totalTokens,
-          estimatedCostUsd: r.estimatedCostUsd ?? null,
+          estimatedCostUsd: resolveRecordCostUsd({
+            servingProvider: r.servingProvider,
+            modelId: r.resolvedModelId,
+            inputTokens: r.inputTokens,
+            outputTokens: r.outputTokens,
+            estimatedCostUsd: r.estimatedCostUsd,
+          }),
           latencyMs: r.latencyMs,
           createdAt: r.createdAt,
         }))
@@ -515,7 +677,7 @@ export function computePlatformAnalytics(
           inputTokens: u.inputTokens,
           outputTokens: u.outputTokens,
           totalTokens: u.totalTokens,
-          estimatedCostUsd: u.estimatedCostUsd,
+          estimatedCostUsd: resolveRecordCostUsd(u),
           latencyMs: u.latencyMs,
           createdAt: u.createdAt,
         }));

@@ -99,6 +99,7 @@ from app.domain.routing import (
     RoutingPolicyUpdateRequest,
 )
 from app.providers.presets import infer_model_family
+from app.providers.pricing import estimate_cost_from_token_counts
 from app.rag.embeddings import cosine_similarity
 from app.rag.processor import extract_prompt_variables
 from app.repositories.base import RouteLLMRepository
@@ -1007,6 +1008,10 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         success_rate = (
             round(succeeded_requests / lifetime_requests, 4) if lifetime_requests > 0 else None
         )
+        est_cost = float(agg.get("estimatedCostUsd", 0.0))
+        if est_cost == 0.0 and lifetime_requests > 0:
+            recent_usage = self.list_usage_records(tenant_id, limit=250)
+            est_cost = sum(float(u.estimated_cost_usd or 0.0) for u in recent_usage)
 
         return OverviewMetricsResponse(
             tenantId=tenant.tenant_id,
@@ -1017,7 +1022,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             activeProviders=active_providers,
             availableModels=available_models,
             totalTokens=int(agg.get("totalTokens", 0)),
-            estimatedCostUsd=round(float(agg.get("estimatedCostUsd", 0.0)), 6),
+            estimatedCostUsd=round(est_cost, 6),
             actualCostUsd=agg.get("actualCostUsd"),
             averageLatencyMs=avg_latency,
             successRate=success_rate,
@@ -1170,11 +1175,23 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
                 existing_snap = doc_ref.get()
                 existing_data = existing_snap.to_dict() if existing_snap.exists else {}
 
-                pricing_prov = (
-                    MetadataProvenance.DISCOVERED_LIVE
-                    if item.input_price_per_million_usd is not None
-                    else MetadataProvenance(existing_data.get("pricingProvenance", "unknown"))
-                )
+                existing_prov = MetadataProvenance(existing_data.get("pricingProvenance", "unknown"))
+                if existing_prov == MetadataProvenance.ADMIN_VERIFIED:
+                    in_price = existing_data.get("inputPricePerMillionUsd")
+                    out_price = existing_data.get("outputPricePerMillionUsd")
+                    pricing_prov = MetadataProvenance.ADMIN_VERIFIED
+                elif item.input_price_per_million_usd is not None:
+                    in_price = item.input_price_per_million_usd
+                    out_price = item.output_price_per_million_usd
+                    pricing_prov = (
+                        MetadataProvenance.PROVIDER_DOCUMENTED
+                        if item.metadata_provenance == MetadataProvenance.PROVIDER_DOCUMENTED
+                        else MetadataProvenance.DISCOVERED_LIVE
+                    )
+                else:
+                    in_price = existing_data.get("inputPricePerMillionUsd")
+                    out_price = existing_data.get("outputPricePerMillionUsd")
+                    pricing_prov = existing_prov
                 entry = ModelRegistryEntry(
                     entryId=entry_id,
                     tenantId=tenant_id,
@@ -1197,18 +1214,10 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
                     supportsVideo=item.supports_video,
                     supportsReasoning=item.supports_reasoning,
                     supportsEmbeddings=item.supports_embeddings,
-                    inputPricePerMillionUsd=(
-                        item.input_price_per_million_usd
-                        if item.input_price_per_million_usd is not None
-                        else existing_data.get("inputPricePerMillionUsd")
-                    ),
-                    outputPricePerMillionUsd=(
-                        item.output_price_per_million_usd
-                        if item.output_price_per_million_usd is not None
-                        else existing_data.get("outputPricePerMillionUsd")
-                    ),
+                    inputPricePerMillionUsd=in_price,
+                    outputPricePerMillionUsd=out_price,
                     pricingProvenance=pricing_prov,
-                    capabilityProvenance=item.metadata_provenance,
+                    capabilityProvenance=MetadataProvenance.DISCOVERED_LIVE,
                     region=connection.region,
                     discoveredAt=now,
                     updatedAt=now,
@@ -1412,13 +1421,43 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
 
         _txn(self._db.transaction())
 
+    def _enrich_request_cost(self, rec: RequestExecutionRecord) -> RequestExecutionRecord:
+        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+            est = estimate_cost_from_token_counts(
+                rec.serving_provider,
+                rec.resolved_model_id,
+                rec.input_tokens,
+                rec.output_tokens,
+            )
+            if est is not None:
+                return rec.model_copy(update={"estimated_cost_usd": est})
+        return rec
+
+    def _enrich_usage_cost(self, rec: UsageMeteringRecord) -> UsageMeteringRecord:
+        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+            est = estimate_cost_from_token_counts(
+                rec.serving_provider,
+                rec.model_id,
+                rec.input_tokens,
+                rec.output_tokens,
+                cached_tokens=rec.cached_tokens,
+            )
+            if est is not None:
+                return rec.model_copy(
+                    update={
+                        "estimated_cost_usd": est,
+                        "pricing_provenance": MetadataProvenance.PROVIDER_DOCUMENTED,
+                    }
+                )
+        return rec
+
     def get_request_record(
         self, tenant_id: str, request_id: str
     ) -> Optional[RequestExecutionRecord]:
         snap = self._tenant_ref(tenant_id).collection("requests").document(request_id).get()
         if not snap.exists:
             return None
-        return RequestExecutionRecord.model_validate(snap.to_dict())
+        return self._enrich_request_cost(RequestExecutionRecord.model_validate(snap.to_dict()))
 
     def list_request_records(
         self, tenant_id: str, limit: int = 100
@@ -1430,7 +1469,11 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             .limit(_clamp_limit(limit, max_limit=500))
             .stream()
         )
-        return [RequestExecutionRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
+        return [
+            self._enrich_request_cost(RequestExecutionRecord.model_validate(d.to_dict()))
+            for d in docs
+            if d.to_dict()
+        ]
 
     def list_usage_records(
         self, tenant_id: str, limit: int = 100
@@ -1442,7 +1485,11 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
             .limit(_clamp_limit(limit, max_limit=500))
             .stream()
         )
-        return [UsageMeteringRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
+        return [
+            self._enrich_usage_cost(UsageMeteringRecord.model_validate(d.to_dict()))
+            for d in docs
+            if d.to_dict()
+        ]
 
     def get_tenant_spent_usd(self, tenant_id: str) -> float:
         snap = self._tenant_ref(tenant_id).collection("usageAggregates").document("lifetime").get()

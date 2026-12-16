@@ -211,7 +211,7 @@ def test_unified_chat_responses_embeddings_sse_and_hf_paths(gateway_env):
     assert body_oa["routellm"]["pricing_provenance"] == "admin_verified"
     req_id_oa = body_oa["routellm"]["request_id"]
 
-    # 2. Anthropic native translation via same unified endpoint (unverified pricing -> None)
+    # 2. Anthropic native translation via same unified endpoint (provider-documented pricing)
     r_ant = c.post(
         "/v1/chat/completions",
         headers=hdr(akey),
@@ -225,10 +225,11 @@ def test_unified_chat_responses_embeddings_sse_and_hf_paths(gateway_env):
     assert body_ant["choices"][0]["message"]["content"] == "Hello from Claude"
     assert body_ant["routellm"]["serving_provider"] == "anthropic"
     assert body_ant["routellm"]["model_family"] == "claude"
-    assert body_ant["routellm"]["estimated_cost_usd"] is None
-    assert body_ant["routellm"]["pricing_provenance"] == "unknown"
+    assert body_ant["routellm"]["estimated_cost_usd"] is not None
+    assert body_ant["routellm"]["estimated_cost_usd"] > 0
+    assert body_ant["routellm"]["pricing_provenance"] == "provider_documented"
 
-    # 3. Together HuggingFace-style model ID preserved without prefix mangling
+    # 3. Together HuggingFace-style model ID preserved without prefix mangling (third-party host -> unknown pricing)
     r_tog = c.post(
         "/v1/chat/completions",
         headers=hdr(akey),
@@ -241,6 +242,8 @@ def test_unified_chat_responses_embeddings_sse_and_hf_paths(gateway_env):
     assert r_tog.json()["choices"][0]["message"]["content"] == "Hello from Together Llama"
     assert r_tog.json()["routellm"]["serving_provider"] == "together"
     assert r_tog.json()["routellm"]["model_family"] == "llama"
+    assert r_tog.json()["routellm"]["estimated_cost_usd"] is None
+    assert r_tog.json()["routellm"]["pricing_provenance"] == "unknown"
 
     # 4. Normalized SSE streaming across native Anthropic Messages API
     with c.stream(

@@ -95,6 +95,7 @@ from app.domain.routing import (
     RoutingPolicyUpdateRequest,
 )
 from app.providers.presets import infer_model_family
+from app.providers.pricing import estimate_cost_from_token_counts
 from app.rag.embeddings import cosine_similarity
 from app.rag.processor import extract_prompt_variables
 from app.repositories.base import RouteLLMRepository
@@ -816,11 +817,22 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         for item in discovered:
             eid = _model_entry_id(connection.connection_id, item.model_id)
             prev = bucket.get(eid)
-            pricing_prov = (
-                MetadataProvenance.DISCOVERED_LIVE
-                if item.input_price_per_million_usd is not None
-                else (prev.pricing_provenance if prev else MetadataProvenance.UNKNOWN)
-            )
+            if prev and prev.pricing_provenance == MetadataProvenance.ADMIN_VERIFIED:
+                in_price = prev.input_price_per_million_usd
+                out_price = prev.output_price_per_million_usd
+                pricing_prov = MetadataProvenance.ADMIN_VERIFIED
+            elif item.input_price_per_million_usd is not None:
+                in_price = item.input_price_per_million_usd
+                out_price = item.output_price_per_million_usd
+                pricing_prov = (
+                    MetadataProvenance.PROVIDER_DOCUMENTED
+                    if item.metadata_provenance == MetadataProvenance.PROVIDER_DOCUMENTED
+                    else MetadataProvenance.DISCOVERED_LIVE
+                )
+            else:
+                in_price = prev.input_price_per_million_usd if prev else None
+                out_price = prev.output_price_per_million_usd if prev else None
+                pricing_prov = prev.pricing_provenance if prev else MetadataProvenance.UNKNOWN
             entry = ModelRegistryEntry(
                 entryId=eid,
                 tenantId=tenant_id,
@@ -843,18 +855,10 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
                 supportsVideo=item.supports_video,
                 supportsReasoning=item.supports_reasoning,
                 supportsEmbeddings=item.supports_embeddings,
-                inputPricePerMillionUsd=(
-                    item.input_price_per_million_usd
-                    if item.input_price_per_million_usd is not None
-                    else (prev.input_price_per_million_usd if prev else None)
-                ),
-                outputPricePerMillionUsd=(
-                    item.output_price_per_million_usd
-                    if item.output_price_per_million_usd is not None
-                    else (prev.output_price_per_million_usd if prev else None)
-                ),
+                inputPricePerMillionUsd=in_price,
+                outputPricePerMillionUsd=out_price,
                 pricingProvenance=pricing_prov,
-                capabilityProvenance=item.metadata_provenance,
+                capabilityProvenance=MetadataProvenance.DISCOVERED_LIVE,
                 region=connection.region,
                 discoveredAt=now,
                 updatedAt=now,
@@ -998,22 +1002,53 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         self.requests.setdefault(tenant_id, {})[request_record.request_id] = request_record
         usage_bucket[usage_record.usage_id] = usage_record
 
+    def _enrich_request_cost(self, rec: RequestExecutionRecord) -> RequestExecutionRecord:
+        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+            est = estimate_cost_from_token_counts(
+                rec.serving_provider,
+                rec.resolved_model_id,
+                rec.input_tokens,
+                rec.output_tokens,
+            )
+            if est is not None:
+                return rec.model_copy(update={"estimated_cost_usd": est})
+        return rec
+
+    def _enrich_usage_cost(self, rec: UsageMeteringRecord) -> UsageMeteringRecord:
+        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+            est = estimate_cost_from_token_counts(
+                rec.serving_provider,
+                rec.model_id,
+                rec.input_tokens,
+                rec.output_tokens,
+                cached_tokens=rec.cached_tokens,
+            )
+            if est is not None:
+                return rec.model_copy(
+                    update={
+                        "estimated_cost_usd": est,
+                        "pricing_provenance": MetadataProvenance.PROVIDER_DOCUMENTED,
+                    }
+                )
+        return rec
+
     def get_request_record(
         self, tenant_id: str, request_id: str
     ) -> Optional[RequestExecutionRecord]:
-        return self.requests.get(tenant_id, {}).get(request_id)
+        rec = self.requests.get(tenant_id, {}).get(request_id)
+        return self._enrich_request_cost(rec) if rec else None
 
     def list_request_records(
         self, tenant_id: str, limit: int = 100
     ) -> List[RequestExecutionRecord]:
-        items = list(self.requests.get(tenant_id, {}).values())
+        items = [self._enrich_request_cost(r) for r in self.requests.get(tenant_id, {}).values()]
         items.sort(key=lambda x: x.created_at, reverse=True)
         return items[:limit]
 
     def list_usage_records(
         self, tenant_id: str, limit: int = 50
     ) -> List[UsageMeteringRecord]:
-        items = list(self.usage.get(tenant_id, {}).values())
+        items = [self._enrich_usage_cost(u) for u in self.usage.get(tenant_id, {}).values()]
         items.sort(key=lambda x: x.created_at, reverse=True)
         return items[:limit]
 

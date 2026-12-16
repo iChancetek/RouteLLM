@@ -358,5 +358,82 @@ def test_responses_api_flat_tools_vision_and_healthy_connection_priority(monkeyp
         assert data["output_text"] == "Responses API OK"
         # Must route to the HEALTHY connection, not the unhealthy duplicate!
         assert used_conn_ids == [good_conn["connectionId"]]
+        # And must automatically compute provider-documented cost for gpt-5.4-mini (45 in / 15 out)
+        assert data["routellm"]["estimated_cost_usd"] is not None
+        assert data["routellm"]["estimated_cost_usd"] > 0
+        assert data["routellm"]["pricing_provenance"] == "provider_documented"
+
+        # Overview metrics must immediately show non-zero estimatedCostUsd
+        ov = c.get("/v1/overview", headers=ha).json()
+        assert ov["estimatedCostUsd"] > 0
+
+
+def test_documented_pricing_and_historical_cost_reconciliation():
+    """Verify official documented rates for OpenAI/Anthropic/Gemini/DeepSeek,
+    strict UNKNOWN for self-hosted/third-party, and automatic historical record reconciliation."""
+    from app.domain.gateway import RequestExecutionRecord, UsageMeteringRecord
+    from app.domain.providers import CanonicalUsage, MetadataProvenance, ModelFamily, ServingProvider
+    from app.providers.pricing import compute_documented_cost_usd
+
+    cost_4o, prov_4o = compute_documented_cost_usd(
+        ServingProvider.OPENAI,
+        "gpt-4o-mini-2024-07-18",
+        CanonicalUsage(input_tokens=4000, output_tokens=2000, total_tokens=6000),
+    )
+    assert prov_4o == MetadataProvenance.PROVIDER_DOCUMENTED
+    assert cost_4o == round((4000 / 1_000_000) * 0.15 + (2000 / 1_000_000) * 0.60, 8)
+
+    cost_chat_latest, prov_cl = compute_documented_cost_usd(
+        ServingProvider.OPENAI,
+        "chat-latest",
+        CanonicalUsage(input_tokens=1000, output_tokens=500, total_tokens=1500),
+    )
+    assert prov_cl == MetadataProvenance.PROVIDER_DOCUMENTED
+    assert cost_chat_latest is not None and cost_chat_latest > 0
+
+    cost_vllm, prov_vllm = compute_documented_cost_usd(
+        ServingProvider.SELF_HOSTED_VLLM,
+        "meta-llama/Llama-3.3-70B-Instruct",
+        CanonicalUsage(input_tokens=1000, output_tokens=500, total_tokens=1500),
+    )
+    assert cost_vllm is None
+    assert prov_vllm == MetadataProvenance.UNKNOWN
+
+    # Historical usage record stored with estimatedCostUsd=None reconciles on read
+    repo = InMemoryRouteLLMRepository()
+    req_rec = RequestExecutionRecord(
+        requestId="req_hist_1",
+        tenantId="t_hist",
+        endpoint="/v1/chat/completions",
+        authMode="api_key",
+        requestedModel="openai/chat-latest",
+        resolvedModelId="chat-latest",
+        connectionId="conn_1",
+        servingProvider=ServingProvider.OPENAI,
+        modelFamily=ModelFamily.OPENAI,
+        inputTokens=2000,
+        outputTokens=1000,
+        totalTokens=3000,
+        estimatedCostUsd=None,
+    )
+    usage_rec = UsageMeteringRecord(
+        usageId="req_hist_1",
+        requestId="req_hist_1",
+        tenantId="t_hist",
+        connectionId="conn_1",
+        servingProvider=ServingProvider.OPENAI,
+        modelId="chat-latest",
+        modelFamily=ModelFamily.OPENAI,
+        inputTokens=2000,
+        outputTokens=1000,
+        totalTokens=3000,
+        estimatedCostUsd=None,
+    )
+    repo.record_gateway_execution("t_hist", req_rec, usage_rec)
+    reconciled_usage = repo.list_usage_records("t_hist")
+    assert reconciled_usage[0].estimated_cost_usd is not None
+    assert reconciled_usage[0].estimated_cost_usd > 0
+    assert reconciled_usage[0].pricing_provenance == MetadataProvenance.PROVIDER_DOCUMENTED
+
 
 

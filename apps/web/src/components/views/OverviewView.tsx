@@ -69,6 +69,7 @@ import {
   buildWorkloadChannels,
   classifyUsageRecordToWorkload,
   computeTrafficShareAnalytics,
+  formatUsdCost,
   getProviderPalette,
 } from "@/lib/live-telemetry";
 
@@ -204,14 +205,14 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setMetrics((prev) =>
           prev
             ? {
-                ...prev,
-                totalRequests: agg.totalRequests,
-                totalTokens: agg.totalTokens,
-                estimatedCostUsd: agg.estimatedCostUsd,
-                actualCostUsd: agg.actualCostUsd ?? prev.actualCostUsd,
-                averageLatencyMs: agg.averageLatencyMs,
-                successRate: agg.successRate,
-              }
+              ...prev,
+              totalRequests: agg.totalRequests,
+              totalTokens: agg.totalTokens,
+              estimatedCostUsd: agg.estimatedCostUsd,
+              actualCostUsd: agg.actualCostUsd ?? prev.actualCostUsd,
+              averageLatencyMs: agg.averageLatencyMs,
+              successRate: agg.successRate,
+            }
             : prev
         );
       },
@@ -223,9 +224,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setMetrics((prev) =>
           prev
             ? {
-                ...prev,
-                activeProviders: items.filter((p) => p.enabled).length,
-              }
+              ...prev,
+              activeProviders: items.filter((p) => p.enabled).length,
+            }
             : prev
         );
       },
@@ -234,9 +235,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setMetrics((prev) =>
           prev
             ? {
-                ...prev,
-                applicationsCount: items.length,
-              }
+              ...prev,
+              applicationsCount: items.length,
+            }
             : prev
         );
       },
@@ -245,9 +246,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setMetrics((prev) =>
           prev
             ? {
-                ...prev,
-                activeApiKeysCount: items.filter((k) => k.status === "active").length,
-              }
+              ...prev,
+              activeApiKeysCount: items.filter((k) => k.status === "active").length,
+            }
             : prev
         );
       },
@@ -363,19 +364,19 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       setDeepDive((prev) =>
         prev
           ? {
-              ...prev,
-              traceLoading: false,
-              itemsTitle: "Metered Usage Record",
-              items: [
-                {
-                  id: record.usageId,
-                  title: `${record.servingProvider}/${record.modelId}`,
-                  subtitle: `${record.inputTokens} prompt / ${record.outputTokens} completion tokens · ${record.latencyMs} ms`,
-                  badge: record.status,
-                  badgeTone: record.status === "succeeded" ? "emerald" : "rose",
-                },
-              ],
-            }
+            ...prev,
+            traceLoading: false,
+            itemsTitle: "Metered Usage Record",
+            items: [
+              {
+                id: record.usageId,
+                title: `${record.servingProvider}/${record.modelId}`,
+                subtitle: `${record.inputTokens} prompt / ${record.outputTokens} completion tokens · ${record.latencyMs} ms`,
+                badge: record.status,
+                badgeTone: record.status === "succeeded" ? "emerald" : "rose",
+              },
+            ],
+          }
           : null
       );
     }
@@ -419,10 +420,10 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       donut:
         breakdownDonut.length > 0
           ? {
-              title: `${ch.title} Breakdown`,
-              centerLabel: ch.activeAssetsUnit,
-              data: breakdownDonut,
-            }
+            title: `${ch.title} Breakdown`,
+            centerLabel: ch.activeAssetsUnit,
+            data: breakdownDonut,
+          }
           : undefined,
       itemsTitle: `Active ${ch.title} Entities & Routes`,
       items: [
@@ -508,9 +509,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       errorNote: link.errorSummary ? `Last Error: ${link.errorSummary}` : null,
       onClick: onNavigate
         ? () => {
-            onNavigate("providers");
-            setDeepDive(null);
-          }
+          onNavigate("providers");
+          setDeepDive(null);
+        }
         : undefined,
     };
   }
@@ -758,6 +759,11 @@ resp = client.chat.completions.create(
   }'`;
   })();
 
+  const effectiveEstimatedCostUsd =
+    metrics && metrics.estimatedCostUsd > 0
+      ? metrics.estimatedCostUsd
+      : (trafficSummary.totalCostUsd ?? metrics?.estimatedCostUsd ?? null);
+
   const kpiCards = [
     {
       id: "requests",
@@ -802,11 +808,13 @@ resp = client.chat.completions.create(
     {
       id: "cost",
       label: "Estimated Cost",
-      value: metrics ? `$${metrics.estimatedCostUsd.toFixed(4)}` : "—",
+      value: metrics ? formatUsdCost(effectiveEstimatedCostUsd) : "—",
       sub:
         metrics?.actualCostUsd != null
-          ? `Actual: $${metrics.actualCostUsd.toFixed(4)}`
-          : "Verified pricing only",
+          ? `Actual: ${formatUsdCost(metrics.actualCostUsd)}`
+          : (effectiveEstimatedCostUsd ?? 0) > 0
+            ? "Provider-documented est."
+            : "Verified pricing only",
       icon: DollarSign,
       barGradient: "from-emerald-500 to-teal-400",
       accent:
@@ -955,16 +963,14 @@ resp = client.chat.completions.create(
             <button
               type="button"
               onClick={() => setLivePolling((v) => !v)}
-              className={`px-2.5 py-0.5 rounded-full border text-[10px] inline-flex items-center gap-1.5 transition ${
-                livePolling
+              className={`px-2.5 py-0.5 rounded-full border text-[10px] inline-flex items-center gap-1.5 transition ${livePolling
                   ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
                   : "bg-slate-100 dark:bg-white/[0.05] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
-              }`}
+                }`}
             >
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  livePolling ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
-                }`}
+                className={`w-1.5 h-1.5 rounded-full ${livePolling ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                  }`}
               />
               {!livePolling
                 ? "PAUSED"
@@ -1047,11 +1053,10 @@ resp = client.chat.completions.create(
                 key={s.step}
                 type="button"
                 onClick={() => onNavigate?.(s.target)}
-                className={`text-left p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${
-                  s.done
+                className={`text-left p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${s.done
                     ? "bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-400/30"
                     : "bg-white/80 dark:bg-obsidian-950/70 border-slate-200 dark:border-white/[0.08] hover:border-indigo-400 dark:hover:border-cyan-400/50"
-                }`}
+                  }`}
               >
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
@@ -1185,11 +1190,10 @@ resp = client.chat.completions.create(
                   key={t.id}
                   type="button"
                   onClick={() => setCodeTab(t.id)}
-                  className={`flex-1 py-1 px-2 rounded-lg transition ${
-                    codeTab === t.id
+                  className={`flex-1 py-1 px-2 rounded-lg transition ${codeTab === t.id
                       ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm dark:shadow-none border border-slate-200 dark:border-cyan-400/30 font-semibold"
                       : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                  }`}
+                    }`}
                 >
                   {t.label}
                 </button>
@@ -1371,11 +1375,10 @@ resp = client.chat.completions.create(
                       </span>
                     )}
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${
-                        u.status === "succeeded"
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${u.status === "succeeded"
                           ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                           : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                      }`}
+                        }`}
                     >
                       {u.status}
                     </span>

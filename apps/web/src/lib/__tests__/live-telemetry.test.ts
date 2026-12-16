@@ -7,7 +7,9 @@ import {
   classifyModelIdToWorkload,
   computePlatformAnalytics,
   computeTrafficShareAnalytics,
+  estimateDocumentedCostUsd,
   filterByTimeInterval,
+  formatUsdCost,
 } from "../live-telemetry";
 import {
   ApiKeyRecord,
@@ -204,13 +206,15 @@ describe("live-telemetry analytics", () => {
     ).toEqual(["day"]);
   });
 
-  it("reconciles deduplicated traffic share, tokens, latency, and honest null cost", () => {
+  it("reconciles deduplicated traffic share, documented OpenAI cost, and honest null cost for self-hosted models", () => {
     const duplicate = { ...SAMPLE_USAGE[0] };
-    const unpriced: UsageMeteringRecord = {
+    const unpricedSelfHosted: UsageMeteringRecord = {
       ...SAMPLE_USAGE[0],
       usageId: "u3",
       requestId: "req3",
-      modelId: "gpt-5-nano",
+      servingProvider: "self_hosted_vllm",
+      modelId: "custom-local-llama-70b",
+      modelFamily: "llama",
       inputTokens: 80,
       outputTokens: 20,
       totalTokens: 100,
@@ -221,7 +225,7 @@ describe("live-telemetry analytics", () => {
       createdAt: "2026-12-16T00:02:00Z",
     };
 
-    const summary = computeTrafficShareAnalytics([...SAMPLE_USAGE, duplicate, unpriced]);
+    const summary = computeTrafficShareAnalytics([...SAMPLE_USAGE, duplicate, unpricedSelfHosted]);
     // Deduplication removes duplicate req1 -> exactly 3 requests
     expect(summary.totalRequests).toBe(3);
     expect(summary.succeededRequests).toBe(2);
@@ -234,9 +238,13 @@ describe("live-telemetry analytics", () => {
     // Provider traffic share sums strictly to 100%
     const provSum = summary.providers.reduce((acc, p) => acc + p.trafficSharePct, 0);
     expect(provSum).toBeCloseTo(100, 4);
-    expect(summary.providers[0].provider).toBe("openai");
-    expect(summary.providers[0].requests).toBe(2);
-    expect(summary.models.find((m) => m.modelId === "gpt-5-nano")?.costUsd).toBeNull();
+    expect(summary.models.find((m) => m.modelId === "custom-local-llama-70b")?.costUsd).toBeNull();
+
+    // Documented commercial provider cost calculation for historical records with null stored cost
+    const documented = estimateDocumentedCostUsd("openai", "gpt-4o-mini-2024-07-18", 2000, 1000);
+    expect(documented).toBeCloseTo(0.0009, 6);
+    expect(formatUsdCost(documented)).toBe("$0.000900");
+    expect(estimateDocumentedCostUsd("self_hosted_vllm", "custom-local-llama-70b", 2000, 1000)).toBeNull();
   });
 
   it("aggregates per-platform requests, tokens, active models, and last activity", () => {

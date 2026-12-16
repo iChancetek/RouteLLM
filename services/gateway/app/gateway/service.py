@@ -61,6 +61,7 @@ from app.observability.telemetry import (
 )
 from app.providers.openai_compat import classify_non_chat_model_modality
 from app.providers.presets import infer_model_family
+from app.providers.pricing import compute_documented_cost_usd
 from app.providers.registry import ProviderAdapterFactory
 from app.repositories.base import RouteLLMRepository
 from app.routing.circuit_breaker import CircuitBreakerRegistry
@@ -98,23 +99,33 @@ def parse_model_selector(
 
 
 def calculate_verified_cost(
-    model_entry: Optional[ModelRegistryEntry], usage: CanonicalUsage
+    model_entry: Optional[ModelRegistryEntry],
+    usage: CanonicalUsage,
+    *,
+    serving_provider: Optional[ServingProvider] = None,
+    resolved_model_id: Optional[str] = None,
 ) -> Tuple[Optional[float], MetadataProvenance]:
-    """Compute cost strictly from verified pricing metadata; never fabricate prices."""
-    if model_entry is None:
-        return None, MetadataProvenance.UNKNOWN
-    if (
-        model_entry.input_price_per_million_usd is None
-        and model_entry.output_price_per_million_usd is None
-    ):
-        return None, MetadataProvenance.UNKNOWN
+    """Compute cost from admin-verified/live pricing first, then official provider-documented rates.
 
-    in_rate = float(model_entry.input_price_per_million_usd or 0.0)
-    out_rate = float(model_entry.output_price_per_million_usd or 0.0)
-    cost = (usage.input_tokens / 1_000_000.0) * in_rate + (
-        usage.output_tokens / 1_000_000.0
-    ) * out_rate
-    return round(cost, 8), model_entry.pricing_provenance
+    Never fabricates prices for self-hosted, third-party host, or uncataloged models.
+    """
+    if model_entry is not None and (
+        model_entry.input_price_per_million_usd is not None
+        or model_entry.output_price_per_million_usd is not None
+    ):
+        in_rate = float(model_entry.input_price_per_million_usd or 0.0)
+        out_rate = float(model_entry.output_price_per_million_usd or 0.0)
+        cost = (usage.input_tokens / 1_000_000.0) * in_rate + (
+            usage.output_tokens / 1_000_000.0
+        ) * out_rate
+        return round(cost, 8), model_entry.pricing_provenance
+
+    eff_provider = serving_provider or (model_entry.serving_provider if model_entry else None)
+    eff_model = resolved_model_id or (model_entry.model_id if model_entry else None)
+    if eff_provider is not None and eff_model:
+        return compute_documented_cost_usd(eff_provider, eff_model, usage)
+
+    return None, MetadataProvenance.UNKNOWN
 
 
 def translate_chat_request(
@@ -625,7 +636,12 @@ class UnifiedGatewayService:
         project_id: Optional[str] = None,
         agent_id: Optional[str] = None,
     ) -> Tuple[Optional[float], MetadataProvenance]:
-        cost_usd, pricing_prov = calculate_verified_cost(model_entry, usage)
+        cost_usd, pricing_prov = calculate_verified_cost(
+            model_entry,
+            usage,
+            serving_provider=connection.serving_provider,
+            resolved_model_id=resolved_model_id,
+        )
         family = (
             model_entry.model_family
             if model_entry
