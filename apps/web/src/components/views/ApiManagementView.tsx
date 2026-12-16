@@ -103,7 +103,7 @@ export function ApiManagementView() {
       const token = await getIdToken();
       const [keyList, appList] = await Promise.all([
         gatewayApi.listApiKeys(token, activeTenantId),
-        gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+        gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
       ]);
       setKeys(keyList);
       setApps(appList);

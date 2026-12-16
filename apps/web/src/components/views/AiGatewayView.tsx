@@ -123,9 +123,9 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         const [pList, mList, uList, rList, aList, kList] = await Promise.all([
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
           gatewayApi.listModels(token, activeTenantId),
-          gatewayApi.listUsage(token, activeTenantId, 250),
-          gatewayApi.listRequestTraces(token, activeTenantId, 200).catch(() => [] as RequestTraceRecord[]),
-          gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+          gatewayApi.listUsage(token, activeTenantId, 100),
+          gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
+          gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
           gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
         ]);
         const enabled = mList.filter((m) => m.enabled);

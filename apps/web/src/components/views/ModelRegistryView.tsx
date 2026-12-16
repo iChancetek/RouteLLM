@@ -58,7 +58,7 @@ export function ModelRegistryView() {
           servingProvider: providerFilter,
         }),
         gatewayApi.listProviders(token, activeTenantId),
-        gatewayApi.listUsage(token, activeTenantId, 250).catch(() => [] as UsageMeteringRecord[]),
+        gatewayApi.listUsage(token, activeTenantId, 100).catch(() => [] as UsageMeteringRecord[]),
       ]);
       setModels(mList);
       setConnections(cList);

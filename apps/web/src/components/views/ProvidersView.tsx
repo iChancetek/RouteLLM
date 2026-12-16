@@ -75,8 +75,8 @@ export function ProvidersView() {
       const [presetList, connList, usageList, appList, keyList, agentList] = await Promise.all([
         gatewayApi.listProviderPresets(token),
         gatewayApi.listProviders(token, activeTenantId),
-        gatewayApi.listUsage(token, activeTenantId, 500).catch(() => [] as UsageMeteringRecord[]),
-        gatewayApi.listApplications(token, activeTenantId, 200).catch(() => [] as ApplicationRecord[]),
+        gatewayApi.listUsage(token, activeTenantId, 100).catch(() => [] as UsageMeteringRecord[]),
+        gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
         gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
         gatewayApi.listAgents(token, activeTenantId).catch(() => [] as AgentRecord[]),
       ]);

@@ -194,12 +194,12 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
       const token = await getIdToken();
       const [pList, aList, kList, provList, presetList, usageList, traceList] = await Promise.all([
         gatewayApi.listProjects(token, activeTenantId),
-        gatewayApi.listApplications(token, activeTenantId, 200),
+        gatewayApi.listApplications(token, activeTenantId, 100),
         gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
         gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
         gatewayApi.listProviderPresets(token).catch(() => [] as ProviderPresetDescriptor[]),
-        gatewayApi.listUsage(token, activeTenantId, 500).catch(() => [] as UsageMeteringRecord[]),
-        gatewayApi.listRequestTraces(token, activeTenantId, 250).catch(() => [] as RequestTraceRecord[]),
+        gatewayApi.listUsage(token, activeTenantId, 100).catch(() => [] as UsageMeteringRecord[]),
+        gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
       ]);
       setProjects(pList);
       setApps(aList);
