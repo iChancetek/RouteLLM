@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -18,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  GatewayActiveModelMetric,
   GatewayOperationsSnapshot,
   GatewaySubsystemId,
   LoadBalancerEndpointMetric,
@@ -29,6 +30,7 @@ interface GatewayOperationsPanelProps {
   compact?: boolean;
   onInspectSubsystem: (id: GatewaySubsystemId) => void;
   onInspectEndpoint?: (ep: LoadBalancerEndpointMetric) => void;
+  onInspectModel?: (model: GatewayActiveModelMetric) => void;
   onInspectRequestId?: (requestId: string) => void;
   onNavigate?: (sectionId: string) => void;
 }
@@ -75,17 +77,41 @@ export function GatewayOperationsPanel({
   compact = false,
   onInspectSubsystem,
   onInspectEndpoint,
+  onInspectModel,
   onInspectRequestId,
   onNavigate,
 }: GatewayOperationsPanelProps) {
   const { loadBalancer: lb, circuitBreaker: cb, routingEngine: rt, protocolTranslation: pt, guardrails: gr, semanticCache: sc } =
     snapshot;
+  const [modelFilter, setModelFilter] = useState<"all" | "auto" | "direct" | "embeddings">("all");
+
+  const activeModelByKey = useMemo(
+    () => new Map(snapshot.activeModels.map((m) => [m.modelKey, m])),
+    [snapshot.activeModels]
+  );
+
+  const filteredActiveModels = useMemo(() => {
+    if (modelFilter === "all") return snapshot.activeModels;
+    if (modelFilter === "auto") return snapshot.activeModels.filter((m) => m.autoCount > 0);
+    if (modelFilter === "direct") return snapshot.activeModels.filter((m) => m.directCount > 0);
+    return snapshot.activeModels.filter((m) =>
+      m.gatewayEndpoints.some((e) => e.includes("embeddings"))
+    );
+  }, [snapshot.activeModels, modelFilter]);
+
+  const topActiveModelNames = snapshot.activeModels.slice(0, 3).map((m) => m.modelId);
+  const autoModelsAll = snapshot.activeModels.filter((m) => m.autoCount > 0);
+  const formatModelStrip = (names: string[], total: number) =>
+    names.length > 0
+      ? `Models: ${names.join(" · ")}${total > names.length ? ` +${total - names.length}` : ""}`
+      : "No active models yet";
 
   const subsystemCards: Array<{
     id: GatewaySubsystemId;
     title: string;
     metric: string;
     detail: string;
+    modelsLine?: string;
     status: string;
     statusTone: "emerald" | "blue" | "amber" | "rose";
     icon: React.ComponentType<{ className?: string }>;
@@ -96,6 +122,7 @@ export function GatewayOperationsPanel({
         title: "Load Balancer Pool",
         metric: `${lb.activeEndpointsCount}/${lb.totalEndpointsCount} active`,
         detail: `${lb.requestsLast60m} req/hr · P50 ${lb.p50LatencyMs != null ? `${lb.p50LatencyMs} ms` : "—"} · P95 ${lb.p95LatencyMs != null ? `${lb.p95LatencyMs} ms` : "—"}`,
+        modelsLine: formatModelStrip(topActiveModelNames, snapshot.activeModels.length),
         status: lb.enabled ? "ROUND-ROBIN ON" : "PRIORITY ORDER",
         statusTone: lb.activeEndpointsCount > 0 ? "emerald" : "rose",
         icon: Scale,
@@ -106,6 +133,13 @@ export function GatewayOperationsPanel({
         title: "Circuit Breakers & Failover",
         metric: `${cb.healthyCircuits} ok · ${cb.openCircuits} open`,
         detail: `${cb.failoverRecoveries} failovers · ${cb.cascadeEscalations} cascades · ${cb.bypassedEndpointsCount} hub bypassed`,
+        modelsLine:
+          cb.snapshots.length > 0
+            ? `Tracked: ${cb.snapshots
+                .slice(0, 3)
+                .map((c) => c.modelId)
+                .join(" · ")}${cb.snapshots.length > 3 ? ` +${cb.snapshots.length - 3}` : ""}`
+            : formatModelStrip(topActiveModelNames, snapshot.activeModels.length),
         status: cb.openCircuits > 0 || cb.bypassedEndpointsCount > 0 ? "PROTECTING" : "ALL CLOSED",
         statusTone: cb.openCircuits > 0 || cb.bypassedEndpointsCount > 0 ? "amber" : "emerald",
         icon: ShieldCheck,
@@ -116,6 +150,13 @@ export function GatewayOperationsPanel({
         title: "Intelligent Router Engine",
         metric: `${rt.autoSharePct}% Auto`,
         detail: `${rt.autoCount} auto · ${rt.directCount} direct · avg ${rt.avgCandidatesScored} cands · ${rt.activePoliciesCount} policies`,
+        modelsLine:
+          autoModelsAll.length > 0
+            ? `Auto Picks: ${autoModelsAll
+                .slice(0, 3)
+                .map((m) => m.modelId)
+                .join(" · ")}${autoModelsAll.length > 3 ? ` +${autoModelsAll.length - 3}` : ""}`
+            : formatModelStrip(topActiveModelNames, snapshot.activeModels.length),
         status: rt.privacyLockEnabled ? "PRIVACY LOCK ON" : "SCORING LIVE",
         statusTone: "blue",
         icon: GitFork,
@@ -126,6 +167,7 @@ export function GatewayOperationsPanel({
         title: "Unified API Translator",
         metric: `${pt.chatCount} chat · ${pt.responsesCount} resp`,
         detail: `${pt.embeddingsCount} embed · ${pt.streamingCount} SSE · ${pt.maxCompletionTokenAdaptations} param rewrites`,
+        modelsLine: formatModelStrip(topActiveModelNames, snapshot.activeModels.length),
         status: "OPENAI ↔ MULTI",
         statusTone: "blue",
         icon: Shuffle,
@@ -136,6 +178,7 @@ export function GatewayOperationsPanel({
         title: "Auth, Rate Limits & Budgets",
         metric: `${gr.apiKeyAuthCount} key · ${gr.firebaseAuthCount} web`,
         detail: `${gr.activeVirtualKeysCount} keys · ${gr.maxRpmCap ? `up to ${gr.maxRpmCap} RPM` : "default RPM"} · ${gr.rateLimitedOrBlockedCount} blocked`,
+        modelsLine: `${snapshot.activeModels.length} live model${snapshot.activeModels.length === 1 ? "" : "s"} governed`,
         status: gr.rateLimitedOrBlockedCount > 0 ? "ENFORCED" : "ALL VERIFIED",
         statusTone: gr.rateLimitedOrBlockedCount > 0 ? "amber" : "emerald",
         icon: Zap,
@@ -146,6 +189,7 @@ export function GatewayOperationsPanel({
         title: "Semantic Cache & Speed",
         metric: sc.hitRatePct != null ? `${sc.hitRatePct}% hit rate` : `${sc.entriesCount} cached`,
         detail: `${sc.cacheHits} hits · ${sc.cacheMisses} misses · TTFT ${lb.avgTtftMs != null ? `${lb.avgTtftMs} ms` : "—"}`,
+        modelsLine: sc.entriesCount > 0 ? "Serving cached tenant vectors" : "Ready to cache live prompts",
         status: sc.entriesCount > 0 ? "VECTOR ACTIVE" : "STANDBY",
         statusTone: sc.entriesCount > 0 ? "emerald" : "blue",
         icon: Database,
@@ -239,6 +283,11 @@ export function GatewayOperationsPanel({
               <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                 {card.detail}
               </p>
+              {card.modelsLine && (
+                <p className="text-[11px] font-mono text-blue-700 dark:text-cyan-300/90 bg-blue-50/70 dark:bg-cyan-500/10 border border-blue-200/70 dark:border-cyan-400/20 rounded-lg px-2 py-1 truncate">
+                  {card.modelsLine}
+                </p>
+              )}
             </button>
           );
         })}
@@ -309,14 +358,22 @@ export function GatewayOperationsPanel({
             {lb.endpoints.map((ep) => {
               const badge = POOL_STATE_BADGE[ep.poolState];
               return (
-                <button
+                <div
                   key={`lb-card-${ep.connectionId}`}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() =>
                     onInspectEndpoint
                       ? onInspectEndpoint(ep)
                       : onInspectSubsystem("load_balancer")
                   }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (onInspectEndpoint) onInspectEndpoint(ep);
+                      else onInspectSubsystem("load_balancer");
+                    }
+                  }}
                   className={`text-left p-4 rounded-xl border transition space-y-2.5 group cursor-pointer ${ep.poolState === "bypassed"
                       ? "bg-rose-50/40 dark:bg-rose-500/[0.05] border-rose-200 dark:border-rose-500/30 hover:border-rose-400"
                       : "bg-white/80 dark:bg-obsidian-950/70 border-slate-200 dark:border-white/[0.09] hover:border-blue-500 dark:hover:border-cyan-400/60"
@@ -388,15 +445,266 @@ export function GatewayOperationsPanel({
                     </div>
                   </div>
 
+                  {/* Live Models Being Served on This Load Balancer Endpoint */}
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.07] space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <span>Models Served ({ep.activeModelStats.length})</span>
+                      <span>{ep.discoveredModelsCount} eligible</span>
+                    </div>
+                    {ep.activeModelStats.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {ep.activeModelStats.slice(0, 4).map((ms) => {
+                          const fullModel = activeModelByKey.get(ms.modelKey);
+                          return (
+                            <button
+                              key={`ep-mod-${ep.connectionId}-${ms.modelId}`}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (fullModel && onInspectModel) {
+                                  onInspectModel(fullModel);
+                                } else if (onInspectEndpoint) {
+                                  onInspectEndpoint(ep);
+                                }
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 dark:bg-cyan-500/12 dark:hover:bg-cyan-500/20 border border-blue-200/80 dark:border-cyan-400/25 text-[10.5px] font-mono font-medium text-blue-800 dark:text-cyan-200 inline-flex items-center gap-1 transition"
+                            >
+                              <Cpu className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate max-w-[140px]">{ms.modelId}</span>
+                              <span className="text-blue-600 dark:text-cyan-300 font-bold">
+                                ({ms.requests})
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {ep.activeModelStats.length > 4 && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.06] text-[10.5px] font-mono text-slate-600 dark:text-slate-300">
+                            +{ep.activeModelStats.length - 4} more
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] font-mono text-slate-400">
+                        {ep.poolState === "bypassed"
+                          ? "0 models active — bypassed by router"
+                          : "Ready — awaiting routed traffic"}
+                      </p>
+                    )}
+                  </div>
+
                   {ep.lastError && ep.poolState === "bypassed" && (
                     <p className="text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 line-clamp-2">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       <span>Bypassed: {ep.lastError}</span>
                     </p>
                   )}
-                </button>
+                </div>
               );
             })}
+          </div>
+        )}
+      </div>
+
+      {/* Real-Time Active Models in Load Balancing & Gateway */}
+      <div className="future-glass rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-base font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+              Real-Time Active Models in Load Balancing &amp; Gateway ({snapshot.activeModels.length})
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+              Live breakdown of every model actively receiving load-balanced &amp; gateway traffic,
+              which endpoint hub serves it, Auto vs. Direct routing mode, and connected apps. Click
+              any model for a full deep dive.
+            </p>
+          </div>
+
+          {/* Interactive Filter Pills */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            {(
+              [
+                { id: "all", label: `All (${snapshot.activeModels.length})` },
+                {
+                  id: "auto",
+                  label: `Auto (${snapshot.activeModels.filter((m) => m.autoCount > 0).length})`,
+                },
+                {
+                  id: "direct",
+                  label: `Direct (${snapshot.activeModels.filter((m) => m.directCount > 0).length})`,
+                },
+                {
+                  id: "embeddings",
+                  label: `Embed (${
+                    snapshot.activeModels.filter((m) =>
+                      m.gatewayEndpoints.some((e) => e.includes("embeddings"))
+                    ).length
+                  })`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setModelFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-lg border transition font-semibold ${
+                  modelFilter === tab.id
+                    ? "keep-white bg-blue-600 border-blue-600 text-white"
+                    : "bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.1] text-slate-600 dark:text-slate-300 hover:border-blue-400"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Segmented Model Load Share Bar */}
+        {snapshot.activeModels.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span>Live Load Distribution by Active Model</span>
+              <span>
+                {snapshot.activeModels.filter((m) => m.isRecentLive).length} active in last 15m ·{" "}
+                {snapshot.totalRequests.toLocaleString()} total req
+              </span>
+            </div>
+            <div className="h-3 w-full rounded-full bg-slate-100 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] overflow-hidden flex">
+              {snapshot.activeModels.map((m) => (
+                <div
+                  key={`mod-bar-${m.modelKey}`}
+                  style={{ width: `${Math.max(3, m.loadSharePct)}%`, backgroundColor: m.color }}
+                  title={`${m.modelKey}: ${m.loadSharePct}% (${m.requests} req)`}
+                  className="h-full transition-all duration-500"
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {filteredActiveModels.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No active models match this filter yet. Send a live request through any connected app or
+            the AI Gateway to watch models appear in real time.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {filteredActiveModels.map((m) => (
+              <button
+                key={`live-mod-${m.modelKey}`}
+                type="button"
+                onClick={() =>
+                  onInspectModel
+                    ? onInspectModel(m)
+                    : onInspectSubsystem("load_balancer")
+                }
+                className="text-left p-4 rounded-xl bg-white/85 dark:bg-obsidian-950/75 hover:bg-blue-50/40 dark:hover:bg-white/[0.04] border border-slate-200 dark:border-white/[0.09] hover:border-blue-500 dark:hover:border-cyan-400/60 transition space-y-2.5 group cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold font-mono text-slate-950 dark:text-white truncate flex items-center gap-1.5">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          m.isRecentLive ? "bg-emerald-500 animate-pulse" : ""
+                        }`}
+                        style={!m.isRecentLive ? { backgroundColor: m.color } : undefined}
+                      />
+                      <span className="truncate">{m.modelId}</span>
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {m.servingProvider} · {m.gatewayEndpoints.join(", ")}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {m.isRecentLive && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/35 text-[9.5px] font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                        LIVE
+                      </span>
+                    )}
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[9.5px] font-mono font-semibold uppercase ${
+                        m.routingMode === "auto"
+                          ? "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/35 text-amber-800 dark:text-amber-300"
+                          : m.routingMode === "mixed"
+                            ? "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/35 text-indigo-700 dark:text-indigo-300"
+                            : "bg-slate-100 dark:bg-white/[0.06] border-slate-200 dark:border-white/[0.12] text-slate-700 dark:text-slate-300"
+                      }`}
+                    >
+                      {m.routingMode}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Load Share Bar */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {m.loadSharePct}% share · {m.requests} req
+                    </span>
+                    <span className="text-slate-500">
+                      {m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : "—"}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-white/[0.08] overflow-hidden">
+                    <div
+                      style={{ width: `${Math.max(4, m.loadSharePct)}%`, backgroundColor: m.color }}
+                      className="h-full rounded-full transition-all duration-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Metrics Row */}
+                <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Success</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {m.successRatePct}%
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Tokens</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {m.totalTokens.toLocaleString()}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Est. Cost</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {formatUsdCost(m.costUsd)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Load Balancer Hub & Source Apps Chips */}
+                <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono pt-1 border-t border-slate-200/70 dark:border-white/[0.07]">
+                  {m.loadBalancerTargets.slice(0, 2).map((t) => (
+                    <span
+                      key={`t-${m.modelKey}-${t.connectionId}`}
+                      className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/12 border border-indigo-200/80 dark:border-indigo-400/25 text-indigo-700 dark:text-indigo-300 truncate max-w-[165px]"
+                    >
+                      LB: {t.name} ({t.connectionId.slice(0, 8)})
+                    </span>
+                  ))}
+                  {m.sourceApps.slice(0, 2).map((a) => (
+                    <span
+                      key={`a-${m.modelKey}-${a.name}`}
+                      className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 truncate max-w-[140px]"
+                    >
+                      {a.name} ({a.requests})
+                    </span>
+                  ))}
+                  <span
+                    className={`ml-auto px-1.5 py-0.5 rounded border ${
+                      m.circuitState === "healthy"
+                        ? "bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300"
+                        : "bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/30 text-rose-700 dark:text-rose-300"
+                    }`}
+                  >
+                    {m.circuitState}
+                  </span>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </div>

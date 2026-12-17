@@ -92,6 +92,7 @@ import {
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
 import {
+  buildGatewayActiveModelDeepDive,
   buildGatewaySubsystemDeepDive,
   buildLoadBalancerEndpointDeepDive,
   computeGatewayOperationsSnapshot,
@@ -2725,6 +2726,19 @@ resp = client.chat.completions.create(
         onInspectEndpoint={(ep) =>
           setDeepDive(
             buildLoadBalancerEndpointDeepDive(ep, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void openRequestTraceById(id);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectModel={(model) =>
+          setDeepDive(
+            buildGatewayActiveModelDeepDive(model, gatewayOps, {
               onInspectRequestId: (id) => {
                 void openRequestTraceById(id);
               },

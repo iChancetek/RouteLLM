@@ -26,6 +26,46 @@ export type GatewaySubsystemId =
   | "guardrails"
   | "semantic_cache";
 
+export interface EndpointActiveModelStat {
+  modelId: string;
+  modelKey: string;
+  requests: number;
+  sharePct: number;
+  avgLatencyMs: number | null;
+  lastUsedAt: string;
+}
+
+export interface GatewayActiveModelMetric {
+  modelKey: string;
+  servingProvider: string;
+  modelId: string;
+  requests: number;
+  loadSharePct: number;
+  succeeded: number;
+  failed: number;
+  successRatePct: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgLatencyMs: number | null;
+  autoCount: number;
+  directCount: number;
+  routingMode: "auto" | "direct" | "mixed";
+  gatewayEndpoints: string[];
+  loadBalancerTargets: Array<{
+    connectionId: string;
+    name: string;
+    requests: number;
+    poolState: LoadBalancerEndpointMetric["poolState"];
+  }>;
+  sourceApps: Array<{ name: string; requests: number }>;
+  circuitState: "healthy" | "degraded" | "open" | "half_open";
+  lastUsedAt: string;
+  isRecentLive: boolean;
+  color: string;
+}
+
 export interface LoadBalancerEndpointMetric {
   connectionId: string;
   name: string;
@@ -48,6 +88,7 @@ export interface LoadBalancerEndpointMetric {
   costUsd: number | null;
   discoveredModelsCount: number;
   activeModels: string[];
+  activeModelStats: EndpointActiveModelStat[];
   lastError?: string | null;
   color: string;
 }
@@ -138,6 +179,7 @@ export interface GatewayOperationsSnapshot {
     cacheMisses: number;
     hitRatePct: number | null;
   };
+  activeModels: GatewayActiveModelMetric[];
   recentActions: GatewayActionTapeItem[];
 }
 
@@ -219,7 +261,7 @@ export function computeGatewayOperationsSnapshot(
     0
   );
 
-  // Index worst circuit state per connectionId
+  // Index worst circuit state per connectionId and per modelKey
   const circuitRank: Record<string, number> = {
     healthy: 0,
     half_open: 1,
@@ -227,10 +269,16 @@ export function computeGatewayOperationsSnapshot(
     open: 3,
   };
   const worstCircuitByConn = new Map<string, "healthy" | "degraded" | "open" | "half_open">();
+  const worstCircuitByModel = new Map<string, "healthy" | "degraded" | "open" | "half_open">();
   for (const c of circuits) {
     const cur = worstCircuitByConn.get(c.connectionId);
     if (!cur || circuitRank[c.state] > circuitRank[cur]) {
       worstCircuitByConn.set(c.connectionId, c.state);
+    }
+    const mKey = `${c.servingProvider}/${c.modelId}`;
+    const mCur = worstCircuitByModel.get(mKey);
+    if (!mCur || circuitRank[c.state] > circuitRank[mCur]) {
+      worstCircuitByModel.set(mKey, c.state);
     }
   }
 
@@ -247,6 +295,43 @@ export function computeGatewayOperationsSnapshot(
       costSum: number;
       costCount: number;
       models: Set<string>;
+      modelCounts: Map<
+        string,
+        {
+          modelId: string;
+          modelKey: string;
+          requests: number;
+          latSum: number;
+          latCount: number;
+          lastUsedAt: string;
+        }
+      >;
+    }
+  >();
+
+  // Real-time per-model aggregation across Load Balancers & Gateways
+  const modelAgg = new Map<
+    string,
+    {
+      modelKey: string;
+      servingProvider: string;
+      modelId: string;
+      requests: number;
+      succeeded: number;
+      failed: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      costSum: number;
+      costCount: number;
+      latSum: number;
+      latCount: number;
+      autoCount: number;
+      directCount: number;
+      gatewayEndpoints: Set<string>;
+      connCounts: Map<string, number>;
+      appCounts: Map<string, number>;
+      lastUsedAt: string;
     }
   >();
 
@@ -278,6 +363,69 @@ export function computeGatewayOperationsSnapshot(
         ) ?? providers.find((p) => p.servingProvider === u.servingProvider);
       if (fallbackConn) cid = fallbackConn.connectionId;
     }
+
+    const modelId = tr?.resolvedModelId || u.modelId;
+    const modelKey = `${u.servingProvider}/${modelId}`;
+    const cost = resolveRecordCostUsd(u);
+
+    // Update per-model live gateway & load balancer aggregation
+    const mEntry = modelAgg.get(modelKey) ?? {
+      modelKey,
+      servingProvider: u.servingProvider,
+      modelId,
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costSum: 0,
+      costCount: 0,
+      latSum: 0,
+      latCount: 0,
+      autoCount: 0,
+      directCount: 0,
+      gatewayEndpoints: new Set<string>(),
+      connCounts: new Map<string, number>(),
+      appCounts: new Map<string, number>(),
+      lastUsedAt: u.createdAt,
+    };
+    mEntry.requests += 1;
+    if (u.status === "succeeded") mEntry.succeeded += 1;
+    else mEntry.failed += 1;
+    mEntry.inputTokens += u.inputTokens || 0;
+    mEntry.outputTokens += u.outputTokens || 0;
+    mEntry.totalTokens += u.totalTokens || 0;
+    if (cost != null && Number.isFinite(cost)) {
+      mEntry.costSum += cost;
+      mEntry.costCount += 1;
+    }
+    if (Number.isFinite(u.latencyMs) && u.latencyMs > 0) {
+      mEntry.latSum += u.latencyMs;
+      mEntry.latCount += 1;
+    }
+    if (tr?.routingDecision?.mode === "auto") mEntry.autoCount += 1;
+    else mEntry.directCount += 1;
+
+    const gwEndpoint =
+      tr?.endpoint ||
+      (modelId.toLowerCase().includes("embed") ? "/v1/embeddings" : "/v1/chat/completions");
+    mEntry.gatewayEndpoints.add(gwEndpoint);
+    if (cid) {
+      mEntry.connCounts.set(cid, (mEntry.connCounts.get(cid) ?? 0) + 1);
+    }
+    const resolvedScope = resolveRecordAppScopeId(u, applications, apiKeys);
+    const appLabel =
+      appNameById.get(resolvedScope) ??
+      (resolvedScope === "__api_key_unscoped__"
+        ? "External API Key"
+        : "Console / Playground");
+    mEntry.appCounts.set(appLabel, (mEntry.appCounts.get(appLabel) ?? 0) + 1);
+    if (u.createdAt > mEntry.lastUsedAt) {
+      mEntry.lastUsedAt = u.createdAt;
+    }
+    modelAgg.set(modelKey, mEntry);
+
     if (!cid) continue;
 
     const bucket = connStats.get(cid) ?? {
@@ -290,6 +438,7 @@ export function computeGatewayOperationsSnapshot(
       costSum: 0,
       costCount: 0,
       models: new Set<string>(),
+      modelCounts: new Map(),
     };
     bucket.requests += 1;
     if (u.status === "succeeded") bucket.succeeded += 1;
@@ -299,12 +448,26 @@ export function computeGatewayOperationsSnapshot(
       bucket.latCount += 1;
     }
     bucket.tokens += u.totalTokens || 0;
-    const cost = resolveRecordCostUsd(u);
     if (cost != null && Number.isFinite(cost)) {
       bucket.costSum += cost;
       bucket.costCount += 1;
     }
-    bucket.models.add(u.modelId);
+    bucket.models.add(modelId);
+    const mc = bucket.modelCounts.get(modelId) ?? {
+      modelId,
+      modelKey,
+      requests: 0,
+      latSum: 0,
+      latCount: 0,
+      lastUsedAt: u.createdAt,
+    };
+    mc.requests += 1;
+    if (Number.isFinite(u.latencyMs) && u.latencyMs > 0) {
+      mc.latSum += u.latencyMs;
+      mc.latCount += 1;
+    }
+    if (u.createdAt > mc.lastUsedAt) mc.lastUsedAt = u.createdAt;
+    bucket.modelCounts.set(modelId, mc);
     connStats.set(cid, bucket);
   }
 
@@ -366,6 +529,16 @@ export function computeGatewayOperationsSnapshot(
         costUsd: st && st.costCount > 0 ? st.costSum : null,
         discoveredModelsCount: p.discoveredModelsCount,
         activeModels: Array.from(st?.models ?? []),
+        activeModelStats: Array.from(st?.modelCounts.values() ?? [])
+          .sort((a, b) => b.requests - a.requests || b.lastUsedAt.localeCompare(a.lastUsedAt))
+          .map((mc) => ({
+            modelId: mc.modelId,
+            modelKey: mc.modelKey,
+            requests: mc.requests,
+            sharePct: reqs > 0 ? Number(((mc.requests / reqs) * 100).toFixed(1)) : 0,
+            avgLatencyMs: mc.latCount > 0 ? Math.round(mc.latSum / mc.latCount) : null,
+            lastUsedAt: mc.lastUsedAt,
+          })),
         lastError: p.lastError,
         color: PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length].hex,
       };
@@ -373,6 +546,63 @@ export function computeGatewayOperationsSnapshot(
     .sort((a, b) => {
       const rank = { serving: 0, degraded: 1, standby: 2, bypassed: 3, disabled: 4 };
       return rank[a.poolState] - rank[b.poolState] || b.requests - a.requests;
+    });
+
+  const endpointById = new Map(endpoints.map((e) => [e.connectionId, e]));
+  const totalModelReqs = reconciled.length;
+  const activeModels: GatewayActiveModelMetric[] = Array.from(modelAgg.values())
+    .sort((a, b) => b.requests - a.requests || b.lastUsedAt.localeCompare(a.lastUsedAt))
+    .map((m, idx) => {
+      const lastTs = Date.parse(m.lastUsedAt);
+      const isRecentLive =
+        Number.isFinite(lastTs) && nowMs - lastTs >= -60_000 && nowMs - lastTs <= 15 * 60_000;
+      const routingMode: GatewayActiveModelMetric["routingMode"] =
+        m.autoCount > 0 && m.directCount > 0
+          ? "mixed"
+          : m.autoCount > 0
+            ? "auto"
+            : "direct";
+      const loadBalancerTargets = Array.from(m.connCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([connectionId, requests]) => {
+          const ep = endpointById.get(connectionId);
+          return {
+            connectionId,
+            name: ep?.name ?? connectionId.slice(0, 12),
+            requests,
+            poolState: ep?.poolState ?? "serving",
+          };
+        });
+      const sourceApps = Array.from(m.appCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, requests]) => ({ name, requests }));
+
+      return {
+        modelKey: m.modelKey,
+        servingProvider: m.servingProvider,
+        modelId: m.modelId,
+        requests: m.requests,
+        loadSharePct:
+          totalModelReqs > 0 ? Number(((m.requests / totalModelReqs) * 100).toFixed(1)) : 0,
+        succeeded: m.succeeded,
+        failed: m.failed,
+        successRatePct: m.requests > 0 ? Number(((m.succeeded / m.requests) * 100).toFixed(1)) : 0,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        totalTokens: m.totalTokens,
+        costUsd: m.costCount > 0 ? m.costSum : null,
+        avgLatencyMs: m.latCount > 0 ? Math.round(m.latSum / m.latCount) : null,
+        autoCount: m.autoCount,
+        directCount: m.directCount,
+        routingMode,
+        gatewayEndpoints: Array.from(m.gatewayEndpoints),
+        loadBalancerTargets,
+        sourceApps,
+        circuitState: worstCircuitByModel.get(m.modelKey) ?? "healthy",
+        lastUsedAt: m.lastUsedAt,
+        isRecentLive,
+        color: PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length].hex,
+      };
     });
 
   const activeEndpointsCount = endpoints.filter(
@@ -641,6 +871,7 @@ export function computeGatewayOperationsSnapshot(
       cacheMisses,
       hitRatePct: computedHitRate,
     },
+    activeModels,
     recentActions,
   };
 }
@@ -1075,5 +1306,115 @@ export function buildLoadBalancerEndpointDeepDive(
     items,
     actionLabel: "Manage Provider Endpoint",
     actionSection: "providers",
+  };
+}
+
+/**
+ * Dedicated real-time deep dive for clicking any active model in the Load Balancer or Gateway panel.
+ */
+export function buildGatewayActiveModelDeepDive(
+  model: GatewayActiveModelMetric,
+  snapshot: GatewayOperationsSnapshot,
+  options: {
+    onInspectRequestId?: (requestId: string) => void;
+    onNavigate?: (sectionId: string) => void;
+  } = {}
+): DeepDiveContent {
+  const { onInspectRequestId, onNavigate } = options;
+
+  const modelActions = snapshot.recentActions.filter((a) => a.modelKey === model.modelKey);
+  const endpointItems: DeepDiveItem[] = model.loadBalancerTargets.map((t) => {
+    const ep = snapshot.loadBalancer.endpoints.find((e) => e.connectionId === t.connectionId);
+    return {
+      id: `mod-lb-${model.modelKey}-${t.connectionId}`,
+      title: `Load Balancer Hub · ${t.name} (${t.connectionId.slice(0, 12)})`,
+      subtitle: `${t.requests} req routed via ${model.gatewayEndpoints.join(", ")}${
+        ep ? ` · P${ep.priority} · Weight ${ep.weightPct}%` : ""
+      }`,
+      badge: t.poolState,
+      badgeTone:
+        t.poolState === "serving" || t.poolState === "standby"
+          ? "emerald"
+          : t.poolState === "bypassed"
+            ? "rose"
+            : "amber",
+      metric: `${Math.round((t.requests / Math.max(1, model.requests)) * 100)}%`,
+      detail: ep ? buildLoadBalancerEndpointDeepDive(ep, snapshot, options) : undefined,
+    };
+  });
+
+  const actionItems: DeepDiveItem[] = modelActions.slice(0, 10).map((a) => ({
+    id: `mod-act-${a.requestId}`,
+    title: `${a.sourceLabel} → ${a.modelKey}`,
+    subtitle: `${a.endpoint}${a.stream ? " (SSE)" : ""} · ${a.routingBadge} · LB: ${a.loadBalancerTarget} · ${a.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(a.costUsd)}`,
+    badge: a.status,
+    badgeTone: a.status === "succeeded" ? "emerald" : "rose",
+    metric: `${Math.round(a.latencyMs)} ms`,
+    onClick: onInspectRequestId ? () => onInspectRequestId(a.requestId) : undefined,
+  }));
+
+  const lbDonut = model.loadBalancerTargets.map((t, idx) => {
+    const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+    return {
+      id: t.connectionId,
+      label: `${t.name} (${t.connectionId.slice(0, 8)})`,
+      sublabel: `${t.requests} req · ${t.poolState}`,
+      value: t.requests,
+      requests: t.requests,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  return {
+    eyebrow: `Real-Time Load-Balanced Model · ${model.servingProvider.toUpperCase()}`,
+    title: `${model.modelKey}`,
+    subtitle: `Serving ${model.loadSharePct}% of gateway traffic (${model.requests} req) via ${model.gatewayEndpoints.join(", ")} · Apps: ${model.sourceApps.map((a) => `${a.name} (${a.requests})`).join(", ")}`,
+    accentColor: model.color,
+    kpis: [
+      {
+        label: "Load Share & Volume",
+        value: `${model.loadSharePct}% (${model.requests})`,
+        hint: `${model.autoCount} auto · ${model.directCount} direct`,
+      },
+      {
+        label: "Success & Circuit",
+        value: `${model.successRatePct}% · ${model.circuitState}`,
+        hint: `${model.succeeded} ok · ${model.failed} failed`,
+      },
+      {
+        label: "Latency & Cost",
+        value: model.avgLatencyMs != null ? `${model.avgLatencyMs} ms` : "—",
+        hint: `${model.totalTokens.toLocaleString()} tok · ${formatUsdCost(model.costUsd)}`,
+      },
+    ],
+    donut:
+      lbDonut.length > 0
+        ? {
+            title: "Load Balancer Endpoint Distribution for This Model",
+            centerLabel: "Calls",
+            data: lbDonut,
+          }
+        : undefined,
+    itemsTitle: `Load Balancer Targets & Live Executions (${endpointItems.length} hub${endpointItems.length === 1 ? "" : "s"}, ${actionItems.length} recent calls)`,
+    items: [
+      ...endpointItems,
+      ...actionItems,
+      ...(endpointItems.length === 0 && actionItems.length === 0
+        ? [
+            {
+              id: `mod-empty-${model.modelKey}`,
+              title: "Active Gateway Model",
+              subtitle: `${model.inputTokens.toLocaleString()} in / ${model.outputTokens.toLocaleString()} out · Est. ${formatUsdCost(model.costUsd)}`,
+              badge: model.routingMode,
+              badgeTone: "indigo" as const,
+              onClick: onNavigate ? () => onNavigate("model-registry") : undefined,
+            },
+          ]
+        : []),
+    ],
+    actionLabel: "Inspect in Model Registry",
+    actionSection: "model-registry",
   };
 }

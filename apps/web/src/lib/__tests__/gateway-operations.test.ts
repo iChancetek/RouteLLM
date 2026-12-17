@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   GatewaySubsystemId,
+  buildGatewayActiveModelDeepDive,
   buildGatewaySubsystemDeepDive,
   buildLoadBalancerEndpointDeepDive,
   computeGatewayOperationsSnapshot,
@@ -604,5 +605,22 @@ describe("computeGatewayOperationsSnapshot", () => {
     expect(epDeepDive.title).toContain("OpenAI Primary");
     expect(epDeepDive.kpis && epDeepDive.kpis.length).toBe(3);
     expect(epDeepDive.items && epDeepDive.items.length).toBeGreaterThan(0);
+
+    // Real-time active models in Load Balancing & Gateway
+    expect(snap.activeModels.length).toBe(4);
+    const gpt5Model = snap.activeModels.find((m) => m.modelId === "gpt-5-mini")!;
+    expect(gpt5Model.routingMode).toBe("auto");
+    expect(gpt5Model.isRecentLive).toBe(true);
+    expect(gpt5Model.loadBalancerTargets[0].connectionId).toBe("prov_openai_primary");
+    expect(gpt5Model.sourceApps[0].name).toBe("famio.us");
+    expect(gpt5Model.gatewayEndpoints).toContain("/v1/chat/completions");
+
+    const primaryEp = snap.loadBalancer.endpoints.find((e) => e.connectionId === "prov_openai_primary")!;
+    expect(primaryEp.activeModelStats.length).toBe(3);
+
+    const modelDeepDive = buildGatewayActiveModelDeepDive(gpt5Model, snap);
+    expect(modelDeepDive.title).toBe("openai/gpt-5-mini");
+    expect(modelDeepDive.kpis && modelDeepDive.kpis.length).toBe(3);
+    expect(modelDeepDive.items && modelDeepDive.items.length).toBeGreaterThan(0);
   });
 });
