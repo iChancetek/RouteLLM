@@ -1,8 +1,11 @@
 import { DeepDiveContent, DeepDiveItem, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
   ChartDatum,
+  DocumentedRate,
   enrichUsageWithTraces,
+  estimateDocumentedCostUsd,
   formatUsdCost,
+  getDocumentedModelRates,
   resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
@@ -139,6 +142,146 @@ export interface GatewayActionTapeItem {
   errorMessage?: string | null;
 }
 
+export interface RoutingCandidateMetric {
+  modelKey: string;
+  servingProvider: string;
+  modelId: string;
+  connectionId: string;
+  eligible: boolean;
+  isSelected: boolean;
+  isBaseline: boolean;
+  roleLabel: "selected" | "baseline" | "runner_up" | "excluded";
+  totalScore: number | null;
+  scoreBreakdown: Record<string, number>;
+  circuitState: "healthy" | "degraded" | "open" | "half_open";
+  exclusionReasons: string[];
+  rates: DocumentedRate | null;
+  estimatedCostForRequestUsd: number | null;
+  avgObservedLatencyMs: number | null;
+  observedSuccessRatePct: number | null;
+}
+
+export interface LiveModelSelectionEvent {
+  requestId: string;
+  createdAt: string;
+  isRecentLive: boolean;
+  sourceLabel: string;
+  endpoint: string;
+  stream: boolean;
+  status: string;
+  // Incoming request vs. Gateway Selected model
+  requestedModel: string;
+  selectedModelKey: string;
+  selectedProvider: string;
+  selectedModelId: string;
+  selectedConnectionId: string;
+  loadBalancerTarget: string;
+  selectedRates: DocumentedRate | null;
+  // Verified Frontier Baseline & Cost Savings
+  baselineModelKey: string | null;
+  baselineProvider: string | null;
+  baselineModelId: string | null;
+  baselineSource: "evaluated_candidate" | "provider_flagship" | "pinned_direct" | "unavailable";
+  baselineLabel: string;
+  baselineRates: DocumentedRate | null;
+  selectedCostUsd: number | null;
+  baselineCostUsd: number | null;
+  savedUsd: number | null;
+  savingsPct: number | null;
+  costMultiplier: number | null;
+  // Optional informational counterfactual for Direct-pinned calls (never counted in realized savings)
+  autoPotentialModelKey: string | null;
+  autoPotentialCostUsd: number | null;
+  autoPotentialSavingsPct: number | null;
+  // Full Runtime Performance Metrics
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  selectedLatencyMs: number;
+  baselineAvgLatencyMs: number | null;
+  latencySavedMs: number | null;
+  ttftMs: number | null;
+  tps: number | null;
+  selectedSuccessRatePct: number | null;
+  selectedCircuitState: "healthy" | "degraded" | "open" | "half_open";
+  // Mode, Strategy, Profile & Decision Rationale
+  mode: "auto" | "direct";
+  modeKey: string;
+  strategy: string;
+  profile: string;
+  matchedRuleName: string | null;
+  routingScope: string;
+  modeReason: string;
+  modelReason: string;
+  promptSignals: {
+    intent: string;
+    complexityTier: string;
+    complexityScore: number | null;
+    domain: string | null;
+    latencyNeed: string | null;
+    dataSensitivity: string | null;
+    estimatedInputTokens: number | null;
+    requiredModalities: string[];
+    requiresTools: boolean;
+    requiresStructuredOutputs: boolean;
+  };
+  candidatesCount: number;
+  eligibleCandidatesCount: number;
+  excludedCandidatesCount: number;
+  selectedScore: number | null;
+  selectedScoreBreakdown: Record<string, number>;
+  topCandidates: RoutingCandidateMetric[];
+  excludedSummary: string[];
+  hadFailover: boolean;
+  failoverSummary: string | null;
+  hadCascade: boolean;
+  cascadeSummary: string | null;
+}
+
+export interface RoutingModeComparisonRow {
+  modeKey: string;
+  mode: "auto" | "direct";
+  strategy: string;
+  label: string;
+  shortLabel: string;
+  requests: number;
+  sharePct: number;
+  succeeded: number;
+  failed: number;
+  successRatePct: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  baselineCostUsd: number | null;
+  savedUsd: number | null;
+  savingsPct: number | null;
+  avgLatencyMs: number | null;
+  avgTtftMs: number | null;
+  avgTps: number | null;
+  avgCandidatesScored: number;
+  topModels: Array<{ modelKey: string; modelId: string; requests: number }>;
+  whenChosen: string;
+  reasonSummary: string;
+  color: string;
+  gradientTo: string;
+  depthColor: string;
+}
+
+export interface LiveRoutingSavingsSummary {
+  latestDecision: LiveModelSelectionEvent | null;
+  recentDecisions: LiveModelSelectionEvent[];
+  cumulativeSelectedCostUsd: number;
+  cumulativeBaselineCostUsd: number;
+  cumulativeSavedUsd: number;
+  cumulativeSavingsPct: number | null;
+  autoRoutedWithSavingsCount: number;
+  autoRoutedComparableCount: number;
+  directPinnedCount: number;
+  avgLatencySavedMs: number | null;
+  modeBreakdown: RoutingModeComparisonRow[];
+}
+
 export interface GatewayOperationsSnapshot {
   totalRequests: number;
   loadBalancer: {
@@ -205,6 +348,7 @@ export interface GatewayOperationsSnapshot {
   };
   activeModels: GatewayActiveModelMetric[];
   recentActions: GatewayActionTapeItem[];
+  routingSavings: LiveRoutingSavingsSummary;
 }
 
 export interface GatewayOperationsInput {
@@ -243,6 +387,125 @@ function percentile(sorted: number[], pct: number): number | null {
   if (sorted.length === 0) return null;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * pct)));
   return Math.round(sorted[idx]);
+}
+
+const PROVIDER_FLAGSHIP_BASELINE: Record<string, { modelId: string; label: string }> = {
+  openai: { modelId: "gpt-4o", label: "openai/gpt-4o" },
+  anthropic: { modelId: "claude-sonnet-4", label: "anthropic/claude-sonnet-4" },
+  gemini: { modelId: "gemini-2.5-pro", label: "gemini/gemini-2.5-pro" },
+  deepseek: { modelId: "deepseek-reasoner", label: "deepseek/deepseek-reasoner" },
+  moonshot: { modelId: "kimi-k2", label: "moonshot/kimi-k2" },
+  zhipu: { modelId: "glm-4.5", label: "zhipu/glm-4.5" },
+};
+
+const PROVIDER_ECONOMY_COUNTERFACTUAL: Record<string, { modelId: string; label: string }> = {
+  openai: { modelId: "gpt-4o-mini", label: "openai/gpt-4o-mini" },
+  anthropic: { modelId: "claude-3-5-haiku", label: "anthropic/claude-3-5-haiku" },
+  gemini: { modelId: "gemini-2.5-flash-lite", label: "gemini/gemini-2.5-flash-lite" },
+  deepseek: { modelId: "deepseek-chat", label: "deepseek/deepseek-chat" },
+  moonshot: { modelId: "moonshot-v1-8k", label: "moonshot/moonshot-v1-8k" },
+  zhipu: { modelId: "glm-4-flash", label: "zhipu/glm-4-flash" },
+};
+
+const STANDARD_FRONTIER_PREFIXES = [
+  "gpt-4o",
+  "gpt-4.1",
+  "gpt-5",
+  "gpt-5.1",
+  "gpt-5.2",
+  "gpt-5.4",
+  "claude-sonnet-4",
+  "claude-3-7-sonnet",
+  "claude-3-5-sonnet",
+  "gemini-2.5-pro",
+  "deepseek-reasoner",
+  "kimi-k2",
+  "glm-4.5",
+];
+
+function isStandardFrontierModel(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (lower.includes("mini") || lower.includes("nano") || lower.includes("flash") || lower.includes("haiku") || lower.includes("-pro")) {
+    return lower === "gemini-2.5-pro" || lower === "gemini-1.5-pro";
+  }
+  return STANDARD_FRONTIER_PREFIXES.some(
+    (p) => lower === p || lower.startsWith(`${p}-20`)
+  );
+}
+
+const MODE_CATALOG: ReadonlyArray<{
+  modeKey: string;
+  mode: "auto" | "direct";
+  strategy: string;
+  label: string;
+  shortLabel: string;
+  whenChosen: string;
+  reasonSummary: string;
+  paletteIndex: number;
+}> = [
+  {
+    modeKey: "auto_predictive",
+    mode: "auto",
+    strategy: "predictive",
+    label: "Auto · Predictive Scoring",
+    shortLabel: "Auto Predictive",
+    whenChosen: 'Caller sends model: "auto" (or profile alias) with no hard rule match.',
+    reasonSummary:
+      "Scores all eligible models on prompt difficulty, cost per 1M tokens, latency, and circuit reliability to maximize quality-per-dollar.",
+    paletteIndex: 0,
+  },
+  {
+    modeKey: "auto_rule_based",
+    mode: "auto",
+    strategy: "rule_based",
+    label: "Auto · Rule-Based Policy",
+    shortLabel: "Auto Rules",
+    whenChosen: "Prompt matches an active tenant Routing Rule (task, complexity, or PII tier).",
+    reasonSummary:
+      "Enforces deterministic tenant policy mappings (e.g., routing simple extraction to mini models and complex coding to frontier models).",
+    paletteIndex: 2,
+  },
+  {
+    modeKey: "auto_cascading",
+    mode: "auto",
+    strategy: "cascading",
+    label: "Auto · Cascading Escalation",
+    shortLabel: "Auto Cascading",
+    whenChosen: "Policy enables Cascading to try an economical model first with quality verification.",
+    reasonSummary:
+      "Minimizes spend by invoking a fast model first and automatically escalating to a frontier model only if quality validation fails.",
+    paletteIndex: 3,
+  },
+  {
+    modeKey: "auto_reliability_policy",
+    mode: "auto",
+    strategy: "reliability_policy",
+    label: "Auto · Reliability & Privacy",
+    shortLabel: "Reliability/Policy",
+    whenChosen: "Sensitive PII triggers Privacy Lock, or upstream degradation requires failover routing.",
+    reasonSummary:
+      "Prioritizes high-availability circuit health, round-robin hub load balancing, automatic failover, and strict private-endpoint data compliance.",
+    paletteIndex: 1,
+  },
+  {
+    modeKey: "direct",
+    mode: "direct",
+    strategy: "direct",
+    label: "Direct Mode (Pinned Model)",
+    shortLabel: "Direct Pinned",
+    whenChosen: 'Caller pins an explicit model ID (e.g., "openai/chat-latest" or "text-embedding-3-small").',
+    reasonSummary:
+      "Honors the caller's exact model pin while RouteLLM still enforces Virtual Key auth, Load Balancing, API parameter translation, and metering.",
+    paletteIndex: 6,
+  },
+];
+
+function resolveModeKey(mode: "auto" | "direct", strategy: string): string {
+  if (mode !== "auto") return "direct";
+  if (strategy === "rule_based") return "auto_rule_based";
+  if (strategy === "cascading") return "auto_cascading";
+  if (strategy === "reliability_policy") return "auto_reliability_policy";
+  return "auto_predictive";
 }
 
 /**
@@ -827,6 +1090,630 @@ export function computeGatewayOperationsSnapshot(
     };
   });
 
+  // 8. Real-Time Model Selection, Verified Cost Savings & Mode Comparison Engine
+  const activeModelByKey = new Map(activeModels.map((m) => [m.modelKey, m]));
+  const orderedReconciled = [...reconciled].sort((a, b) => {
+    const ta = Date.parse(a.createdAt);
+    const tb = Date.parse(b.createdAt);
+    if (Number.isFinite(tb) && Number.isFinite(ta) && tb !== ta) return tb - ta;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+
+  type ModeAggBucket = {
+    requests: number;
+    succeeded: number;
+    failed: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    costSum: number;
+    costCount: number;
+    baselineCostSum: number;
+    baselineCostCount: number;
+    savedSum: number;
+    savedCount: number;
+    latSum: number;
+    latCount: number;
+    ttftSum: number;
+    ttftCount: number;
+    tpsSum: number;
+    tpsCount: number;
+    candSum: number;
+    candCount: number;
+    modelCounts: Map<string, { modelKey: string; modelId: string; requests: number }>;
+  };
+
+  const modeBuckets = new Map<string, ModeAggBucket>();
+  const ensureModeBucket = (key: string): ModeAggBucket => {
+    let b = modeBuckets.get(key);
+    if (!b) {
+      b = {
+        requests: 0,
+        succeeded: 0,
+        failed: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costSum: 0,
+        costCount: 0,
+        baselineCostSum: 0,
+        baselineCostCount: 0,
+        savedSum: 0,
+        savedCount: 0,
+        latSum: 0,
+        latCount: 0,
+        ttftSum: 0,
+        ttftCount: 0,
+        tpsSum: 0,
+        tpsCount: 0,
+        candSum: 0,
+        candCount: 0,
+        modelCounts: new Map(),
+      };
+      modeBuckets.set(key, b);
+    }
+    return b;
+  };
+
+  let cumulativeSelectedCostUsd = 0;
+  let cumulativeBaselineCostUsd = 0;
+  let cumulativeSavedUsd = 0;
+  let autoRoutedWithSavingsCount = 0;
+  let autoRoutedComparableCount = 0;
+  let directPinnedCount = 0;
+  let latencySavedSum = 0;
+  let latencySavedCount = 0;
+  const recentDecisions: LiveModelSelectionEvent[] = [];
+
+  for (let i = 0; i < orderedReconciled.length; i += 1) {
+    const u = orderedReconciled[i];
+    const tr = traceByReqId.get(u.requestId);
+    const rd = tr?.routingDecision ?? null;
+    const pa = rd?.promptAnalysis ?? null;
+    const resolvedScope = resolveRecordAppScopeId(u, applications, apiKeys);
+    const sourceLabel =
+      appNameById.get(resolvedScope) ??
+      (resolvedScope === "__api_key_unscoped__"
+        ? "External API Key"
+        : "Console / Playground");
+
+    const selectedModelId = tr?.resolvedModelId || u.modelId;
+    const selectedProvider = u.servingProvider;
+    const selectedModelKey = `${selectedProvider}/${selectedModelId}`;
+    const selectedEndpoint =
+      tr?.endpoint ||
+      (selectedModelId.toLowerCase().includes("embed")
+        ? "/v1/embeddings"
+        : "/v1/chat/completions");
+    const isEmbeddingCall =
+      selectedEndpoint.includes("embeddings") || selectedModelId.toLowerCase().includes("embed");
+
+    const mode: "auto" | "direct" = rd?.mode === "auto" ? "auto" : "direct";
+    const strategy = rd?.strategy ?? (mode === "auto" ? "predictive" : "direct");
+    const profile = rd?.resolvedProfile ?? (mode === "auto" ? "balanced" : "direct");
+    const modeKey = resolveModeKey(mode, strategy);
+    const requestedModel =
+      rd?.requestedModelOrAlias ||
+      tr?.requestedModel ||
+      (mode === "auto" ? `auto (${profile})` : selectedModelKey);
+
+    let cid = u.connectionId || tr?.connectionId || "";
+    if (!cid || !providerById.has(cid)) {
+      const fb =
+        providers.find(
+          (p) => p.servingProvider === selectedProvider && p.enabled && p.healthStatus === "healthy"
+        ) ?? providers.find((p) => p.servingProvider === selectedProvider);
+      if (fb) cid = fb.connectionId;
+    }
+    const conn = cid ? providerById.get(cid) : undefined;
+    const loadBalancerTarget = conn
+      ? `${conn.name} (${conn.connectionId.slice(0, 10)} · P${conn.priority})`
+      : `${selectedProvider} primary`;
+
+    const selectedCostUsd = resolveRecordCostUsd(u);
+    const selectedRates = getDocumentedModelRates(selectedProvider, selectedModelId);
+    const selectedModelAgg = activeModelByKey.get(selectedModelKey);
+    const tps =
+      u.outputTokens > 0 && u.latencyMs > 0
+        ? Number((u.outputTokens / (u.latencyMs / 1000)).toFixed(1))
+        : null;
+
+    // Resolve authoritative baseline model for verified savings (zero fabricated savings)
+    const rawCands = rd?.candidatesEvaluated ?? [];
+    const eligibleNonSelected = rawCands.filter(
+      (c) => c.eligible && `${c.servingProvider}/${c.modelId}` !== selectedModelKey
+    );
+
+    let baselineProvider: string | null = null;
+    let baselineModelId: string | null = null;
+    let baselineModelKey: string | null = null;
+    let baselineSource: LiveModelSelectionEvent["baselineSource"] = "unavailable";
+    let baselineLabel = "No comparable frontier baseline";
+    let baselineCostUsd: number | null = null;
+    let baselineRates: DocumentedRate | null = null;
+    let savedUsd: number | null = null;
+    let savingsPct: number | null = null;
+    let costMultiplier: number | null = null;
+
+    let autoPotentialModelKey: string | null = null;
+    let autoPotentialCostUsd: number | null = null;
+    let autoPotentialSavingsPct: number | null = null;
+
+    if (isEmbeddingCall) {
+      baselineSource = "unavailable";
+      baselineLabel = "Embedding vector call (no chat frontier baseline)";
+    } else if (mode === "direct") {
+      directPinnedCount += 1;
+      baselineProvider = selectedProvider;
+      baselineModelId = selectedModelId;
+      baselineModelKey = selectedModelKey;
+      baselineSource = "pinned_direct";
+      baselineLabel = `Direct Mode (pinned ${selectedModelKey})`;
+      baselineCostUsd = selectedCostUsd;
+      baselineRates = selectedRates;
+      savedUsd = selectedCostUsd != null ? 0 : null;
+      savingsPct = selectedCostUsd != null ? 0 : null;
+
+      // Informational counterfactual (never counted in realized cumulativeSavedUsd!)
+      const econ = PROVIDER_ECONOMY_COUNTERFACTUAL[selectedProvider.toLowerCase()];
+      if (econ && selectedCostUsd != null && selectedCostUsd > 0 && selectedModelId !== econ.modelId) {
+        const econCost = estimateDocumentedCostUsd(
+          selectedProvider,
+          econ.modelId,
+          u.inputTokens,
+          u.outputTokens
+        );
+        if (econCost != null && econCost < selectedCostUsd) {
+          autoPotentialModelKey = econ.label;
+          autoPotentialCostUsd = econCost;
+          autoPotentialSavingsPct = Number(
+            (((selectedCostUsd - econCost) / selectedCostUsd) * 100).toFixed(1)
+          );
+        }
+      }
+    } else if (selectedCostUsd != null) {
+      // Auto mode: find verified frontier baseline (1) evaluated standard frontier, (2) highest-scored higher-cost runner-up, (3) provider flagship
+      const evaluatedWithCost = eligibleNonSelected
+        .map((c) => ({
+          cand: c,
+          cost: estimateDocumentedCostUsd(c.servingProvider, c.modelId, u.inputTokens, u.outputTokens),
+        }))
+        .filter((x): x is { cand: typeof rawCands[number]; cost: number } => x.cost != null);
+
+      const frontierEvaluated = evaluatedWithCost
+        .filter((x) => isStandardFrontierModel(x.cand.modelId) && x.cost > selectedCostUsd)
+        .sort((a, b) => (b.cand.totalScore ?? 0) - (a.cand.totalScore ?? 0) || b.cost - a.cost)[0];
+
+      const runnerUpHigherCost = evaluatedWithCost
+        .filter(
+          (x) =>
+            x.cost > selectedCostUsd &&
+            (selectedCostUsd === 0 || x.cost / selectedCostUsd <= 40)
+        )
+        .sort((a, b) => (b.cand.totalScore ?? 0) - (a.cand.totalScore ?? 0) || a.cost - b.cost)[0];
+
+      const chosenEvalBaseline = frontierEvaluated ?? runnerUpHigherCost ?? null;
+
+      if (chosenEvalBaseline) {
+        baselineProvider = chosenEvalBaseline.cand.servingProvider;
+        baselineModelId = chosenEvalBaseline.cand.modelId;
+        baselineModelKey = `${baselineProvider}/${baselineModelId}`;
+        baselineCostUsd = chosenEvalBaseline.cost;
+        baselineRates = getDocumentedModelRates(baselineProvider, baselineModelId);
+        baselineSource = "evaluated_candidate";
+        baselineLabel = `vs. ${baselineModelKey} (evaluated candidate)`;
+      } else {
+        const flagship = PROVIDER_FLAGSHIP_BASELINE[selectedProvider.toLowerCase()];
+        if (flagship) {
+          const flagshipCost = estimateDocumentedCostUsd(
+            selectedProvider,
+            flagship.modelId,
+            u.inputTokens,
+            u.outputTokens
+          );
+          if (flagshipCost != null) {
+            baselineProvider = selectedProvider;
+            baselineModelId = flagship.modelId;
+            baselineModelKey = flagship.label;
+            baselineCostUsd = flagshipCost;
+            baselineRates = getDocumentedModelRates(selectedProvider, flagship.modelId);
+            baselineSource = "provider_flagship";
+            baselineLabel =
+              selectedModelId === flagship.modelId
+                ? `Flagship model selected (${flagship.label})`
+                : `vs. ${flagship.label} flagship baseline`;
+          }
+        }
+      }
+
+      if (baselineCostUsd != null) {
+        autoRoutedComparableCount += 1;
+        cumulativeSelectedCostUsd += selectedCostUsd;
+        cumulativeBaselineCostUsd += Math.max(selectedCostUsd, baselineCostUsd);
+        if (baselineCostUsd > selectedCostUsd) {
+          savedUsd = Number((baselineCostUsd - selectedCostUsd).toFixed(8));
+          savingsPct = Number((((baselineCostUsd - selectedCostUsd) / baselineCostUsd) * 100).toFixed(1));
+          costMultiplier =
+            selectedCostUsd > 0 ? Number((baselineCostUsd / selectedCostUsd).toFixed(1)) : null;
+          cumulativeSavedUsd += savedUsd;
+          autoRoutedWithSavingsCount += 1;
+        } else {
+          savedUsd = 0;
+          savingsPct = 0;
+          costMultiplier = 1;
+        }
+      }
+    }
+
+    const baselineAvgLatencyMs =
+      baselineModelKey && baselineModelKey !== selectedModelKey
+        ? activeModelByKey.get(baselineModelKey)?.avgLatencyMs ?? null
+        : null;
+    const latencySavedMs =
+      baselineAvgLatencyMs != null && u.latencyMs > 0
+        ? Math.round(baselineAvgLatencyMs - u.latencyMs)
+        : null;
+    if (latencySavedMs != null && mode === "auto") {
+      latencySavedSum += latencySavedMs;
+      latencySavedCount += 1;
+    }
+
+    // Update Mode Comparison Aggregates
+    const mb = ensureModeBucket(modeKey);
+    mb.requests += 1;
+    if (u.status === "succeeded") mb.succeeded += 1;
+    else mb.failed += 1;
+    mb.inputTokens += u.inputTokens || 0;
+    mb.outputTokens += u.outputTokens || 0;
+    mb.totalTokens += u.totalTokens || 0;
+    if (selectedCostUsd != null && Number.isFinite(selectedCostUsd)) {
+      mb.costSum += selectedCostUsd;
+      mb.costCount += 1;
+    }
+    if (baselineCostUsd != null && Number.isFinite(baselineCostUsd)) {
+      mb.baselineCostSum += Math.max(selectedCostUsd ?? 0, baselineCostUsd);
+      mb.baselineCostCount += 1;
+    }
+    if (savedUsd != null && Number.isFinite(savedUsd)) {
+      mb.savedSum += savedUsd;
+      mb.savedCount += 1;
+    }
+    if (Number.isFinite(u.latencyMs) && u.latencyMs > 0) {
+      mb.latSum += u.latencyMs;
+      mb.latCount += 1;
+    }
+    if (tr?.ttftMs != null && Number.isFinite(tr.ttftMs) && tr.ttftMs > 0) {
+      mb.ttftSum += tr.ttftMs;
+      mb.ttftCount += 1;
+    }
+    if (tps != null) {
+      mb.tpsSum += tps;
+      mb.tpsCount += 1;
+    }
+    if (rawCands.length > 0) {
+      mb.candSum += rawCands.length;
+      mb.candCount += 1;
+    }
+    const existingMod = mb.modelCounts.get(selectedModelKey) ?? {
+      modelKey: selectedModelKey,
+      modelId: selectedModelId,
+      requests: 0,
+    };
+    existingMod.requests += 1;
+    mb.modelCounts.set(selectedModelKey, existingMod);
+
+    // Build detailed event objects for the 15 most recent live requests
+    if (i < 15) {
+      const lastTs = Date.parse(u.createdAt);
+      const isRecentLive =
+        Number.isFinite(lastTs) && nowMs - lastTs >= -60_000 && nowMs - lastTs <= 15 * 60_000;
+
+      const selectedCandRaw = rawCands.find(
+        (c) => `${c.servingProvider}/${c.modelId}` === selectedModelKey && c.eligible
+      );
+      const eligibleCands = rawCands.filter((c) => c.eligible);
+      const excludedCands = rawCands.filter((c) => !c.eligible);
+
+      // Summarize exclusion reasons with counts
+      const exclReasonCounts = new Map<string, number>();
+      for (const ec of excludedCands) {
+        for (const r of ec.exclusionReasons ?? []) {
+          const clean = r.trim();
+          if (clean) exclReasonCounts.set(clean, (exclReasonCounts.get(clean) ?? 0) + 1);
+        }
+      }
+      const excludedSummary = Array.from(exclReasonCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([reason, count]) => `${reason.replace(/_/g, " ")} (${count})`);
+
+      // Build side-by-side candidate comparison list: Winner -> Baseline -> Top Runners-Up -> Sample Excluded
+      const topCandidates: RoutingCandidateMetric[] = [];
+      const seenCandKeys = new Set<string>();
+
+      const pushCand = (
+        cKey: string,
+        cProv: string,
+        cModelId: string,
+        cConnId: string,
+        roleLabel: RoutingCandidateMetric["roleLabel"],
+        raw?: typeof rawCands[number]
+      ) => {
+        if (seenCandKeys.has(cKey)) return;
+        seenCandKeys.add(cKey);
+        const agg = activeModelByKey.get(cKey);
+        topCandidates.push({
+          modelKey: cKey,
+          servingProvider: cProv,
+          modelId: cModelId,
+          connectionId: cConnId,
+          eligible: raw ? raw.eligible : roleLabel !== "excluded",
+          isSelected: roleLabel === "selected",
+          isBaseline: roleLabel === "baseline",
+          roleLabel,
+          totalScore: raw?.totalScore != null ? Number(raw.totalScore.toFixed(3)) : null,
+          scoreBreakdown: raw?.scoreBreakdown ?? {},
+          circuitState: raw?.circuitState ?? agg?.circuitState ?? worstCircuitByModel.get(cKey) ?? "healthy",
+          exclusionReasons: raw?.exclusionReasons ?? [],
+          rates: getDocumentedModelRates(cProv, cModelId),
+          estimatedCostForRequestUsd:
+            roleLabel === "selected"
+              ? selectedCostUsd
+              : estimateDocumentedCostUsd(cProv, cModelId, u.inputTokens, u.outputTokens),
+          avgObservedLatencyMs:
+            roleLabel === "selected"
+              ? Math.round(u.latencyMs)
+              : agg?.avgLatencyMs ?? null,
+          observedSuccessRatePct: agg?.successRatePct ?? null,
+        });
+      };
+
+      // 1) Selected winner
+      pushCand(
+        selectedModelKey,
+        selectedProvider,
+        selectedModelId,
+        cid,
+        "selected",
+        selectedCandRaw
+      );
+
+      // 2) Baseline frontier model (if distinct)
+      if (baselineModelKey && baselineProvider && baselineModelId && baselineModelKey !== selectedModelKey) {
+        const baselineRaw = rawCands.find(
+          (c) => `${c.servingProvider}/${c.modelId}` === baselineModelKey
+        );
+        pushCand(
+          baselineModelKey,
+          baselineProvider,
+          baselineModelId,
+          baselineRaw?.connectionId ?? cid,
+          "baseline",
+          baselineRaw
+        );
+      }
+
+      // 3) Top eligible runners-up from actual trace evaluation
+      const sortedRunnersUp = [...eligibleCands]
+        .filter((c) => !seenCandKeys.has(`${c.servingProvider}/${c.modelId}`))
+        .sort((a, b) => (b.totalScore ?? 0) - (a.totalScore ?? 0));
+      for (const ru of sortedRunnersUp.slice(0, 4)) {
+        pushCand(
+          `${ru.servingProvider}/${ru.modelId}`,
+          ru.servingProvider,
+          ru.modelId,
+          ru.connectionId,
+          "runner_up",
+          ru
+        );
+      }
+
+      // 4) Up to 2 excluded candidates so operator sees why models were skipped
+      for (const ex of excludedCands.slice(0, 2)) {
+        pushCand(
+          `${ex.servingProvider}/${ex.modelId}`,
+          ex.servingProvider,
+          ex.modelId,
+          ex.connectionId,
+          "excluded",
+          ex
+        );
+      }
+
+      const fallbacks = rd?.fallbackEvents ?? [];
+      const cascades = rd?.cascadeEvents ?? [];
+      const escalatedCascade = cascades.find((ce) => ce.escalated);
+      const failoverSummary =
+        fallbacks.length > 0
+          ? `${fallbacks[0].fromProvider}/${fallbacks[0].fromModelId} → ${fallbacks[0].toProvider}/${fallbacks[0].toModelId} (${fallbacks[0].errorKind}: ${fallbacks[0].reason})`
+          : null;
+      const cascadeSummary = escalatedCascade
+        ? `Escalated from ${escalatedCascade.initialProvider}/${escalatedCascade.initialModelId} (quality ${escalatedCascade.qualityScore.toFixed(2)}) → ${escalatedCascade.escalatedToProvider}/${escalatedCascade.escalatedToModelId}`
+        : null;
+
+      const intentLabel = (pa?.intent ?? rd?.detectedTaskCategory ?? (isEmbeddingCall ? "vector_embedding" : "general")).replace(/_/g, " ");
+      const tierLabel = pa?.complexityTier ?? (isEmbeddingCall ? "vector" : "standard");
+      const routingScope = rd?.routingScope ?? "same_provider";
+
+      let modeReason = "";
+      let modelReason = "";
+      if (mode === "direct") {
+        modeReason = isEmbeddingCall
+          ? `Direct Mode was used because ${sourceLabel} requested vector embedding model ${selectedModelKey} via /v1/embeddings; RouteLLM handled authentication, load balancing, and metering.`
+          : `Direct Mode was chosen because ${sourceLabel} explicitly pinned "${requestedModel}" instead of "auto". RouteLLM respected the pin while enforcing Auth, Load Balancing, Protocol Translation, and Circuit Breakers.`;
+        modelReason =
+          autoPotentialModelKey && autoPotentialSavingsPct != null
+            ? `Executed pinned ${selectedModelKey} on ${loadBalancerTarget}. Switching this call to Auto Mode (${profile}) could route similar prompts to ${autoPotentialModelKey} (~${autoPotentialSavingsPct}% lower token cost).`
+            : `Executed pinned ${selectedModelKey} directly via ${loadBalancerTarget} (${Math.round(u.latencyMs)} ms, ${u.totalTokens.toLocaleString()} tok).`;
+      } else {
+        const stratHuman = strategy.replace(/_/g, " ");
+        modeReason =
+          strategy === "rule_based" && rd?.matchedRuleName
+            ? `Auto Mode (${stratHuman}) triggered tenant routing rule "${rd.matchedRuleName}" for a ${tierLabel} ${intentLabel} prompt (${u.inputTokens.toLocaleString()} input tok, scope: ${routingScope.replace(/_/g, " ")}).`
+            : strategy === "cascading"
+              ? `Auto Mode (cascading · ${profile}) attempted an economical model first for this ${tierLabel} ${intentLabel} request${escalatedCascade ? " and escalated after quality validation" : " and passed quality validation without escalation"}.`
+              : strategy === "reliability_policy"
+                ? `Auto Mode (reliability & policy · ${profile}) enforced circuit health${pa?.dataSensitivity === "sensitive_pii" ? " and Privacy Lock for sensitive PII" : ""} across ${rawCands.length || "available"} candidates.`
+                : `Auto Mode (${stratHuman} · ${profile}) intercepted "${requestedModel}" from ${sourceLabel}, classified the prompt as ${tierLabel} ${intentLabel}${pa?.domain ? ` (${pa.domain.replace(/_/g, " ")})` : ""}, and scored ${rawCands.length || eligibleCands.length} candidate models.`;
+
+        if (savedUsd != null && savedUsd > 0 && savingsPct != null && baselineModelKey) {
+          modelReason = `Gateway selected ${selectedModelKey} on ${loadBalancerTarget} — saving ${formatUsdCost(savedUsd)} (${savingsPct}%${costMultiplier ? `, ${costMultiplier}× cheaper` : ""}) vs ${baselineModelKey} while maintaining ${selectedModelAgg?.successRatePct ?? 100}% reliability${selectedCandRaw?.totalScore != null ? ` (composite score ${selectedCandRaw.totalScore.toFixed(3)})` : ""}.`;
+        } else if (baselineModelKey && selectedModelKey === baselineModelKey) {
+          modelReason = `Gateway selected frontier model ${selectedModelKey} on ${loadBalancerTarget} to prioritize accuracy for this ${tierLabel} ${intentLabel} task${selectedCandRaw?.totalScore != null ? ` (top score ${selectedCandRaw.totalScore.toFixed(3)})` : ""}.`;
+        } else {
+          modelReason = `Gateway selected ${selectedModelKey} on ${loadBalancerTarget} based on ${profile} profile weights (${eligibleCands.length} eligible, ${excludedCands.length} policy/health excluded).`;
+        }
+      }
+
+      recentDecisions.push({
+        requestId: u.requestId,
+        createdAt: u.createdAt,
+        isRecentLive,
+        sourceLabel,
+        endpoint: selectedEndpoint,
+        stream: Boolean(tr?.stream),
+        status: u.status,
+        requestedModel,
+        selectedModelKey,
+        selectedProvider,
+        selectedModelId,
+        selectedConnectionId: cid,
+        loadBalancerTarget,
+        selectedRates,
+        baselineModelKey,
+        baselineProvider,
+        baselineModelId,
+        baselineSource,
+        baselineLabel,
+        baselineRates,
+        selectedCostUsd,
+        baselineCostUsd,
+        savedUsd,
+        savingsPct,
+        costMultiplier,
+        autoPotentialModelKey,
+        autoPotentialCostUsd,
+        autoPotentialSavingsPct,
+        inputTokens: u.inputTokens || 0,
+        outputTokens: u.outputTokens || 0,
+        totalTokens: u.totalTokens || 0,
+        selectedLatencyMs: u.latencyMs,
+        baselineAvgLatencyMs,
+        latencySavedMs,
+        ttftMs: tr?.ttftMs ?? null,
+        tps,
+        selectedSuccessRatePct: selectedModelAgg?.successRatePct ?? null,
+        selectedCircuitState:
+          selectedCandRaw?.circuitState ??
+          worstCircuitByModel.get(selectedModelKey) ??
+          "healthy",
+        mode,
+        modeKey,
+        strategy,
+        profile,
+        matchedRuleName: rd?.matchedRuleName ?? null,
+        routingScope,
+        modeReason,
+        modelReason,
+        promptSignals: {
+          intent: intentLabel,
+          complexityTier: tierLabel,
+          complexityScore: pa?.complexityScore != null ? Number(pa.complexityScore.toFixed(2)) : null,
+          domain: pa?.domain ? pa.domain.replace(/_/g, " ") : null,
+          latencyNeed: pa?.latencyNeed ? pa.latencyNeed.replace(/_/g, " ") : null,
+          dataSensitivity: pa?.dataSensitivity ? pa.dataSensitivity.replace(/_/g, " ") : null,
+          estimatedInputTokens: pa?.estimatedInputTokens ?? rd?.estimatedInputTokens ?? null,
+          requiredModalities: rd?.requiredModalities ?? ["text"],
+          requiresTools: Boolean(rd?.requiresTools),
+          requiresStructuredOutputs: Boolean(rd?.requiresStructuredOutputs),
+        },
+        candidatesCount: rawCands.length,
+        eligibleCandidatesCount: eligibleCands.length,
+        excludedCandidatesCount: excludedCands.length,
+        selectedScore:
+          selectedCandRaw?.totalScore != null ? Number(selectedCandRaw.totalScore.toFixed(3)) : null,
+        selectedScoreBreakdown: selectedCandRaw?.scoreBreakdown ?? {},
+        topCandidates,
+        excludedSummary,
+        hadFailover: fallbacks.length > 0,
+        failoverSummary,
+        hadCascade: Boolean(escalatedCascade),
+        cascadeSummary,
+      });
+    }
+  }
+
+  const modeBreakdown: RoutingModeComparisonRow[] = MODE_CATALOG.map((meta) => {
+    const b = modeBuckets.get(meta.modeKey);
+    const reqs = b?.requests ?? 0;
+    const pal = getVibrantGatewayColor(meta.paletteIndex);
+    const costUsd = b && b.costCount > 0 ? Number(b.costSum.toFixed(8)) : null;
+    const baselineCostUsd =
+      b && b.baselineCostCount > 0 ? Number(b.baselineCostSum.toFixed(8)) : null;
+    const savedUsd = b && b.savedCount > 0 ? Number(b.savedSum.toFixed(8)) : null;
+    const savingsPct =
+      baselineCostUsd != null && baselineCostUsd > 0 && savedUsd != null
+        ? Number(((savedUsd / baselineCostUsd) * 100).toFixed(1))
+        : meta.mode === "direct" && reqs > 0
+          ? 0
+          : null;
+
+    return {
+      modeKey: meta.modeKey,
+      mode: meta.mode,
+      strategy: meta.strategy,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      requests: reqs,
+      sharePct:
+        orderedReconciled.length > 0
+          ? Number(((reqs / orderedReconciled.length) * 100).toFixed(1))
+          : 0,
+      succeeded: b?.succeeded ?? 0,
+      failed: b?.failed ?? 0,
+      successRatePct: reqs > 0 ? Number((((b?.succeeded ?? 0) / reqs) * 100).toFixed(1)) : null,
+      inputTokens: b?.inputTokens ?? 0,
+      outputTokens: b?.outputTokens ?? 0,
+      totalTokens: b?.totalTokens ?? 0,
+      costUsd,
+      baselineCostUsd,
+      savedUsd,
+      savingsPct,
+      avgLatencyMs: b && b.latCount > 0 ? Math.round(b.latSum / b.latCount) : null,
+      avgTtftMs: b && b.ttftCount > 0 ? Math.round(b.ttftSum / b.ttftCount) : null,
+      avgTps: b && b.tpsCount > 0 ? Number((b.tpsSum / b.tpsCount).toFixed(1)) : null,
+      avgCandidatesScored: b && b.candCount > 0 ? Math.round(b.candSum / b.candCount) : 0,
+      topModels: b
+        ? Array.from(b.modelCounts.values())
+            .sort((a, b2) => b2.requests - a.requests)
+            .slice(0, 4)
+        : [],
+      whenChosen: meta.whenChosen,
+      reasonSummary: meta.reasonSummary,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  const routingSavings: LiveRoutingSavingsSummary = {
+    latestDecision: recentDecisions[0] ?? null,
+    recentDecisions,
+    cumulativeSelectedCostUsd: Number(cumulativeSelectedCostUsd.toFixed(8)),
+    cumulativeBaselineCostUsd: Number(cumulativeBaselineCostUsd.toFixed(8)),
+    cumulativeSavedUsd: Number(cumulativeSavedUsd.toFixed(8)),
+    cumulativeSavingsPct:
+      cumulativeBaselineCostUsd > 0
+        ? Number(((cumulativeSavedUsd / cumulativeBaselineCostUsd) * 100).toFixed(1))
+        : null,
+    autoRoutedWithSavingsCount,
+    autoRoutedComparableCount,
+    directPinnedCount,
+    avgLatencySavedMs:
+      latencySavedCount > 0 ? Math.round(latencySavedSum / latencySavedCount) : null,
+    modeBreakdown,
+  };
+
   return {
     totalRequests: reconciled.length,
     loadBalancer: {
@@ -897,6 +1784,7 @@ export function computeGatewayOperationsSnapshot(
     },
     activeModels,
     recentActions,
+    routingSavings,
   };
 }
 
@@ -1921,5 +2809,397 @@ export function buildGatewayActiveModelDeepDive(
     ],
     actionLabel: "Inspect in Model Registry",
     actionSection: "model-registry",
+  };
+}
+
+/**
+ * Rich colorful deep dive for inspecting a specific Real-Time Model Selection & Savings Decision.
+ */
+export function buildRoutingSelectionDeepDive(
+  event: LiveModelSelectionEvent,
+  snapshot: GatewayOperationsSnapshot,
+  options: {
+    onInspectRequestId?: (requestId: string) => void;
+    onNavigate?: (sectionId: string) => void;
+  } = {}
+): DeepDiveContent {
+  const { onInspectRequestId } = options;
+
+  // Colorful Pie Chart: Cost Savings Split (if verified savings > 0) OR Candidate Score Factor Weights
+  const scoreEntries = Object.entries(event.selectedScoreBreakdown).filter(([, v]) => v > 0);
+  const donutData: ChartDatum[] =
+    event.savedUsd != null && event.savedUsd > 0 && event.selectedCostUsd != null
+      ? [
+          {
+            id: "saved-usd",
+            label: `Verified Savings (${event.savingsPct ?? 0}%)`,
+            sublabel: `Saved ${formatUsdCost(event.savedUsd)} vs ${event.baselineModelKey}`,
+            value: Number((event.savedUsd * 1_000_000).toFixed(2)),
+            costUsd: event.savedUsd,
+            color: "#10b981",
+            gradientTo: "#34d399",
+            depthColor: "#047857",
+          },
+          {
+            id: "actual-usd",
+            label: `Actual Spend (${event.selectedModelId})`,
+            sublabel: `${formatUsdCost(event.selectedCostUsd)} paid via ${event.loadBalancerTarget}`,
+            value: Math.max(0.01, Number((event.selectedCostUsd * 1_000_000).toFixed(2))),
+            costUsd: event.selectedCostUsd,
+            color: "#2563eb",
+            gradientTo: "#60a5fa",
+            depthColor: "#1d4ed8",
+          },
+        ]
+      : scoreEntries.length > 0
+        ? scoreEntries.map(([factor, score], idx) => {
+            const pal = getVibrantGatewayColor(idx);
+            return {
+              id: `score-${factor}`,
+              label: factor.replace(/_/g, " ").toUpperCase(),
+              sublabel: `Weight contribution: ${score.toFixed(3)}`,
+              value: Number((score * 100).toFixed(1)),
+              color: pal.hex,
+              gradientTo: pal.to,
+              depthColor: pal.depth,
+            };
+          })
+        : [
+            {
+              id: "input-tok",
+              label: "Prompt Input Tokens",
+              sublabel: `${event.inputTokens.toLocaleString()} tokens`,
+              value: Math.max(1, event.inputTokens),
+              color: "#2563eb",
+              gradientTo: "#60a5fa",
+              depthColor: "#1d4ed8",
+            },
+            ...(event.outputTokens > 0
+              ? [
+                  {
+                    id: "output-tok",
+                    label: "Completion Output Tokens",
+                    sublabel: `${event.outputTokens.toLocaleString()} tokens`,
+                    value: event.outputTokens,
+                    color: "#7c3aed",
+                    gradientTo: "#a78bfa",
+                    depthColor: "#5b21b6",
+                  },
+                ]
+              : []),
+          ];
+
+  // Colorful Bar Chart: Side-by-Side Cost Comparison Across Selected, Baseline & Evaluated Candidates (micro-USD for crisp bars)
+  const pricedCandidates = event.topCandidates.filter(
+    (c) => c.estimatedCostForRequestUsd != null && c.estimatedCostForRequestUsd > 0
+  );
+  const candidateCostBars: ChartDatum[] = pricedCandidates.map((c, idx) => {
+    const pal = getVibrantGatewayColor(idx);
+    const isSel = c.isSelected;
+    const isBase = c.isBaseline;
+    const microUsd = Number(((c.estimatedCostForRequestUsd ?? 0) * 1000).toFixed(4)); // millicents ($0.001 units -> m$)
+    return {
+      id: c.modelKey,
+      label: `${c.modelId}${isSel ? " ★" : isBase ? " (Baseline)" : ""}`,
+      sublabel: `${c.roleLabel.toUpperCase()} · ${formatUsdCost(c.estimatedCostForRequestUsd)}${
+        c.totalScore != null ? ` · score ${c.totalScore}` : ""
+      }`,
+      value: microUsd,
+      costUsd: c.estimatedCostForRequestUsd,
+      avgLatencyMs: c.avgObservedLatencyMs,
+      color: isSel ? "#10b981" : isBase ? "#f43f5e" : pal.hex,
+      gradientTo: isSel ? "#34d399" : isBase ? "#fb7185" : pal.to,
+      depthColor: isSel ? "#047857" : isBase ? "#be123c" : pal.depth,
+    };
+  });
+
+  const modelDetailByKey: Record<string, DeepDiveContent> = {};
+  for (const c of event.topCandidates) {
+    const activeMod = snapshot.activeModels.find((m) => m.modelKey === c.modelKey);
+    if (activeMod) {
+      modelDetailByKey[c.modelKey] = buildGatewayActiveModelDeepDive(activeMod, snapshot, options, 1);
+    }
+  }
+
+  const items: DeepDiveItem[] = [
+    {
+      id: `rationale-${event.requestId}`,
+      title: `Mode Rationale · ${event.mode.toUpperCase()} (${event.strategy.replace(/_/g, " ")} · ${event.profile})`,
+      subtitle: `${event.modeReason} ${event.modelReason}`,
+      badge: event.savingsPct != null && event.savingsPct > 0 ? `-${event.savingsPct}% COST` : event.mode.toUpperCase(),
+      badgeTone: event.savingsPct != null && event.savingsPct > 0 ? "emerald" : "indigo",
+      detailLines: [
+        `Prompt Analysis: intent="${event.promptSignals.intent}" · tier="${event.promptSignals.complexityTier}"${
+          event.promptSignals.domain ? ` · domain="${event.promptSignals.domain}"` : ""
+        }${event.promptSignals.dataSensitivity ? ` · sensitivity="${event.promptSignals.dataSensitivity}"` : ""}`,
+        `Modalities: ${event.promptSignals.requiredModalities.join(", ")} · Tools: ${
+          event.promptSignals.requiresTools ? "Yes" : "No"
+        } · Structured JSON: ${event.promptSignals.requiresStructuredOutputs ? "Yes" : "No"}`,
+        ...(event.failoverSummary ? [`Failover Recovery: ${event.failoverSummary}`] : []),
+        ...(event.cascadeSummary ? [`Cascade Escalation: ${event.cascadeSummary}`] : []),
+      ],
+      onClick: onInspectRequestId ? () => onInspectRequestId(event.requestId) : undefined,
+    },
+    ...event.topCandidates.map((c) => {
+      const tags: DeepDiveTag[] = [
+        {
+          label:
+            c.roleLabel === "selected"
+              ? "GATEWAY SELECTED"
+              : c.roleLabel === "baseline"
+                ? "FRONTIER BASELINE"
+                : c.roleLabel === "excluded"
+                  ? "EXCLUDED"
+                  : "RUNNER-UP",
+          tone:
+            c.roleLabel === "selected"
+              ? "emerald"
+              : c.roleLabel === "baseline"
+                ? "rose"
+                : c.roleLabel === "excluded"
+                  ? "amber"
+                  : "indigo",
+        },
+        ...(c.rates
+          ? [
+              {
+                label: `$${c.rates.inputPerMillionUsd}/$${c.rates.outputPerMillionUsd} per 1M`,
+                tone: "cyan" as const,
+              },
+            ]
+          : []),
+        ...(c.totalScore != null
+          ? [{ label: `Score: ${c.totalScore.toFixed(3)}`, tone: "indigo" as const }]
+          : []),
+        {
+          label: `Circuit: ${c.circuitState}`,
+          tone: c.circuitState === "healthy" ? "emerald" : "rose",
+        },
+        ...c.exclusionReasons.slice(0, 2).map((r) => ({
+          label: `Excluded: ${r.replace(/_/g, " ")}`,
+          tone: "rose" as const,
+        })),
+      ];
+      return {
+        id: `cand-${event.requestId}-${c.modelKey}`,
+        title: `${c.modelKey}`,
+        subtitle: `Est. Request Cost: ${formatUsdCost(c.estimatedCostForRequestUsd)} · Latency: ${
+          c.avgObservedLatencyMs != null ? `${c.avgObservedLatencyMs} ms` : "—"
+        }${c.observedSuccessRatePct != null ? ` · Success: ${c.observedSuccessRatePct}%` : ""}`,
+        badge: c.roleLabel,
+        badgeTone: (c.roleLabel === "selected"
+          ? "emerald"
+          : c.roleLabel === "baseline"
+            ? "rose"
+            : c.roleLabel === "excluded"
+              ? "amber"
+              : "indigo") as "emerald" | "rose" | "amber" | "indigo",
+        metric: formatUsdCost(c.estimatedCostForRequestUsd),
+        tags,
+        detail: modelDetailByKey[c.modelKey],
+      };
+    }),
+  ];
+
+  return {
+    eyebrow: `Real-Time Selection & Savings · ${event.sourceLabel}`,
+    title: `${event.requestedModel} → ${event.selectedModelKey}`,
+    subtitle: `${event.baselineLabel} · Load Balancer: ${event.loadBalancerTarget} · ${event.endpoint}${
+      event.stream ? " (SSE)" : ""
+    }`,
+    accentColor: event.savedUsd != null && event.savedUsd > 0 ? "#10b981" : "#2563eb",
+    kpis: [
+      {
+        label: "Verified Savings",
+        value:
+          event.savedUsd != null && event.savedUsd > 0
+            ? `${formatUsdCost(event.savedUsd)} (-${event.savingsPct}%)`
+            : event.mode === "direct"
+              ? "$0.00 (Direct)"
+              : "$0.00 (Frontier)",
+        hint:
+          event.baselineCostUsd != null
+            ? `Actual ${formatUsdCost(event.selectedCostUsd)} vs ${formatUsdCost(event.baselineCostUsd)}`
+            : "Official documented rates",
+      },
+      {
+        label: "Latency & Speed",
+        value: `${Math.round(event.selectedLatencyMs)} ms`,
+        hint: `${event.ttftMs != null ? `TTFT ${Math.round(event.ttftMs)} ms · ` : ""}${
+          event.tps != null ? `${event.tps} tok/s` : `${event.totalTokens.toLocaleString()} tok`
+        }`,
+      },
+      {
+        label: "Candidates Scored",
+        value: `${event.eligibleCandidatesCount} / ${event.candidatesCount || 1}`,
+        hint: `${event.excludedCandidatesCount} excluded · ${event.strategy.replace(/_/g, " ")}`,
+      },
+    ],
+    donut: {
+      title:
+        event.savedUsd != null && event.savedUsd > 0
+          ? "Verified Cost Saved vs Actual Spend (Micro-USD)"
+          : scoreEntries.length > 0
+            ? "Winner Multi-Factor Scoring Weights"
+            : "Token Split (Input vs Output)",
+      centerLabel:
+        event.savedUsd != null && event.savedUsd > 0
+          ? `-${event.savingsPct}%`
+          : scoreEntries.length > 0
+            ? "Score"
+            : "Tokens",
+      data: donutData,
+    },
+    bars:
+      candidateCostBars.length > 0
+        ? {
+            title: "Selected Model vs Frontier Baseline & Candidates (Cost in m$ = $0.001)",
+            unit: "m$",
+            data: candidateCostBars,
+            detailById: modelDetailByKey,
+          }
+        : undefined,
+    itemsTitle: `Decision Rationale & Evaluated Candidates (${event.topCandidates.length})`,
+    items,
+    actionLabel: "Open Routing Policies",
+    actionSection: "routing-policies",
+  };
+}
+
+/**
+ * Rich colorful deep dive for inspecting any Routing Mode / Strategy row (Auto Predictive, Rule-Based, Cascading, Reliability, Direct).
+ */
+export function buildRoutingModeDeepDive(
+  modeRow: RoutingModeComparisonRow,
+  snapshot: GatewayOperationsSnapshot,
+  options: {
+    onInspectRequestId?: (requestId: string) => void;
+    onNavigate?: (sectionId: string) => void;
+  } = {}
+): DeepDiveContent {
+  const { onInspectRequestId } = options;
+  const matchingDecisions = snapshot.routingSavings.recentDecisions.filter(
+    (d) => d.modeKey === modeRow.modeKey
+  );
+
+  const modelDetailByKey: Record<string, DeepDiveContent> = {};
+  for (const m of modeRow.topModels) {
+    const activeMod = snapshot.activeModels.find((am) => am.modelKey === m.modelKey);
+    if (activeMod) {
+      modelDetailByKey[m.modelKey] = buildGatewayActiveModelDeepDive(activeMod, snapshot, options, 1);
+    }
+  }
+
+  const modeModelsDonut: ChartDatum[] = modeRow.topModels.map((m, idx) => {
+    const pal = getVibrantGatewayColor(idx);
+    return {
+      id: m.modelKey,
+      label: m.modelId,
+      sublabel: `${m.requests} req in ${modeRow.shortLabel}`,
+      value: m.requests,
+      requests: m.requests,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  const decisionLatencyBars: ChartDatum[] = matchingDecisions.slice(0, 8).map((d, idx) => {
+    const pal = getVibrantGatewayColor(idx);
+    return {
+      id: d.requestId,
+      label: `${d.selectedModelId}`,
+      sublabel: `${d.sourceLabel} · ${formatUsdCost(d.selectedCostUsd)}${
+        d.savingsPct != null && d.savingsPct > 0 ? ` · saved ${d.savingsPct}%` : ""
+      }`,
+      value: Math.round(d.selectedLatencyMs),
+      avgLatencyMs: Math.round(d.selectedLatencyMs),
+      costUsd: d.selectedCostUsd,
+      totalTokens: d.totalTokens,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  return {
+    eyebrow: `Routing Mode Intelligence · ${modeRow.mode.toUpperCase()}`,
+    title: `${modeRow.label} (${modeRow.requests} req · ${modeRow.sharePct}%)`,
+    subtitle: `${modeRow.whenChosen} ${modeRow.reasonSummary}`,
+    accentColor: modeRow.color,
+    kpis: [
+      {
+        label: "Verified Savings",
+        value:
+          modeRow.savedUsd != null && modeRow.savedUsd > 0
+            ? `${formatUsdCost(modeRow.savedUsd)} (-${modeRow.savingsPct}%)`
+            : modeRow.mode === "direct"
+              ? "$0.00 (Pinned)"
+              : "—",
+        hint: `Spend: ${formatUsdCost(modeRow.costUsd)}${
+          modeRow.baselineCostUsd != null ? ` vs ${formatUsdCost(modeRow.baselineCostUsd)}` : ""
+        }`,
+      },
+      {
+        label: "Latency & Speed",
+        value: modeRow.avgLatencyMs != null ? `${modeRow.avgLatencyMs} ms` : "—",
+        hint: `${modeRow.avgTtftMs != null ? `TTFT ${modeRow.avgTtftMs} ms · ` : ""}${
+          modeRow.avgTps != null ? `${modeRow.avgTps} tok/s` : `${modeRow.totalTokens.toLocaleString()} tok`
+        }`,
+      },
+      {
+        label: "Reliability & Scoring",
+        value: modeRow.successRatePct != null ? `${modeRow.successRatePct}% ok` : "Standby",
+        hint:
+          modeRow.avgCandidatesScored > 0
+            ? `Avg ${modeRow.avgCandidatesScored} candidates scored`
+            : `${modeRow.succeeded} ok · ${modeRow.failed} failed`,
+      },
+    ],
+    donut:
+      modeModelsDonut.length > 0
+        ? {
+            title: `Models Selected Under ${modeRow.shortLabel}`,
+            centerLabel: "Calls",
+            data: modeModelsDonut,
+            detailById: modelDetailByKey,
+          }
+        : undefined,
+    bars:
+      decisionLatencyBars.length > 0
+        ? {
+            title: `Recent Execution Latency Under ${modeRow.shortLabel}`,
+            unit: "ms",
+            data: decisionLatencyBars,
+          }
+        : undefined,
+    itemsTitle: `Recent Executions Using ${modeRow.label} (${matchingDecisions.length})`,
+    items:
+      matchingDecisions.length > 0
+        ? matchingDecisions.map((d) => ({
+            id: `mode-dec-${d.requestId}`,
+            title: `${d.sourceLabel}: ${d.requestedModel} → ${d.selectedModelKey}`,
+            subtitle: `${d.modelReason}`,
+            badge:
+              d.savingsPct != null && d.savingsPct > 0 ? `-${d.savingsPct}%` : d.status,
+            badgeTone: (d.savingsPct != null && d.savingsPct > 0
+              ? "emerald"
+              : d.status === "succeeded"
+                ? "indigo"
+                : "rose") as "emerald" | "indigo" | "rose",
+            metric: `${Math.round(d.selectedLatencyMs)} ms · ${formatUsdCost(d.selectedCostUsd)}`,
+            onClick: onInspectRequestId ? () => onInspectRequestId(d.requestId) : undefined,
+          }))
+        : [
+            {
+              id: `mode-standby-${modeRow.modeKey}`,
+              title: `${modeRow.label} is Armed & Ready`,
+              subtitle: `${modeRow.whenChosen} ${modeRow.reasonSummary}`,
+              badge: "standby",
+              badgeTone: "slate",
+            },
+          ],
+    actionLabel: "Configure Routing Policies",
+    actionSection: "routing-policies",
   };
 }

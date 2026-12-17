@@ -456,7 +456,7 @@ export function filterByTimeInterval<T extends { createdAt: string }>(
   });
 }
 
-interface DocumentedRate {
+export interface DocumentedRate {
   inputPerMillionUsd: number;
   outputPerMillionUsd: number;
 }
@@ -533,17 +533,13 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
 };
 
 /**
- * Computes USD cost from official first-party provider-documented token rates
- * when a historical record has `estimatedCostUsd == null` and real token counts.
- * Returns null for self-hosted, third-party host, or uncataloged models.
+ * Resolves official first-party documented token pricing ($ per 1M input/output tokens)
+ * for a provider and model ID, or null if not officially cataloged.
  */
-export function estimateDocumentedCostUsd(
+export function getDocumentedModelRates(
   servingProvider: string,
-  modelId: string,
-  inputTokens: number,
-  outputTokens: number
-): number | null {
-  if ((inputTokens || 0) <= 0 && (outputTokens || 0) <= 0) return null;
+  modelId: string
+): DocumentedRate | null {
   const prov = servingProvider.trim().toLowerCase();
   const table = DOCUMENTED_PROVIDER_RATES[prov];
   if (!table) return null;
@@ -555,28 +551,38 @@ export function estimateDocumentedCostUsd(
   }
   const stripped = norm.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{4})$/, "");
 
-  let rate: DocumentedRate | null = null;
   for (const [prefix, r] of table) {
     if (norm === prefix || stripped === prefix) {
-      rate = r;
-      break;
+      return r;
     }
   }
-  if (!rate) {
-    for (const [prefix, r] of table) {
-      for (const cand of [norm, stripped]) {
-        if (
-          cand.startsWith(prefix) &&
-          (cand.length === prefix.length ||
-            ["-", ".", ":", "_"].includes(cand[prefix.length]))
-        ) {
-          rate = r;
-          break;
-        }
+  for (const [prefix, r] of table) {
+    for (const cand of [norm, stripped]) {
+      if (
+        cand.startsWith(prefix) &&
+        (cand.length === prefix.length ||
+          ["-", ".", ":", "_"].includes(cand[prefix.length]))
+      ) {
+        return r;
       }
-      if (rate) break;
     }
   }
+  return null;
+}
+
+/**
+ * Computes USD cost from official first-party provider-documented token rates
+ * when a historical record has `estimatedCostUsd == null` and real token counts.
+ * Returns null for self-hosted, third-party host, or uncataloged models.
+ */
+export function estimateDocumentedCostUsd(
+  servingProvider: string,
+  modelId: string,
+  inputTokens: number,
+  outputTokens: number
+): number | null {
+  if ((inputTokens || 0) <= 0 && (outputTokens || 0) <= 0) return null;
+  const rate = getDocumentedModelRates(servingProvider, modelId);
   if (!rate) return null;
 
   const cost =

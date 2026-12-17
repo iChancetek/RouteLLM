@@ -59,6 +59,8 @@ import {
   buildGatewayActiveModelDeepDive,
   buildGatewaySubsystemDeepDive,
   buildLoadBalancerEndpointDeepDive,
+  buildRoutingModeDeepDive,
+  buildRoutingSelectionDeepDive,
   computeGatewayOperationsSnapshot,
 } from "@/lib/gateway-operations";
 import { buildCoreStageDeepDive, buildModelDeepDive } from "@/lib/stage-deep-dive";
@@ -1011,6 +1013,34 @@ const res = await client.chatCompletions({
         onInspectModel={(model) =>
           setDeepDive(
             buildGatewayActiveModelDeepDive(model, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectSelection={(event) =>
+          setDeepDive(
+            buildRoutingSelectionDeepDive(event, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectMode={(modeRow) =>
+          setDeepDive(
+            buildRoutingModeDeepDive(modeRow, gatewayOps, {
               onInspectRequestId: (id) => {
                 void inspectRequestById(id);
                 setDeepDive(null);

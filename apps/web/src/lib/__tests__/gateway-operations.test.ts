@@ -4,6 +4,8 @@ import {
   buildGatewayActiveModelDeepDive,
   buildGatewaySubsystemDeepDive,
   buildLoadBalancerEndpointDeepDive,
+  buildRoutingModeDeepDive,
+  buildRoutingSelectionDeepDive,
   computeGatewayOperationsSnapshot,
 } from "../gateway-operations";
 import {
@@ -628,5 +630,79 @@ describe("computeGatewayOperationsSnapshot", () => {
     expect(modelDeepDive.donut && modelDeepDive.donut.data.length).toBeGreaterThan(0);
     expect(modelDeepDive.bars && modelDeepDive.bars.data.length).toBeGreaterThan(0);
     expect(modelDeepDive.items && modelDeepDive.items.length).toBeGreaterThan(0);
+  });
+
+  it("computes real-time model selection, verified cost savings without fabrication, mode comparison, and selection deep dives", () => {
+    const snap = computeGatewayOperationsSnapshot({
+      providers: PROVIDERS,
+      usage: USAGE,
+      requestTraces: TRACES,
+      applications: APPLICATIONS,
+      apiKeys: API_KEYS,
+      routingPolicies: POLICIES,
+      circuits: CIRCUITS,
+      budgets: BUDGETS,
+      cacheStats: CACHE_STATS,
+      nowMs: NOW,
+    });
+
+    const rs = snap.routingSavings;
+    // Ordered newest-first: req_3 (11:59) -> req_1 (11:58) -> req_2 (11:45) -> req_4 (10:00)
+    expect(rs.latestDecision?.requestId).toBe("req_3");
+    expect(rs.latestDecision?.baselineSource).toBe("unavailable");
+    expect(rs.latestDecision?.savedUsd).toBeNull();
+
+    // Auto-routed call (req_1): gpt-5-mini ($0.0005) vs openai/gpt-4o flagship baseline ($0.003) -> saves $0.0025 (83.3%)
+    const autoDec = rs.recentDecisions.find((d) => d.requestId === "req_1")!;
+    expect(autoDec.mode).toBe("auto");
+    expect(autoDec.requestedModel).toBe("auto");
+    expect(autoDec.selectedModelKey).toBe("openai/gpt-5-mini");
+    expect(autoDec.baselineModelKey).toBe("openai/gpt-4o");
+    expect(autoDec.baselineCostUsd).toBeCloseTo(0.003, 6);
+    expect(autoDec.savedUsd).toBeCloseTo(0.0025, 6);
+    expect(autoDec.savingsPct).toBeCloseTo(83.3, 1);
+    expect(autoDec.costMultiplier).toBe(6);
+    expect(autoDec.tps).toBeCloseTo(285.7, 1);
+    expect(autoDec.modeReason).toContain("Auto Mode");
+    expect(autoDec.modelReason).toContain("saving");
+    expect(autoDec.topCandidates.some((c) => c.roleLabel === "selected")).toBe(true);
+    expect(autoDec.topCandidates.some((c) => c.roleLabel === "baseline")).toBe(true);
+    expect(autoDec.excludedSummary.some((s) => s.includes("circuit open"))).toBe(true);
+
+    // Direct pinned call (req_2): zero fabricated savings!
+    const directDec = rs.recentDecisions.find((d) => d.requestId === "req_2")!;
+    expect(directDec.mode).toBe("direct");
+    expect(directDec.baselineSource).toBe("pinned_direct");
+    expect(directDec.savedUsd).toBe(0);
+    expect(directDec.savingsPct).toBe(0);
+    expect(directDec.modeReason).toContain("Direct Mode");
+
+    // Cumulative savings strictly reflects verified Auto savings only (req_1 = $0.0025)
+    expect(rs.autoRoutedWithSavingsCount).toBe(1);
+    expect(rs.cumulativeSavedUsd).toBeCloseTo(0.0025, 6);
+    expect(rs.cumulativeSavingsPct).toBeCloseTo(83.3, 1);
+
+    // All 5 RouteLLM modes included with rationale & metrics
+    expect(rs.modeBreakdown).toHaveLength(5);
+    const predRow = rs.modeBreakdown.find((m) => m.modeKey === "auto_predictive")!;
+    const directRow = rs.modeBreakdown.find((m) => m.modeKey === "direct")!;
+    expect(predRow.requests).toBe(1);
+    expect(predRow.savingsPct).toBeCloseTo(83.3, 1);
+    expect(predRow.whenChosen.length).toBeGreaterThan(10);
+    expect(directRow.requests).toBe(3);
+
+    // Colorful selection & mode deep dives
+    const selDd = buildRoutingSelectionDeepDive(autoDec, snap);
+    expect(selDd.title).toContain("openai/gpt-5-mini");
+    expect(selDd.kpis && selDd.kpis.length).toBe(3);
+    expect(selDd.donut && selDd.donut.data.length).toBeGreaterThan(0);
+    expect(selDd.bars && selDd.bars.data.length).toBeGreaterThan(0);
+    expect(selDd.items && selDd.items.length).toBeGreaterThan(1);
+
+    const modeDd = buildRoutingModeDeepDive(predRow, snap);
+    expect(modeDd.title).toContain("Auto · Predictive Scoring");
+    expect(modeDd.donut && modeDd.donut.data.length).toBeGreaterThan(0);
+    expect(modeDd.bars && modeDd.bars.data.length).toBeGreaterThan(0);
+    expect(modeDd.items && modeDd.items.length).toBeGreaterThan(0);
   });
 });

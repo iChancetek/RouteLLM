@@ -10,13 +10,19 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  DollarSign,
+  Gauge,
   GitFork,
+  Info,
   Layers,
   PieChart,
+  Radio,
   Scale,
   Server,
   ShieldCheck,
   Shuffle,
+  Sparkles,
+  TrendingDown,
   Zap,
 } from "lucide-react";
 import {
@@ -27,7 +33,9 @@ import {
   GatewayActiveModelMetric,
   GatewayOperationsSnapshot,
   GatewaySubsystemId,
+  LiveModelSelectionEvent,
   LoadBalancerEndpointMetric,
+  RoutingModeComparisonRow,
   getVibrantGatewayColor,
 } from "@/lib/gateway-operations";
 import { ChartDatum, formatUsdCost } from "@/lib/live-telemetry";
@@ -38,6 +46,8 @@ interface GatewayOperationsPanelProps {
   onInspectSubsystem: (id: GatewaySubsystemId) => void;
   onInspectEndpoint?: (ep: LoadBalancerEndpointMetric) => void;
   onInspectModel?: (model: GatewayActiveModelMetric) => void;
+  onInspectSelection?: (event: LiveModelSelectionEvent) => void;
+  onInspectMode?: (modeRow: RoutingModeComparisonRow) => void;
   onInspectRequestId?: (requestId: string) => void;
   onNavigate?: (sectionId: string) => void;
 }
@@ -85,15 +95,45 @@ export function GatewayOperationsPanel({
   onInspectSubsystem,
   onInspectEndpoint,
   onInspectModel,
+  onInspectSelection,
+  onInspectMode,
   onInspectRequestId,
   onNavigate,
 }: GatewayOperationsPanelProps) {
-  const { loadBalancer: lb, circuitBreaker: cb, routingEngine: rt, protocolTranslation: pt, guardrails: gr, semanticCache: sc } =
-    snapshot;
+  const {
+    loadBalancer: lb,
+    circuitBreaker: cb,
+    routingEngine: rt,
+    protocolTranslation: pt,
+    guardrails: gr,
+    semanticCache: sc,
+    routingSavings: rs,
+  } = snapshot;
   const [modelFilter, setModelFilter] = useState<"all" | "auto" | "direct" | "embeddings">("all");
-  const [pieLens, setPieLens] = useState<"endpoints" | "models" | "routing" | "apis">("models");
-  const [barLens, setBarLens] = useState<"model_load" | "model_latency" | "model_tokens" | "lb_hubs">(
-    "model_load"
+  const [pieLens, setPieLens] = useState<"endpoints" | "models" | "routing" | "modes" | "apis">(
+    "models"
+  );
+  const [barLens, setBarLens] = useState<
+    "model_load" | "savings" | "model_latency" | "model_tokens" | "lb_hubs"
+  >("model_load");
+  const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(null);
+
+  const activeDecision = useMemo<LiveModelSelectionEvent | null>(() => {
+    if (selectedDecisionId) {
+      const found = rs.recentDecisions.find((d) => d.requestId === selectedDecisionId);
+      if (found) return found;
+    }
+    return rs.latestDecision;
+  }, [rs.recentDecisions, rs.latestDecision, selectedDecisionId]);
+
+  const modeByKey = useMemo(
+    () => new Map(rs.modeBreakdown.map((m) => [m.modeKey, m])),
+    [rs.modeBreakdown]
+  );
+
+  const decisionById = useMemo(
+    () => new Map(rs.recentDecisions.map((d) => [d.requestId, d])),
+    [rs.recentDecisions]
   );
 
   const activeModelByKey = useMemo(
@@ -197,6 +237,40 @@ export function GatewayOperationsPanel({
       };
     }
 
+    if (pieLens === "modes") {
+      const data: ChartDatum[] = rs.modeBreakdown
+        .filter((m) => m.requests > 0)
+        .map((m) => ({
+          id: m.modeKey,
+          label: m.shortLabel,
+          sublabel: `${m.sharePct}% share · ${
+            m.savingsPct != null && m.savingsPct > 0
+              ? `saved ${m.savingsPct}%`
+              : m.mode === "direct"
+                ? "pinned model"
+                : formatUsdCost(m.costUsd)
+          }`,
+          value: m.requests,
+          requests: m.requests,
+          totalTokens: m.totalTokens,
+          costUsd: m.costUsd,
+          avgLatencyMs: m.avgLatencyMs,
+          color: m.color,
+          gradientTo: m.gradientTo,
+          depthColor: m.depthColor,
+        }));
+      return {
+        title: "Routing Modes & Strategy Share",
+        centerLabel: "Modes",
+        data,
+        onClick: (item) => {
+          const row = modeByKey.get(item.id);
+          if (row && onInspectMode) onInspectMode(row);
+          else onInspectSubsystem("routing_engine");
+        },
+      };
+    }
+
     if (pieLens === "apis") {
       const data: ChartDatum[] = pt.endpointBreakdown.map((ep, idx) => {
         const pal = getVibrantGatewayColor(idx);
@@ -256,10 +330,13 @@ export function GatewayOperationsPanel({
     rt.directCount,
     pt.endpointBreakdown,
     snapshot.activeModels,
+    rs.modeBreakdown,
     endpointById,
     activeModelByKey,
+    modeByKey,
     onInspectEndpoint,
     onInspectModel,
+    onInspectMode,
     onInspectSubsystem,
   ]);
 
@@ -270,6 +347,61 @@ export function GatewayOperationsPanel({
     data: ChartDatum[];
     onClick: (item: ChartDatum) => void;
   } => {
+    if (barLens === "savings") {
+      const comparable = rs.recentDecisions
+        .filter((d) => d.savingsPct != null && d.savingsPct > 0 && d.savedUsd != null)
+        .slice(0, 8);
+      const data: ChartDatum[] =
+        comparable.length > 0
+          ? comparable.map((d, idx) => {
+              const pal = getVibrantGatewayColor(idx);
+              return {
+                id: d.requestId,
+                label: `${d.selectedModelId}`,
+                sublabel: `${d.sourceLabel} · saved ${formatUsdCost(d.savedUsd)} vs ${d.baselineModelId ?? "frontier"}`,
+                value: d.savingsPct ?? 0,
+                costUsd: d.selectedCostUsd,
+                totalTokens: d.totalTokens,
+                avgLatencyMs: Math.round(d.selectedLatencyMs),
+                color: "#10b981",
+                gradientTo: pal.to,
+                depthColor: "#047857",
+              };
+            })
+          : rs.recentDecisions
+              .filter((d) => d.selectedCostUsd != null && d.selectedCostUsd > 0)
+              .slice(0, 8)
+              .map((d, idx) => {
+                const pal = getVibrantGatewayColor(idx);
+                return {
+                  id: d.requestId,
+                  label: `${d.selectedModelId}`,
+                  sublabel: `${d.sourceLabel} · ${d.mode.toUpperCase()} · ${formatUsdCost(d.selectedCostUsd)}`,
+                  value: Number(((d.selectedCostUsd ?? 0) * 1000).toFixed(4)),
+                  costUsd: d.selectedCostUsd,
+                  totalTokens: d.totalTokens,
+                  avgLatencyMs: Math.round(d.selectedLatencyMs),
+                  color: pal.hex,
+                  gradientTo: pal.to,
+                  depthColor: pal.depth,
+                };
+              });
+      return {
+        title:
+          comparable.length > 0
+            ? "Verified Cost Savings per Auto-Routed Call (%)"
+            : "Recent Execution Cost per Call (m$ = $0.001)",
+        unit: comparable.length > 0 ? "%" : "m$",
+        data,
+        onClick: (item) => {
+          const dec = decisionById.get(item.id);
+          if (dec && onInspectSelection) onInspectSelection(dec);
+          else if (onInspectRequestId) onInspectRequestId(item.id);
+          else onInspectSubsystem("routing_engine");
+        },
+      };
+    }
+
     if (barLens === "lb_hubs") {
       const data: ChartDatum[] = lb.endpoints.map((ep, idx) => {
         const pal = getVibrantGatewayColor(idx);
@@ -402,10 +534,14 @@ export function GatewayOperationsPanel({
     barLens,
     lb.endpoints,
     snapshot.activeModels,
+    rs.recentDecisions,
     endpointById,
     activeModelByKey,
+    decisionById,
     onInspectEndpoint,
     onInspectModel,
+    onInspectSelection,
+    onInspectRequestId,
     onInspectSubsystem,
   ]);
 
@@ -562,6 +698,801 @@ export function GatewayOperationsPanel({
         )}
       </div>
 
+      {/* Real-Time Active Model Selection, Verified Savings & Mode Comparison Control Card */}
+      <div className="future-glass rounded-2xl p-5 sm:p-6 space-y-5 border border-blue-200/80 dark:border-cyan-400/20">
+        {/* Top Banner: Live Status + Cumulative Verified Savings */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-mono uppercase tracking-[0.14em] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
+              <Radio className="w-3.5 h-3.5 animate-pulse" />
+              Real-Time Model Selection &amp; Verified Savings Comparator
+            </p>
+            <h3 className="font-display text-lg sm:text-xl font-bold text-slate-950 dark:text-white mt-0.5">
+              Currently Used Model vs. Gateway Selected Model (Live)
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Watch every incoming request vs. the exact model RouteLLM selects in real time,
+              verified dollar &amp; percentage savings against frontier baselines, full side-by-side
+              metrics, and why each routing mode was chosen.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {rs.cumulativeSavedUsd > 0 ? (
+              <div className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 keep-white text-white shadow-sm flex items-center gap-2">
+                <TrendingDown className="w-4 h-4 shrink-0" />
+                <div className="leading-tight">
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-emerald-100">
+                    Cumulative Auto Savings ({rs.autoRoutedWithSavingsCount} calls)
+                  </p>
+                  <p className="text-sm font-mono font-bold tabular-nums">
+                    {formatUsdCost(rs.cumulativeSavedUsd)} saved
+                    {rs.cumulativeSavingsPct != null ? ` (-${rs.cumulativeSavingsPct}%)` : ""}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.1] text-xs font-mono text-slate-600 dark:text-slate-300">
+                {rs.autoRoutedComparableCount > 0
+                  ? `Auto Frontier Priority · $0.00 saved (${rs.autoRoutedComparableCount} calls)`
+                  : `Cumulative Savings: $0.00 · Send model: "auto" to optimize`}
+              </div>
+            )}
+
+            {activeDecision && (
+              <button
+                type="button"
+                onClick={() =>
+                  onInspectSelection
+                    ? onInspectSelection(activeDecision)
+                    : onInspectRequestId?.(activeDecision.requestId)
+                }
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 keep-white text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+              >
+                Deep Dive Selection <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!activeDecision ? (
+          <div className="p-5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-dashed border-slate-300 dark:border-white/[0.12] text-sm text-slate-600 dark:text-slate-400">
+            Awaiting live gateway traffic. Trigger a chat or Copilot call from any connected
+            application (such as <span className="font-mono font-semibold">famio.us</span> or{" "}
+            <span className="font-mono font-semibold">ichancetek.com</span>) to watch real-time
+            model selection, verified cost savings, and full mode metrics appear here automatically.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Live Recent Selection Switcher Strip */}
+            {rs.recentDecisions.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDecisionId(null)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    selectedDecisionId === null
+                      ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200"
+                      : "bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.1] text-slate-600 dark:text-slate-300 hover:border-emerald-400"
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Live Latest
+                </button>
+                {rs.recentDecisions.slice(0, 8).map((dec) => {
+                  const isActive = activeDecision.requestId === dec.requestId;
+                  return (
+                    <button
+                      key={`sel-pill-${dec.requestId}`}
+                      type="button"
+                      onClick={() => setSelectedDecisionId(dec.requestId)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        isActive
+                          ? "keep-white bg-gradient-to-r from-blue-600 to-violet-600 border-blue-600 text-white shadow-sm"
+                          : "bg-white/85 dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300 hover:border-blue-400"
+                      }`}
+                    >
+                      <span className="opacity-75">
+                        {new Date(dec.createdAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                      <span className="font-semibold truncate max-w-[110px]">{dec.sourceLabel}</span>
+                      <ArrowRight className="w-3 h-3 opacity-70 shrink-0" />
+                      <span className="truncate max-w-[130px]">{dec.selectedModelId}</span>
+                      {dec.savingsPct != null && dec.savingsPct > 0 ? (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            isActive
+                              ? "bg-white/20 text-white"
+                              : "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                          }`}
+                        >
+                          -{dec.savingsPct}%
+                        </span>
+                      ) : (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] uppercase ${
+                            isActive
+                              ? "bg-white/20 text-white"
+                              : "bg-slate-100 dark:bg-white/[0.08] text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {dec.mode}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 3-Column Live Comparison Stage: Requested/Baseline -> Gateway Decision & Savings -> Selected Model */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+              {/* LEFT: Model Currently Requested / Frontier Baseline */}
+              <div className="xl:col-span-4 rounded-2xl p-4 bg-white/90 dark:bg-obsidian-950/80 border border-slate-200 dark:border-white/[0.1] flex flex-col justify-between gap-3">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-[10.5px] font-mono font-bold uppercase text-slate-700 dark:text-slate-300">
+                      1 · Incoming Request / Baseline
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {activeDecision.sourceLabel}
+                    </span>
+                  </div>
+
+                  <div>
+                    <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Application Requested
+                    </p>
+                    <p className="font-mono text-base font-bold text-slate-950 dark:text-white truncate mt-0.5">
+                      {activeDecision.requestedModel}
+                    </p>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                      {activeDecision.endpoint}
+                      {activeDecision.stream ? " · SSE Stream" : " · Sync JSON"}
+                    </p>
+                  </div>
+
+                  {/* Frontier Comparison Baseline */}
+                  <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-500/[0.08] border border-rose-200/80 dark:border-rose-400/25 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-mono uppercase font-bold text-rose-700 dark:text-rose-300">
+                        {activeDecision.baselineSource === "pinned_direct"
+                          ? "Pinned Direct Reference"
+                          : activeDecision.baselineSource === "evaluated_candidate"
+                            ? "Evaluated Frontier Candidate"
+                            : activeDecision.baselineSource === "provider_flagship"
+                              ? "Provider Flagship Baseline"
+                              : "Baseline Reference"}
+                      </span>
+                      {activeDecision.baselineRates && (
+                        <span className="text-[10.5px] font-mono text-rose-700/80 dark:text-rose-200/80">
+                          ${activeDecision.baselineRates.inputPerMillionUsd}/$
+                          {activeDecision.baselineRates.outputPerMillionUsd} per 1M
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-mono text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {activeDecision.baselineModelKey ?? "Not Applicable"}
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {activeDecision.baselineLabel}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/80 dark:border-white/[0.08] text-xs font-mono">
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Baseline Cost</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {formatUsdCost(activeDecision.baselineCostUsd)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Baseline Lat.</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {activeDecision.baselineAvgLatencyMs != null
+                        ? `${activeDecision.baselineAvgLatencyMs} ms`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Prompt / Out</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {activeDecision.inputTokens}/{activeDecision.outputTokens}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* CENTER: Gateway Mode Decision & Verified Savings Bridge */}
+              <div className="xl:col-span-4 rounded-2xl p-4 bg-gradient-to-br from-blue-50/90 via-indigo-50/70 to-emerald-50/80 dark:from-blue-500/[0.12] dark:via-violet-500/[0.09] dark:to-emerald-500/[0.12] border border-blue-200 dark:border-cyan-400/25 flex flex-col justify-between gap-3">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-600 keep-white text-white text-[10.5px] font-mono font-bold uppercase inline-flex items-center gap-1">
+                      <Sparkles className="w-3 h-3" />
+                      2 · Gateway Decision
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/90 dark:bg-white/[0.1] border border-slate-200 dark:border-white/[0.12] text-[10.5px] font-mono font-bold uppercase text-indigo-700 dark:text-cyan-300">
+                      {activeDecision.mode} · {activeDecision.strategy.replace(/_/g, " ")}
+                    </span>
+                  </div>
+
+                  {/* Prominent Savings Metric Callout */}
+                  {activeDecision.savedUsd != null && activeDecision.savedUsd > 0 ? (
+                    <div className="p-3.5 rounded-xl bg-emerald-600 keep-white text-white shadow-sm space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-100 flex items-center gap-1">
+                          <DollarSign className="w-3.5 h-3.5" />
+                          Verified Cost Savings
+                        </span>
+                        {activeDecision.costMultiplier != null && activeDecision.costMultiplier > 1 && (
+                          <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10.5px] font-mono font-bold">
+                            {activeDecision.costMultiplier}× cheaper
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <p className="font-display text-2xl sm:text-3xl font-bold tabular-nums">
+                          -{activeDecision.savingsPct}%
+                        </p>
+                        <p className="font-mono text-sm font-bold text-emerald-50">
+                          {formatUsdCost(activeDecision.savedUsd)} saved
+                        </p>
+                      </div>
+                      <p className="text-[11px] text-emerald-100">
+                        Paid {formatUsdCost(activeDecision.selectedCostUsd)} vs{" "}
+                        {formatUsdCost(activeDecision.baselineCostUsd)} on{" "}
+                        {activeDecision.baselineModelId}
+                      </p>
+                    </div>
+                  ) : activeDecision.mode === "direct" ? (
+                    <div className="p-3.5 rounded-xl bg-white/90 dark:bg-obsidian-950/75 border border-amber-200 dark:border-amber-400/30 space-y-1">
+                      <p className="text-xs font-mono font-bold uppercase text-amber-700 dark:text-amber-300">
+                        Direct Mode Pinned ($0.00 realized savings)
+                      </p>
+                      <p className="text-xs text-slate-700 dark:text-slate-300">
+                        Caller bypassed Auto selection by pinning exact model{" "}
+                        <span className="font-mono font-semibold">{activeDecision.selectedModelId}</span>.
+                      </p>
+                      {activeDecision.autoPotentialModelKey &&
+                        activeDecision.autoPotentialSavingsPct != null && (
+                          <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 pt-1">
+                            Auto Mode Potential: ~{activeDecision.autoPotentialSavingsPct}% cheaper
+                            via {activeDecision.autoPotentialModelKey} (
+                            {formatUsdCost(activeDecision.autoPotentialCostUsd)})
+                          </p>
+                        )}
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-white/90 dark:bg-obsidian-950/75 border border-violet-200 dark:border-violet-400/30 space-y-1">
+                      <p className="text-xs font-mono font-bold uppercase text-violet-700 dark:text-violet-300">
+                        Quality / Precision Priority ($0.00 saved)
+                      </p>
+                      <p className="text-xs text-slate-700 dark:text-slate-300">
+                        Gateway selected frontier-tier{" "}
+                        <span className="font-mono font-semibold">{activeDecision.selectedModelId}</span>{" "}
+                        to meet task complexity &amp; quality requirements.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Latency Delta + Prompt Signals */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
+                    <span className="px-2 py-0.5 rounded-md bg-white/85 dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-slate-800 dark:text-slate-200">
+                      Profile: {activeDecision.profile}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-400/25 text-sky-800 dark:text-sky-200">
+                      {activeDecision.promptSignals.intent} · {activeDecision.promptSignals.complexityTier}
+                    </span>
+                    {activeDecision.candidatesCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-400/25 text-violet-800 dark:text-violet-200">
+                        {activeDecision.eligibleCandidatesCount}/{activeDecision.candidatesCount} cands
+                      </span>
+                    )}
+                    {activeDecision.latencySavedMs != null && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md border font-semibold ${
+                          activeDecision.latencySavedMs >= 0
+                            ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300"
+                            : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-800 dark:text-amber-300"
+                        }`}
+                      >
+                        {activeDecision.latencySavedMs >= 0
+                          ? `⚡ ${activeDecision.latencySavedMs} ms faster`
+                          : `+${Math.abs(activeDecision.latencySavedMs)} ms vs base`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-400 pt-2 border-t border-blue-200/70 dark:border-white/[0.08]">
+                  <span>Scope: {activeDecision.routingScope.replace(/_/g, " ")}</span>
+                  <button
+                    type="button"
+                    onClick={() => onInspectRequestId?.(activeDecision.requestId)}
+                    className="font-semibold text-blue-700 dark:text-cyan-300 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    Full Trace <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {/* RIGHT: Model Gateway Selected Right Now (LIVE) */}
+              <div className="xl:col-span-4 rounded-2xl p-4 bg-white/95 dark:bg-obsidian-950/85 border-2 border-emerald-400/70 dark:border-emerald-400/45 flex flex-col justify-between gap-3 shadow-sm">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-400/40 text-[10.5px] font-mono font-bold uppercase text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      3 · Gateway Selected Live
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {new Date(activeDecision.createdAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
+                    </span>
+                  </div>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const mod = activeModelByKey.get(activeDecision.selectedModelKey);
+                        if (mod && onInspectModel) onInspectModel(mod);
+                        else if (onInspectSelection) onInspectSelection(activeDecision);
+                      }}
+                      className="text-left group cursor-pointer max-w-full"
+                    >
+                      <p className="font-mono text-base sm:text-lg font-bold text-emerald-700 dark:text-emerald-300 group-hover:underline truncate">
+                        {activeDecision.selectedModelKey}
+                      </p>
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ep = endpointById.get(activeDecision.selectedConnectionId);
+                          if (ep && onInspectEndpoint) onInspectEndpoint(ep);
+                          else onInspectSubsystem("load_balancer");
+                        }}
+                        className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                      >
+                        LB: {activeDecision.loadBalancerTarget}
+                      </button>
+                      {activeDecision.selectedRates && (
+                        <span>
+                          ${activeDecision.selectedRates.inputPerMillionUsd}/$
+                          {activeDecision.selectedRates.outputPerMillionUsd} per 1M
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Full Live Execution Metrics Grid */}
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/[0.08] border border-emerald-200/70 dark:border-emerald-400/20">
+                      <span className="block text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        Actual Cost
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                        {formatUsdCost(activeDecision.selectedCostUsd)}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08]">
+                      <span className="block text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        Latency / TTFT
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        {Math.round(activeDecision.selectedLatencyMs)} ms
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08]">
+                      <span className="block text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        Speed / Tokens
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        {activeDecision.tps != null
+                          ? `${activeDecision.tps} t/s`
+                          : `${activeDecision.totalTokens} tok`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/80 dark:border-white/[0.08] text-xs font-mono">
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Total Tokens</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {activeDecision.totalTokens.toLocaleString()}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Circuit / Status</span>
+                    <span
+                      className={`font-bold ${
+                        activeDecision.status === "succeeded"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {activeDecision.selectedCircuitState} · {activeDecision.status}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-slate-500">Router Score</span>
+                    <span className="font-bold text-blue-700 dark:text-cyan-300">
+                      {activeDecision.selectedScore != null
+                        ? activeDecision.selectedScore.toFixed(3)
+                        : activeDecision.mode === "direct"
+                          ? "Pinned"
+                          : "Top Ranked"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Why the Gateway Chose This Mode & Model — Complete Rationale & Prompt Signals */}
+            <div className="rounded-xl p-4 bg-slate-50/90 dark:bg-white/[0.03] border border-slate-200/90 dark:border-white/[0.08] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-mono font-bold uppercase tracking-wider text-indigo-700 dark:text-cyan-300 flex items-center gap-1.5">
+                  <Info className="w-3.5 h-3.5" />
+                  Why RouteLLM Chose This Mode &amp; Model
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300">
+                    Intent: {activeDecision.promptSignals.intent}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300">
+                    Complexity: {activeDecision.promptSignals.complexityTier}
+                    {activeDecision.promptSignals.complexityScore != null
+                      ? ` (${activeDecision.promptSignals.complexityScore})`
+                      : ""}
+                  </span>
+                  {activeDecision.promptSignals.domain && (
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300">
+                      Domain: {activeDecision.promptSignals.domain}
+                    </span>
+                  )}
+                  {activeDecision.promptSignals.dataSensitivity && (
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300">
+                      Data: {activeDecision.promptSignals.dataSensitivity}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-300">
+                    Modalities: {activeDecision.promptSignals.requiredModalities.join(", ")}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                <p className="leading-relaxed">
+                  <span className="font-semibold text-slate-950 dark:text-white">Mode Reason: </span>
+                  {activeDecision.modeReason}
+                </p>
+                <p className="leading-relaxed">
+                  <span className="font-semibold text-slate-950 dark:text-white">Model Reason: </span>
+                  {activeDecision.modelReason}
+                </p>
+              </div>
+
+              {(activeDecision.excludedSummary.length > 0 ||
+                activeDecision.failoverSummary ||
+                activeDecision.cascadeSummary) && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-mono">
+                  {activeDecision.excludedSummary.map((ex) => (
+                    <span
+                      key={ex}
+                      className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/30 text-amber-800 dark:text-amber-300"
+                    >
+                      Filtered: {ex}
+                    </span>
+                  ))}
+                  {activeDecision.failoverSummary && (
+                    <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/30 text-rose-700 dark:text-rose-300">
+                      Failover: {activeDecision.failoverSummary}
+                    </span>
+                  )}
+                  {activeDecision.cascadeSummary && (
+                    <span className="px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-400/30 text-violet-700 dark:text-violet-300">
+                      Cascade: {activeDecision.cascadeSummary}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Side-by-Side Full Metrics Comparison Table (Selected vs Frontier Baseline vs Runners-Up & Excluded) */}
+            {activeDecision.topCandidates.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Gauge className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                    Side-by-Side Model Metrics Comparison ({activeDecision.topCandidates.length} Models)
+                  </h4>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Computed for {activeDecision.inputTokens.toLocaleString()} in /{" "}
+                    {activeDecision.outputTokens.toLocaleString()} out tokens
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-white/[0.09] bg-white/90 dark:bg-obsidian-950/75">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="bg-slate-100/90 dark:bg-white/[0.04] text-[10.5px] uppercase text-slate-600 dark:text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2.5">Model</th>
+                        <th className="px-3 py-2.5">Role</th>
+                        <th className="px-3 py-2.5">Rate ($/1M in·out)</th>
+                        <th className="px-3 py-2.5">Est. Req Cost</th>
+                        <th className="px-3 py-2.5">vs. Baseline</th>
+                        <th className="px-3 py-2.5">Latency</th>
+                        <th className="px-3 py-2.5">Success / Circuit</th>
+                        <th className="px-3 py-2.5">Score &amp; Factors</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
+                      {activeDecision.topCandidates.map((cand) => {
+                        const baseCost = activeDecision.baselineCostUsd;
+                        const deltaPct =
+                          baseCost != null &&
+                          baseCost > 0 &&
+                          cand.estimatedCostForRequestUsd != null
+                            ? Number(
+                                (
+                                  ((baseCost - cand.estimatedCostForRequestUsd) / baseCost) *
+                                  100
+                                ).toFixed(1)
+                              )
+                            : null;
+                        const factorEntries = Object.entries(cand.scoreBreakdown).slice(0, 3);
+                        return (
+                          <tr
+                            key={`cmp-${activeDecision.requestId}-${cand.modelKey}`}
+                            onClick={() => {
+                              const mod = activeModelByKey.get(cand.modelKey);
+                              if (mod && onInspectModel) onInspectModel(mod);
+                              else if (onInspectSelection) onInspectSelection(activeDecision);
+                            }}
+                            className={`cursor-pointer transition ${
+                              cand.isSelected
+                                ? "bg-emerald-50/70 dark:bg-emerald-500/[0.09] hover:bg-emerald-50 dark:hover:bg-emerald-500/[0.14]"
+                                : cand.isBaseline
+                                  ? "bg-rose-50/40 dark:bg-rose-500/[0.05] hover:bg-rose-50/80 dark:hover:bg-rose-500/[0.1]"
+                                  : "hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+                            }`}
+                          >
+                            <td className="px-3 py-2.5 font-semibold text-slate-950 dark:text-white whitespace-nowrap">
+                              {cand.modelKey}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${
+                                  cand.roleLabel === "selected"
+                                    ? "bg-emerald-100 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200"
+                                    : cand.roleLabel === "baseline"
+                                      ? "bg-rose-100 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/40 text-rose-800 dark:text-rose-200"
+                                      : cand.roleLabel === "excluded"
+                                        ? "bg-amber-100 dark:bg-amber-500/20 border-amber-300 dark:border-amber-400/40 text-amber-800 dark:text-amber-200"
+                                        : "bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-400/30 text-blue-700 dark:text-blue-300"
+                                }`}
+                              >
+                                {cand.roleLabel === "selected"
+                                  ? "Selected ★"
+                                  : cand.roleLabel === "baseline"
+                                    ? "Baseline"
+                                    : cand.roleLabel === "excluded"
+                                      ? "Excluded"
+                                      : "Runner-Up"}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {cand.rates
+                                ? `$${cand.rates.inputPerMillionUsd} / $${cand.rates.outputPerMillionUsd}`
+                                : "—"}
+                            </td>
+                            <td className="px-3 py-2.5 font-bold text-slate-950 dark:text-white whitespace-nowrap">
+                              {formatUsdCost(cand.estimatedCostForRequestUsd)}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {cand.isBaseline ? (
+                                <span className="text-slate-500">Reference (0%)</span>
+                              ) : deltaPct != null && deltaPct > 0 ? (
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                  -{deltaPct}% saved
+                                </span>
+                              ) : deltaPct != null && deltaPct < 0 ? (
+                                <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                  +{Math.abs(deltaPct)}% cost
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {cand.avgObservedLatencyMs != null
+                                ? `${cand.avgObservedLatencyMs} ms`
+                                : "—"}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span className="text-slate-700 dark:text-slate-300">
+                                {cand.observedSuccessRatePct != null
+                                  ? `${cand.observedSuccessRatePct}% · `
+                                  : ""}
+                                {cand.circuitState}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                              {cand.exclusionReasons.length > 0 ? (
+                                <span className="text-rose-600 dark:text-rose-300">
+                                  {cand.exclusionReasons.join(", ").replace(/_/g, " ")}
+                                </span>
+                              ) : cand.totalScore != null ? (
+                                <span>
+                                  <strong className="text-blue-700 dark:text-cyan-300">
+                                    {cand.totalScore.toFixed(3)}
+                                  </strong>
+                                  {factorEntries.length > 0 && (
+                                    <span className="text-[10.5px] text-slate-500 ml-1.5">
+                                      (
+                                      {factorEntries
+                                        .map(([k, v]) => `${k}:${v.toFixed(2)}`)
+                                        .join(" ")}
+                                      )
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Complete Routing Modes Comparison Matrix — Reasons & All Metrics Across Every Mode */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <GitFork className="w-3.5 h-3.5 text-violet-600 dark:text-cyan-400" />
+                    Routing Modes &amp; Strategies Comparison — Reasons &amp; Full Metrics
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Click any mode card to inspect its colorful pie &amp; bar charts, models used,
+                    and filtered live requests.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+                {rs.modeBreakdown.map((mRow) => {
+                  const isActiveMode = mRow.requests > 0;
+                  return (
+                    <button
+                      key={`mode-card-${mRow.modeKey}`}
+                      type="button"
+                      onClick={() =>
+                        onInspectMode
+                          ? onInspectMode(mRow)
+                          : onInspectSubsystem("routing_engine")
+                      }
+                      className={`text-left p-3.5 rounded-xl border transition space-y-2.5 group cursor-pointer flex flex-col justify-between ${
+                        isActiveMode
+                          ? "bg-white/95 dark:bg-obsidian-950/85 border-slate-200 dark:border-white/[0.12] hover:border-blue-500 dark:hover:border-cyan-400/60 shadow-sm"
+                          : "bg-slate-50/70 dark:bg-white/[0.02] border-slate-200/70 dark:border-white/[0.06] hover:border-slate-300 dark:hover:border-white/[0.15] opacity-85 hover:opacity-100"
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: mRow.color }}
+                            />
+                            <span className="text-xs font-bold text-slate-950 dark:text-white leading-tight">
+                              {mRow.shortLabel}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-mono font-bold uppercase shrink-0 ${
+                              isActiveMode
+                                ? "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/35"
+                                : "bg-slate-100 dark:bg-white/[0.06] text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {isActiveMode ? `${mRow.sharePct}%` : "ARMED"}
+                          </span>
+                        </div>
+
+                        {/* Primary Volume & Savings Row */}
+                        <div className="flex items-baseline justify-between gap-2 font-mono">
+                          <span className="text-lg font-bold text-slate-950 dark:text-white tabular-nums">
+                            {mRow.requests} req
+                          </span>
+                          {mRow.savingsPct != null && mRow.savingsPct > 0 ? (
+                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                              -{mRow.savingsPct}% saved
+                            </span>
+                          ) : mRow.mode === "direct" && isActiveMode ? (
+                            <span className="text-[10.5px] text-slate-500">Pinned</span>
+                          ) : (
+                            <span className="text-[10.5px] text-slate-400">—</span>
+                          )}
+                        </div>
+
+                        {/* Full Metrics Mini Grid */}
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] font-mono pt-1 border-t border-slate-200/70 dark:border-white/[0.07]">
+                          <div>
+                            <span className="text-slate-500 block text-[9.5px]">Spend / Saved</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {formatUsdCost(mRow.costUsd)}
+                              {mRow.savedUsd != null && mRow.savedUsd > 0 && (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  {" "}
+                                  ({formatUsdCost(mRow.savedUsd)})
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block text-[9.5px]">Avg Latency</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {mRow.avgLatencyMs != null ? `${mRow.avgLatencyMs} ms` : "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block text-[9.5px]">Tokens / TPS</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {mRow.totalTokens.toLocaleString()}
+                              {mRow.avgTps != null ? ` · ${mRow.avgTps}t/s` : ""}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block text-[9.5px]">Success / Cands</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {mRow.successRatePct != null ? `${mRow.successRatePct}%` : "—"}
+                              {mRow.avgCandidatesScored > 0 ? ` · ${mRow.avgCandidatesScored}` : ""}
+                            </span>
+                          </div>
+                        </div>
+
+                        {mRow.topModels.length > 0 && (
+                          <p className="text-[10px] font-mono text-blue-700 dark:text-cyan-300 truncate bg-blue-50/70 dark:bg-cyan-500/10 rounded px-1.5 py-0.5">
+                            Models: {mRow.topModels.slice(0, 2).map((tm) => tm.modelId).join(", ")}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.07] space-y-1">
+                        <p className="text-[10.5px] leading-snug text-slate-600 dark:text-slate-400">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Why chosen:{" "}
+                          </span>
+                          {mRow.whenChosen}
+                        </p>
+                        <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {mRow.reasonSummary}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* 6 Clickable Gateway Subsystem Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
         {subsystemCards.map((card) => {
@@ -630,6 +1561,7 @@ export function GatewayOperationsPanel({
               {(
                 [
                   { id: "models", label: "Models" },
+                  { id: "modes", label: "Modes" },
                   { id: "endpoints", label: "LB Hubs" },
                   { id: "routing", label: "Routing" },
                   { id: "apis", label: "APIs" },
@@ -676,6 +1608,7 @@ export function GatewayOperationsPanel({
               {(
                 [
                   { id: "model_load", label: "Calls" },
+                  { id: "savings", label: "Savings" },
                   { id: "model_latency", label: "Latency" },
                   { id: "model_tokens", label: "Tokens" },
                   { id: "lb_hubs", label: "LB Hubs" },
