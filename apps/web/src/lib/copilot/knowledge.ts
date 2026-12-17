@@ -18,7 +18,7 @@ export interface CopilotSourceCitation {
   title: string;
   url: string;
   domain: string;
-  sourceType: "catalog" | "firestore_vector" | "live_web";
+  sourceType: "catalog" | "firestore_vector" | "live_web" | "live_telemetry";
   snippet?: string;
 }
 
@@ -147,6 +147,50 @@ export const ROUTELLM_KNOWLEDGE_CATALOG: KnowledgeCatalogItem[] = [
     tags: ["billing", "usage", "cost", "budgets", "semantic cache", "opentelemetry", "otel", "wyres", "audit logs", "telemetry"],
     content:
       "Every gateway execution records authoritative token accounting (input, output, cached, reasoning tokens), TTFT, latency, TPS, and verified cost estimates in Firestore. The Billing module maintains an immutable Firestore billing ledger, Cost Intelligence (provider cost vs. customer charge & margin), and daily/monthly hard-stop Budgets. Cache Management provides tenant-isolated exact and semantic caching with invalidation. Observability provides built-in OpenTelemetry GenAI spans (`gen_ai.system`, `gen_ai.request.model`, `routellm.ttft_ms`, `routellm.tps`), real-time provider telemetry & circuit breaker dashboards, and bounded asynchronous OTLP export to WYRES, Datadog, or Grafana under Settings -> Integrations with 100% outage isolation so collector downtime never slows inference.",
+  },
+  {
+    id: "routellm-live-gateway-engines",
+    domain: "routing",
+    title: "Live AI Gateway Runtime Engines, Load Balancer Pool & 8-Stage Lifecycle",
+    url: "https://routellm.us",
+    tags: [
+      "load balancer",
+      "endpoint pool",
+      "bypassed",
+      "circuit breakers",
+      "failover",
+      "action tape",
+      "8-stage lifecycle",
+      "runtime engines",
+      "max_completion_tokens",
+      "gpt-5",
+      "gpt-6",
+      "unified api translator",
+    ],
+    content:
+      "Both Overview and AI Gateway surface the Live AI Gateway Runtime Engines panel with 6 clickable engine cards: (1) Load Balancer Pool (Health-Aware Round-Robin / Weighted Priority, active vs bypassed endpoint counts, 5m/1h velocity, P50/P95 RTT), (2) Circuit Breakers & Failover (healthy/degraded/open/half-open states from /v1/routing/circuits, failover recoveries, cascade escalations, bypassed hubs), (3) Intelligent Router Engine (Auto vs Direct %, avg candidates scored, policy exclusions, Privacy Lock, PII flags), (4) Unified API Translator (chat/responses/embeddings counts, SSE vs sync, and automatic max_completion_tokens translation for OpenAI gpt-5*, gpt-6*, o1/o3/o4, and chat-latest models), (5) Auth, Rate Limits & Budgets (Virtual Key vs Console auth split, active key RPM caps, blocked/throttled count, hard-stop budget spend vs limit), and (6) Semantic Cache & Speed (cached vectors, hits/misses, hit rate, TTFT). Below the 6 cards sits the Live Load Balancer Endpoint Pool visualizer with a segmented load-distribution bar and clickable per-endpoint cards distinguishing SERVING LOAD vs BYPASSED (UNHEALTHY) connections with exact error diagnostics, followed by the Live Gateway Action Tape showing step-by-step AUTH -> ANALYZE -> ROUTE -> LB -> API -> METERING chips for each request, plus the 8-Stage Real-Time Request Lifecycle Visualizer on AI Gateway.",
+  },
+  {
+    id: "routellm-realtime-analytics-scope",
+    domain: "billing_observability",
+    title: "Multi-App Scope Dropdown, Individual App Metrics, 3D Active Traffic & Deep Dives",
+    url: "https://routellm.us",
+    tags: [
+      "overview",
+      "application scope",
+      "dropdown",
+      "combined metrics",
+      "individual apps",
+      "projects",
+      "console playground",
+      "3d charts",
+      "traffic share",
+      "deep dive",
+      "compare models",
+      "multi-select",
+    ],
+    content:
+      "The Overview Control Plane streams real-time Firestore telemetry via onSnapshot WebSockets (sub-second live push without manual refresh) and includes a searchable multi-select Application Scope dropdown allowing users to view Combined Metrics (All Workspace), All Individual Apps, quick-select any Project, toggle individual registered applications (e.g., famio.us, ichancetek.com), or isolate Console / Playground and Unbound API Keys. Individual Application Metrics cards show per-app requests, tokens, verified estimated cost, average latency, active models, and bound keys. Reconciled Active Traffic Analytics displays only providers and models actively serving traffic using interactive 3D Traffic Share Donut charts, 3D Active Model Comparison bars, and sortable Provider/Model tables. Every KPI card, chart slice, bar, engine card, project badge, and app card opens a nested DeepDiveDrawer with a Back navigation stack. The Guided Application Setup Wizard supports multi-select Application Types ('Select all that apply'), and Compare Models features a sleek side-by-side multi-model evaluation studio.",
   },
   {
     id: "routellm-onboarding-troubleshooting",

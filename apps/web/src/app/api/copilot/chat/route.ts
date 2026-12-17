@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractWorkspaceAuthFromRequest } from "@/lib/copilot/live-workspace";
 import {
   checkRateLimit,
   validateImageDataUri,
@@ -17,6 +18,7 @@ interface ChatRequestBody {
   history?: CopilotHistoryTurn[];
   imageDataUri?: string | null;
   pageContext?: string;
+  tenantId?: string | null;
   forceWebSearch?: boolean;
   stream?: boolean;
 }
@@ -90,6 +92,7 @@ export async function POST(request: Request) {
     : [];
 
   const wantStream = body.stream !== false;
+  const workspaceAuth = extractWorkspaceAuthFromRequest(request, body.tenantId);
 
   if (!wantStream) {
     try {
@@ -99,6 +102,7 @@ export async function POST(request: Request) {
         imageDataUri: normalizedImageUri,
         pageContext: typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
         forceWebSearch: Boolean(body.forceWebSearch),
+        workspaceAuth,
       });
       return NextResponse.json(result, {
         headers: { "Cache-Control": "no-store" },
@@ -131,6 +135,7 @@ export async function POST(request: Request) {
           pageContext:
             typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
           forceWebSearch: Boolean(body.forceWebSearch),
+          workspaceAuth,
         })) {
           sendEvent(ev.type, ev);
         }

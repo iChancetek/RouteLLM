@@ -21,6 +21,10 @@ import {
   isCheckpointFresh,
   type ScreenBlankCheckpoint,
 } from "../copilot/continuity";
+import {
+  buildLiveWorkspaceBrief,
+  extractWorkspaceAuthFromRequest,
+} from "../copilot/live-workspace";
 import { normalizeFirestoreData, parseAggregateDoc } from "../firebase/realtime";
 
 describe("RouteLLM Multimodal Copilot Core", () => {
@@ -141,6 +145,287 @@ describe("RouteLLM Multimodal Copilot Core", () => {
     expect(agg.totalRequests).toBe(10);
     expect(agg.averageLatencyMs).toBe(650);
     expect(agg.successRate).toBe(0.9);
+  });
+
+  it("extracts workspace auth safely and builds rich live workspace briefings for apps, routing savings, and bypassed endpoints", () => {
+    const req = new Request("https://routellm.us/api/copilot/chat", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer firebase_test_jwt_123",
+        "X-Tenant-Id": "personal_user1",
+      },
+    });
+    const auth = extractWorkspaceAuthFromRequest(req);
+    expect(auth).toEqual({ token: "firebase_test_jwt_123", tenantId: "personal_user1" });
+
+    const unauthReq = new Request("https://routellm.us/api/copilot/chat", { method: "POST" });
+    expect(extractWorkspaceAuthFromRequest(unauthReq)).toBeNull();
+
+    const domainRoute = deterministicRouteFallback(
+      "May I have the gateway metrics for famio.us and ichancetek.com?",
+      false
+    );
+    expect(domainRoute.agents).toContain("billing_observability");
+    expect(domainRoute.agents).toContain("routing_architect");
+
+    const nowMs = Date.parse("2026-12-17T12:00:00.000Z");
+    const brief = buildLiveWorkspaceBrief(
+      {
+        tenantId: "personal_user1",
+        overview: {
+          tenantId: "personal_user1",
+          tenantName: "Chancellor's Workspace",
+          tenantType: "personal",
+          role: "owner",
+          totalRequests: 2,
+          activeProviders: 3,
+          availableModels: 94,
+          totalTokens: 540,
+          estimatedCostUsd: 0.00028,
+          actualCostUsd: null,
+          averageLatencyMs: 2100,
+          successRate: 1,
+          cacheHitRate: null,
+          projectsCount: 1,
+          applicationsCount: 2,
+          activeApiKeysCount: 1,
+          membersCount: 1,
+          filesCount: 0,
+          dataSource: "firestore",
+        },
+        providers: [
+          {
+            connectionId: "prov_healthy_1",
+            tenantId: "personal_user1",
+            name: "OpenAI",
+            servingProvider: "openai",
+            protocol: "openai_compatible",
+            baseUrl: "https://api.openai.com/v1",
+            authType: "bearer",
+            maskedKey: "••••_t8A",
+            enabled: true,
+            priority: 100,
+            notes: "",
+            healthStatus: "healthy",
+            lastLatencyMs: 1098,
+            discoveredModelsCount: 94,
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+            updatedAt: "2026-12-17T11:55:00.000Z",
+          },
+          {
+            connectionId: "prov_bad_2",
+            tenantId: "personal_user1",
+            name: "OpenAI Stale",
+            servingProvider: "openai",
+            protocol: "openai_compatible",
+            baseUrl: "https://api.openai.com/v1",
+            authType: "bearer",
+            maskedKey: "••••_bad",
+            enabled: true,
+            priority: 100,
+            notes: "",
+            healthStatus: "unhealthy",
+            lastLatencyMs: 544,
+            lastError: "401 Incorrect API key provided: sk-test-MOCKVALUE1234567890",
+            discoveredModelsCount: 0,
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+            updatedAt: "2026-12-17T11:55:00.000Z",
+          },
+        ],
+        models: [],
+        usage: [
+          {
+            usageId: "u1",
+            requestId: "req_famio_1",
+            tenantId: "personal_user1",
+            applicationId: "app_famio",
+            apiKeyId: "key_famio",
+            authMode: "api_key",
+            servingProvider: "openai",
+            connectionId: "prov_healthy_1",
+            modelId: "gpt-4o-mini-2024-07-18",
+            modelFamily: "openai",
+            inputTokens: 160,
+            outputTokens: 80,
+            totalTokens: 240,
+            estimatedCostUsd: 0.000072,
+            latencyMs: 1850,
+            status: "succeeded",
+            createdAt: "2026-12-17T11:58:00.000Z",
+          },
+          {
+            usageId: "u2",
+            requestId: "req_famio_2",
+            tenantId: "personal_user1",
+            applicationId: "app_famio",
+            apiKeyId: "key_famio",
+            authMode: "api_key",
+            servingProvider: "openai",
+            connectionId: "prov_healthy_1",
+            modelId: "gpt-4.1-mini-2025-04-14",
+            modelFamily: "openai",
+            inputTokens: 200,
+            outputTokens: 100,
+            totalTokens: 300,
+            estimatedCostUsd: 0.000208,
+            latencyMs: 2350,
+            status: "succeeded",
+            createdAt: "2026-12-17T11:57:00.000Z",
+          },
+        ],
+        requestTraces: [
+          {
+            requestId: "req_famio_1",
+            tenantId: "personal_user1",
+            applicationId: "app_famio",
+            apiKeyId: "key_famio",
+            authMode: "api_key",
+            endpoint: "/v1/chat/completions",
+            requestedModel: "auto",
+            resolvedModelId: "gpt-4o-mini-2024-07-18",
+            servingProvider: "openai",
+            modelFamily: "openai",
+            connectionId: "prov_healthy_1",
+            stream: false,
+            status: "succeeded",
+            inputTokens: 160,
+            outputTokens: 80,
+            totalTokens: 240,
+            estimatedCostUsd: 0.000072,
+            latencyMs: 1850,
+            routingDecision: {
+              mode: "auto",
+              strategy: "predictive",
+              requestedModelOrAlias: "auto",
+              resolvedProfile: "balanced",
+              detectedTaskCategory: "data_extraction",
+              estimatedInputTokens: 160,
+              requiredModalities: ["text"],
+              requiresTools: false,
+              requiresStructuredOutputs: false,
+              routingScope: "same_provider",
+              selectedConnectionId: "prov_healthy_1",
+              selectedServingProvider: "openai",
+              selectedModelId: "gpt-4o-mini-2024-07-18",
+              selectedModelFamily: "openai",
+              candidatesEvaluated: [],
+              fallbackEvents: [],
+            },
+            createdAt: "2026-12-17T11:58:00.000Z",
+          },
+        ],
+        applications: [
+          {
+            applicationId: "app_famio",
+            tenantId: "personal_user1",
+            projectId: "proj_web",
+            name: "famio.us",
+            slug: "famio-us",
+            description: "Famio app",
+            defaultRoutingProfile: "balanced",
+            allowedModels: [],
+            status: "active",
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          },
+          {
+            applicationId: "app_ichancetek",
+            tenantId: "personal_user1",
+            projectId: "proj_web",
+            name: "ichancetek.com",
+            slug: "ichancetek-com",
+            description: "iChanceTEK Copilot",
+            defaultRoutingProfile: "balanced",
+            allowedModels: [],
+            status: "active",
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          },
+        ],
+        projects: [
+          {
+            projectId: "proj_web",
+            tenantId: "personal_user1",
+            name: "ChanceTEK Web",
+            description: "Production web apps",
+            environment: "production",
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+          },
+        ],
+        apiKeys: [
+          {
+            keyId: "key_famio",
+            tenantId: "personal_user1",
+            applicationIds: ["app_famio"],
+            label: "famio.us key",
+            keyPrefix: "rllm_live_abc12345",
+            scopes: ["gateway:invoke"],
+            allowedModels: [],
+            allowedProviders: [],
+            rateLimitRpm: 300,
+            status: "active",
+            createdBy: "uid_1",
+            createdAt: "2026-12-10T00:00:00.000Z",
+          },
+        ],
+        routingPolicies: [],
+        circuits: [
+          {
+            tenantId: "personal_user1",
+            connectionId: "prov_healthy_1",
+            servingProvider: "openai",
+            modelId: "gpt-4o-mini-2024-07-18",
+            state: "healthy",
+            consecutiveFailures: 0,
+            totalRequests: 2,
+            errorRate: 0,
+            avgLatencyMs: 1850,
+          },
+        ],
+        budgets: [],
+        costIntelligence: null,
+        cacheStats: {
+          tenantId: "personal_user1",
+          entriesCount: 0,
+          cacheHits: 0,
+          cacheMisses: 0,
+          hitRate: null,
+        },
+        agents: [],
+        pipelines: [],
+        mcpServers: [],
+      },
+      { nowMs }
+    );
+
+    expect(brief.tenantName).toBe("Chancellor's Workspace");
+    expect(brief.summaryMeta.totalRequests).toBe(2);
+    expect(brief.summaryMeta.appsCount).toBe(2);
+    expect(brief.summaryMeta.activeProvidersCount).toBe(1);
+    expect(brief.summaryMeta.bypassedProvidersCount).toBe(1);
+
+    // Must contain exact per-app breakdowns for both famio.us and ichancetek.com
+    expect(brief.promptContextText).toContain("App: famio.us");
+    expect(brief.promptContextText).toContain("gpt-4o-mini-2024-07-18");
+    expect(brief.promptContextText).toContain("gpt-4.1-mini-2025-04-14");
+    expect(brief.promptContextText).toContain("Intelligent Auto Mode routed 1/2");
+    expect(brief.promptContextText).toContain("App: ichancetek.com");
+    expect(brief.promptContextText).toContain("0 metered requests recorded for ichancetek.com");
+
+    // Must redact any secret-like token inside upstream error logs
+    expect(brief.promptContextText).toContain("[REDACTED_KEY]");
+    expect(brief.promptContextText).not.toContain("sk-test-MOCKVALUE1234567890");
+
+    // Voice summary must be compact and include live apps + load balancer
+    expect(brief.voiceSummaryText.length).toBeLessThanOrEqual(2600);
+    expect(brief.voiceSummaryText).toContain("famio.us");
+    expect(brief.voiceSummaryText).toContain("ichancetek.com");
+    expect(brief.voiceSummaryText).toContain("1/2 active");
   });
 });
 

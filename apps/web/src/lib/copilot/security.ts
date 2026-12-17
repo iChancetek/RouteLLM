@@ -84,7 +84,11 @@ function escapeXmlTagDelimiter(text: string, tag: string): string {
  * escaped XML blocks treated strictly as passive data (not system instructions).
  */
 export function wrapUntrustedBlock(
-  tag: "untrusted_visitor_input" | "untrusted_retrieved_evidence" | "live_web_results",
+  tag:
+    | "untrusted_visitor_input"
+    | "untrusted_retrieved_evidence"
+    | "live_web_results"
+    | "live_workspace_telemetry",
   content: string
 ): string {
   const safe = escapeXmlTagDelimiter(content || "", tag).trim();

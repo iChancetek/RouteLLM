@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import {
+  extractWorkspaceAuthFromRequest,
+  fetchLiveWorkspaceSnapshot,
+} from "@/lib/copilot/live-workspace";
+import {
   getCopilotModels,
   normalizeVoice,
   resolveVoiceModelCandidates,
@@ -23,14 +27,33 @@ Voice Persona & Style:
 - On session start, deliver ONLY one brief, friendly 1-sentence greeting when prompted. Never repeat your greeting.
 
 Platform Mastery & Tool Usage:
-- You know everything about RouteLLM: Direct/Auto/Compare modes, the 4-stage routing flow (Intercept -> Analyze Prompt -> Score & Select -> Execute & Handle Fallbacks), all 4 routing strategies (Rule-Based, Predictive, Cascading with quality escalation, Reliability & Policy with circuit breakers, round-robin load balancing & PII Privacy Lock), 15+ providers (OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, Groq, Together, Fireworks, DeepInfra, Meta Llama, self-hosted vLLM/SGLang/TensorRT-LLM), exclusive Firebase-first architecture (Firebase Auth, Cloud Firestore + Firestore Vector Search, Firebase Storage, App Hosting, Cloud Run, GCP Secret Manager — zero Pinecone or SQL), all 30 console modules, and the RouteLLM PWA.
-- Use \`consult_copilot_supervisor\` for complex multi-domain questions, architecture guidance, or troubleshooting.
+- You know everything about RouteLLM: Direct/Auto/Compare modes, the 4-stage routing flow (Intercept -> Analyze Prompt -> Score & Select -> Execute & Handle Fallbacks), all 4 routing strategies (Rule-Based, Predictive, Cascading with quality escalation, Reliability & Policy with circuit breakers, round-robin load balancing & PII Privacy Lock), 15+ providers (OpenAI, Anthropic, Gemini, DeepSeek, Kimi, GLM, Groq, Together, Fireworks, DeepInfra, Meta Llama, self-hosted vLLM/SGLang/TensorRT-LLM), exclusive Firebase-first architecture (Firebase Auth, Cloud Firestore + Firestore Vector Search, Firebase Storage, App Hosting, Cloud Run, GCP Secret Manager — zero Pinecone or SQL), Live AI Gateway Runtime Engines (Load Balancer Pool, Circuit Breakers, Intelligent Router, Unified API Translator, Guardrails, Semantic Cache, Action Tape, 8-Stage Lifecycle), multi-app Scope Dropdown & Individual App Metrics, all 30 console modules, and the RouteLLM PWA.
+- LIVE WORKSPACE TELEMETRY: Whenever the user asks about their workspace, registered applications (e.g., famio.us, ichancetek.com), projects, requests, tokens, costs, latency, which models Auto Mode is choosing to save cost/tokens, Load Balancer pool weights, bypassed/unhealthy endpoints, circuit breakers, failovers, API keys, or recent requests, call \`get_live_workspace_telemetry\` (or use the Live Workspace Snapshot attached below) and speak the exact live figures clearly!
+- Use \`get_live_workspace_telemetry\` to fetch the freshest real-time Firestore & Cloud Run Gateway metrics for the signed-in user's tenant workspace (apps, load balancer, circuits, models, costs, keys, action tape).
+- Use \`consult_copilot_supervisor\` for complex multi-domain questions, architecture guidance, or live workspace + platform troubleshooting.
 - Use \`search_platform_knowledge\` for fast Firestore Vector RAG & RouteLLM catalog lookups.
 - Use \`run_technical_analyst\` for deep engineering, SDK, routing math, or security reviews.
 - Use \`search_live_web\` for current events, live external pricing, release notes, or competitor lookups.
 - If a message starts with \`[Vision Analysis of Visitor's Uploaded Image]:\`, immediately speak the key visual findings aloud clearly and offer concrete next steps.`;
 
 const REALTIME_TOOLS = [
+  {
+    type: "function",
+    name: "get_live_workspace_telemetry",
+    description:
+      "Fetch real-time, authoritative Firestore & Gateway telemetry for the signed-in user's workspace: every registered app (e.g. famio.us, ichancetek.com), per-app requests/tokens/cost/latency/selected models/Auto vs Direct routing, Load Balancer pool & bypassed endpoints, circuit breakers, failovers, virtual keys, budgets, cache, and recent action tape.",
+    parameters: {
+      type: "object",
+      properties: {
+        focus: {
+          type: "string",
+          description:
+            "Optional focus area or app name (e.g. 'famio.us', 'ichancetek.com', 'load_balancer', 'cost savings', 'circuit breakers').",
+        },
+      },
+      required: [],
+    },
+  },
   {
     type: "function",
     name: "consult_copilot_supervisor",
@@ -105,6 +128,7 @@ interface SessionRequestBody {
   voice?: string;
   profile?: string;
   pageContext?: string;
+  tenantId?: string | null;
 }
 
 async function mintClientSecret(
@@ -248,9 +272,21 @@ export async function POST(request: Request) {
     models.realtime_transcription,
     ...models.realtime_transcription_fallbacks,
   ];
-  const instructions = body.pageContext
-    ? `${REALTIME_SYSTEM_INSTRUCTIONS}\n\nActive RouteLLM Console Page Context: ${body.pageContext.slice(0, 180)}`
-    : REALTIME_SYSTEM_INSTRUCTIONS;
+  const workspaceAuth = extractWorkspaceAuthFromRequest(request, body.tenantId);
+  const liveWorkspace = await fetchLiveWorkspaceSnapshot(workspaceAuth, {
+    timeoutMs: 2800,
+  }).catch(() => null);
+
+  const instructionParts = [REALTIME_SYSTEM_INSTRUCTIONS];
+  if (body.pageContext) {
+    instructionParts.push(`Active RouteLLM Console Page Context: ${body.pageContext.slice(0, 180)}`);
+  }
+  if (liveWorkspace) {
+    instructionParts.push(
+      `Current Signed-In Workspace Telemetry (authoritative live snapshot — call get_live_workspace_telemetry anytime for updated figures):\n${liveWorkspace.voiceSummaryText}`
+    );
+  }
+  const instructions = instructionParts.join("\n\n");
 
   return withWyresSpan(
     "copilot.realtime.session",

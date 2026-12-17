@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   Check,
   Copy,
   Database,
@@ -25,6 +26,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { useAuthTenant } from "@/context/AuthTenantContext";
 import { RouteLLMLogo, RouteLLMMark } from "@/components/RouteLLMLogo";
 import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
 import {
@@ -42,7 +44,7 @@ interface CopilotSource {
   title: string;
   url: string;
   domain: string;
-  sourceType: "catalog" | "firestore_vector" | "live_web";
+  sourceType: "catalog" | "firestore_vector" | "live_web" | "live_telemetry";
   snippet?: string;
 }
 
@@ -62,6 +64,7 @@ interface CopilotMessage {
   sources?: CopilotSource[];
   usedWebSearch?: boolean;
   usedFirestoreVector?: boolean;
+  usedLiveTelemetry?: boolean;
 }
 
 interface AttachedImage {
@@ -92,10 +95,10 @@ const VOICE_PROFILES = [
 ] as const;
 
 const QUICK_PROMPTS = [
+  "Summarize my live apps, metrics, costs, and active models right now",
+  "What is the Load Balancer doing and are any endpoints bypassed?",
+  "Which models is Auto Mode choosing to save cost and tokens?",
   "Explain RouteLLM's 4-stage routing flow and 4 strategies",
-  "How does Cascading Routing validate quality and escalate?",
-  "How do I set up PII Privacy Lock with self-hosted vLLM?",
-  "Show Python & cURL code to call RouteLLM's Gateway",
 ];
 
 const INITIAL_WELCOME_MESSAGE: CopilotMessage = {
@@ -103,7 +106,7 @@ const INITIAL_WELCOME_MESSAGE: CopilotMessage = {
   role: "assistant",
   source: "chat",
   content:
-    "Hi — I'm **RouteLLM AI Copilot**. Ask me anything about RouteLLM's 4-stage routing engine, strategies, 15+ providers, Firebase + Firestore Vector Search architecture, SDKs, or upload a screenshot for instant visual troubleshooting. You can also switch to **Live Voice** for full-duplex speech-to-speech.",
+    "Hi — I'm **RouteLLM AI Copilot**. I have real-time awareness of your active workspace's **apps, metrics, costs, tokens, Load Balancer pool, circuit breakers, Auto Mode model selections, and API keys**, plus full knowledge of RouteLLM's 4-stage routing engine, 15+ providers, Firebase + Firestore Vector Search architecture, and SDKs. Ask me anything or switch to **Live Voice**.",
 };
 
 /**
@@ -164,6 +167,7 @@ async function compressImageToDataUri(file: File): Promise<AttachedImage> {
 
 export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) {
   const pathname = usePathname();
+  const { user, activeTenantId, activeMembership, getIdToken } = useAuthTenant();
   const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(embedded);
   const [activeTab, setActiveTab] = useState<"chat" | "voice">("chat");
@@ -229,6 +233,32 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
   const voiceRef = useRef(voice);
   const voiceProfileRef = useRef(voiceProfile);
   const msgCounterRef = useRef(1);
+  const userRef = useRef(user);
+  const activeTenantIdRef = useRef(activeTenantId);
+  const getIdTokenRef = useRef(getIdToken);
+
+  useEffect(() => {
+    userRef.current = user;
+    activeTenantIdRef.current = activeTenantId;
+    getIdTokenRef.current = getIdToken;
+  }, [user, activeTenantId, getIdToken]);
+
+  const buildCopilotAuthHeaders = useCallback(async () => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const tid = activeTenantIdRef.current;
+    if (userRef.current && tid) {
+      try {
+        const token = await getIdTokenRef.current();
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+          headers["X-Tenant-Id"] = tid;
+        }
+      } catch {
+        // Gracefully continue in unauthenticated platform knowledge mode
+      }
+    }
+    return { headers, tenantId: tid };
+  }, []);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -535,14 +565,16 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
       let finalAnswer = "";
 
       try {
+        const { headers, tenantId } = await buildCopilotAuthHeaders();
         const res = await fetch("/api/copilot/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             message: displayPrompt,
             history: historyPayload,
             imageDataUri: img?.dataUri ?? null,
             pageContext: pathname || "/",
+            tenantId,
             stream: true,
           }),
         });
@@ -588,6 +620,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
               sources?: CopilotSource[];
               usedWebSearch?: boolean;
               usedFirestoreVector?: boolean;
+              usedLiveTelemetry?: boolean;
             };
 
             if (ev.type === "status" && ev.message) {
@@ -607,6 +640,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
                         sources: ev.sources,
                         usedWebSearch: ev.usedWebSearch,
                         usedFirestoreVector: ev.usedFirestoreVector,
+                        usedLiveTelemetry: ev.usedLiveTelemetry,
                       }
                     : m
                 )
@@ -630,6 +664,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
                         sources: ev.sources ?? m.sources,
                         usedWebSearch: ev.usedWebSearch ?? m.usedWebSearch,
                         usedFirestoreVector: ev.usedFirestoreVector ?? m.usedFirestoreVector,
+                        usedLiveTelemetry: ev.usedLiveTelemetry ?? m.usedLiveTelemetry,
                       }
                     : m
                 )
@@ -685,7 +720,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
 
       return finalAnswer;
     },
-    [pathname, speakText, ungateGreetingMic]
+    [buildCopilotAuthHeaders, pathname, speakText, ungateGreetingMic]
   );
 
   // Execute Realtime server-delegated tool calls via POST /api/copilot/realtime/tool
@@ -696,10 +731,11 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
       setActiveVoiceTool(name);
 
       try {
+        const { headers, tenantId } = await buildCopilotAuthHeaders();
         const res = await fetch("/api/copilot/realtime/tool", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: rawArgs }),
+          headers,
+          body: JSON.stringify({ name, arguments: rawArgs, tenantId }),
         });
         const data = (await res.json()) as {
           summary?: string;
@@ -745,7 +781,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
         setActiveVoiceTool(null);
       }
     },
-    []
+    [buildCopilotAuthHeaders]
   );
 
   // Full-Duplex WebRTC Live Voice Connection with Single-Greeting, Anti-Echo & Screen-Blank Resume
@@ -789,13 +825,16 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
         }
 
         // 2. Mint short-lived ephemeral Realtime client secret (ek_...)
+        const { headers: sessionHeaders, tenantId: sessionTenantId } =
+          await buildCopilotAuthHeaders();
         const sessRes = await fetch("/api/copilot/realtime/session", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: sessionHeaders,
           body: JSON.stringify({
             voice: resumeCp?.voice || voiceRef.current,
             profile: resumeCp?.voiceProfile || voiceProfileRef.current,
             pageContext: pathname || "/",
+            tenantId: sessionTenantId,
           }),
         });
         const sessJson = (await sessRes.json()) as {
@@ -1077,6 +1116,7 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
     },
     [
       acquireWakeLock,
+      buildCopilotAuthHeaders,
       buildCurrentCheckpoint,
       handleRealtimeFunctionCall,
       pathname,
@@ -1541,8 +1581,18 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
                 <p className="font-display text-sm font-bold text-slate-950 dark:text-white truncate">
                   RouteLLM AI Copilot
                 </p>
-                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  Firestore Vector · WebRTC Voice · Vision
+                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
+                  {activeTenantId ? (
+                    <>
+                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Live: {activeMembership?.tenantName || "Workspace"}
+                      </span>
+                      <span>· Voice · Vision</span>
+                    </>
+                  ) : (
+                    "Firestore Vector · WebRTC Voice · Vision"
+                  )}
                 </p>
               </div>
             </>
@@ -1886,6 +1936,12 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
                             {ag.shortLabel}
                           </span>
                         ))}
+                        {m.usedLiveTelemetry && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-400/35">
+                            <Activity className="w-2.5 h-2.5" />
+                            Live Workspace
+                          </span>
+                        )}
                         {m.usedFirestoreVector && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-mono bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-400/25">
                             <Database className="w-2.5 h-2.5" />

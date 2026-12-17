@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { retrieveHybridKnowledge } from "@/lib/copilot/knowledge";
+import {
+  extractWorkspaceAuthFromRequest,
+  fetchLiveWorkspaceSnapshot,
+} from "@/lib/copilot/live-workspace";
 import { withWyresSpan } from "@/lib/copilot/observability";
 import { checkRateLimit } from "@/lib/copilot/security";
 import { runCopilotSupervisor } from "@/lib/copilot/supervisor";
@@ -11,6 +15,7 @@ export const dynamic = "force-dynamic";
 interface VoiceToolRequestBody {
   name?: string;
   arguments?: Record<string, unknown> | string;
+  tenantId?: string | null;
 }
 
 export async function POST(request: Request) {
@@ -51,10 +56,12 @@ export async function POST(request: Request) {
   }
 
   const query = String(args.question || args.query || "").trim();
+  const focus = typeof args.focus === "string" ? args.focus.slice(0, 180) : undefined;
   const pageContext =
     typeof args.pageContext === "string" ? args.pageContext.slice(0, 180) : undefined;
+  const workspaceAuth = extractWorkspaceAuthFromRequest(request, body.tenantId);
 
-  if (!query) {
+  if (toolName !== "get_live_workspace_telemetry" && !query) {
     return NextResponse.json(
       { error: "Tool call requires a non-empty question or query argument." },
       { status: 400, headers: { "Cache-Control": "no-store" } }
@@ -63,6 +70,44 @@ export async function POST(request: Request) {
 
   return withWyresSpan("copilot.realtime.tool", { tool: toolName }, async () => {
     try {
+      if (toolName === "get_live_workspace_telemetry") {
+        const live = await fetchLiveWorkspaceSnapshot(workspaceAuth, {
+          focus: focus || query || undefined,
+          timeoutMs: 4500,
+        });
+        if (!live) {
+          return NextResponse.json(
+            {
+              summary:
+                "Live tenant telemetry is unavailable because the visitor is either signed out or the workspace session expired. Ask them to sign in to RouteLLM to inspect live app and gateway metrics.",
+              sources: [],
+              agentsUsed: ["billing_observability"],
+              usedWebSearch: false,
+              usedLiveTelemetry: false,
+            },
+            { headers: { "Cache-Control": "no-store" } }
+          );
+        }
+        return NextResponse.json(
+          {
+            summary: live.promptContextText.slice(0, 5500),
+            sources: [
+              {
+                id: `live-workspace-${live.tenantId}`,
+                title: `Live Workspace (${live.tenantName})`,
+                url: "https://routellm.us",
+                domain: "live_telemetry",
+                sourceType: "live_telemetry",
+              },
+            ],
+            agentsUsed: ["billing_observability", "routing_architect"],
+            usedWebSearch: false,
+            usedLiveTelemetry: true,
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
       if (toolName === "search_platform_knowledge") {
         const rag = await retrieveHybridKnowledge(query, { topK: 5 });
         return NextResponse.json(
@@ -102,15 +147,17 @@ export async function POST(request: Request) {
         message: prompt,
         pageContext,
         forceWebSearch: false,
+        workspaceAuth,
       });
 
       return NextResponse.json(
         {
-          summary: res.summary.slice(0, 3500),
+          summary: res.summary.slice(0, 3800),
           sources: res.sources,
           agentsUsed: res.agentsUsed,
           usedWebSearch: res.usedWebSearch,
           usedFirestoreVector: res.usedFirestoreVector,
+          usedLiveTelemetry: res.usedLiveTelemetry,
         },
         { headers: { "Cache-Control": "no-store" } }
       );
