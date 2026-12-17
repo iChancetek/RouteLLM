@@ -1955,6 +1955,54 @@ resp = client.chat.completions.create(
         </div>
       </div>
 
+      {/* Centerpiece 3D Interactive Live Routing Pipeline directly beneath Workspace Header */}
+      <NeuralRoutingCanvas
+        activeMode="auto"
+        activeProvidersCount={trafficSummary.providers.length || metrics?.activeProviders || providers.length}
+        activeModelsCount={trafficSummary.models.length}
+        availableModelsCount={metrics?.availableModels ?? models.filter((m) => m.enabled).length}
+        connectedProviders={providers}
+        providerRequestCounts={providerRequestCounts}
+        workloadCounts={{
+          appsCopilots: applications.length + (copilotCaps?.agents?.length ?? 0),
+          agentsPipelines: agents.length + pipelines.length,
+          voiceTtsStt: voiceTtsSttTotal,
+          apiMcp: mcpServers.length + models.filter((m) => m.supportsVision).length,
+        }}
+        liveStreaming={livePolling}
+        latestDecision={gatewayOps.routingSavings.latestDecision}
+        activeModels={gatewayOps.activeModels}
+        cumulativeSavedUsd={gatewayOps.routingSavings.cumulativeSavedUsd}
+        cumulativeSavingsPct={gatewayOps.routingSavings.cumulativeSavingsPct}
+        onInspectLatestDecision={(event) =>
+          setDeepDive(
+            buildRoutingSelectionDeepDive(event, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void openRequestTraceById(id);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectActiveModel={(model) =>
+          setDeepDive(
+            buildGatewayActiveModelDeepDive(model, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void openRequestTraceById(id);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onNodeSelect={handleTopologyNodeSelect}
+      />
+
       {/* Interactive 3-Step Customer Quickstart Bar */}
       {metrics && completedOnboarding < 3 && (
         <div className="future-glass rounded-2xl p-4 sm:p-5 border border-indigo-200/80 dark:border-cyan-400/20 space-y-3">
@@ -2602,52 +2650,34 @@ resp = client.chat.completions.create(
         </div>
       )}
 
-      {/* Hero Split: Interactive Real-Time Pipeline Diagram + Unified Gateway Code Dock */}
-      <div className="grid xl:grid-cols-12 gap-5 items-stretch">
-        <div className="xl:col-span-7">
-          <NeuralRoutingCanvas
-            compact
-            activeMode="auto"
-            activeProvidersCount={trafficSummary.providers.length || metrics?.activeProviders || providers.length}
-            activeModelsCount={trafficSummary.models.length}
-            availableModelsCount={metrics?.availableModels ?? models.filter((m) => m.enabled).length}
-            connectedProviders={providers}
-            providerRequestCounts={providerRequestCounts}
-            workloadCounts={{
-              appsCopilots: applications.length + (copilotCaps?.agents?.length ?? 0),
-              agentsPipelines: agents.length + pipelines.length,
-              voiceTtsStt: voiceTtsSttTotal,
-              apiMcp: mcpServers.length + models.filter((m) => m.supportsVision).length,
-            }}
-            liveStreaming={livePolling}
-            onNodeSelect={handleTopologyNodeSelect}
-          />
-        </div>
-
-        <div className="xl:col-span-5 future-glass rounded-2xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
+      {/* Unified Gateway Endpoint & Drop-In SDK Quick Dock */}
+      <div className="future-glass rounded-2xl p-5 grid lg:grid-cols-12 gap-5 items-center">
+        <div className="lg:col-span-5 flex flex-col justify-between gap-3.5 h-full">
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Terminal className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
-                <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                <h2 className="font-display text-base font-semibold text-slate-950 dark:text-white">
                   Unified Gateway Endpoint
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => copyText("endpoint", `${GATEWAY_URL}/v1`)}
-                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.04] dark:hover:bg-white/[0.09] border border-slate-200 dark:border-white/[0.1] text-[10.5px] font-mono text-indigo-700 dark:text-cyan-300 inline-flex items-center gap-1.5 transition"
-              >
-                <span className="truncate max-w-[180px]">
-                  {GATEWAY_URL.replace(/^https?:\/\//, "")}/v1
-                </span>
-                {copiedKey === "endpoint" ? (
-                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                ) : (
-                  <Copy className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0" />
-                )}
-              </button>
+              <span className="font-mono text-[10.5px] px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-cyan-500/15 border border-indigo-200 dark:border-cyan-400/30 text-indigo-700 dark:text-cyan-300 font-semibold">
+                OpenAI SDK Drop-In
+              </span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => copyText("endpoint", `${GATEWAY_URL}/v1`)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.04] dark:hover:bg-white/[0.09] border border-slate-200 dark:border-white/[0.1] text-xs font-mono text-indigo-700 dark:text-cyan-300 inline-flex items-center justify-between gap-2 transition"
+            >
+              <span className="truncate">{GATEWAY_URL.replace(/^https?:\/\//, "")}/v1</span>
+              {copiedKey === "endpoint" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              )}
+            </button>
 
             <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.03] border border-slate-200 dark:border-white/[0.07] text-[11px] font-mono">
               {(
@@ -2662,7 +2692,7 @@ resp = client.chat.completions.create(
                   key={t.id}
                   type="button"
                   onClick={() => setCodeTab(t.id)}
-                  className={`flex-1 py-1 px-2 rounded-lg transition ${codeTab === t.id
+                  className={`flex-1 py-1.5 px-2 rounded-lg transition ${codeTab === t.id
                     ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm dark:shadow-none border border-slate-200 dark:border-cyan-400/30 font-semibold"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
                     }`}
@@ -2670,27 +2700,6 @@ resp = client.chat.completions.create(
                   {t.label}
                 </button>
               ))}
-            </div>
-
-            <div className="relative">
-              <pre className="code-terminal p-3.5 pr-20 rounded-xl text-[11px] text-cyan-100 font-mono overflow-x-auto leading-relaxed min-h-[168px]">
-                {activeSnippet}
-              </pre>
-              <button
-                type="button"
-                onClick={() => copyText("snippet", activeSnippet)}
-                className="keep-white absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/20 text-[10.5px] font-mono text-white inline-flex items-center gap-1 shadow-sm"
-              >
-                {copiedKey === "snippet" ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-400" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" /> Copy
-                  </>
-                )}
-              </button>
             </div>
           </div>
 
@@ -2706,6 +2715,27 @@ resp = client.chat.completions.create(
               Open Live Gateway <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+
+        <div className="lg:col-span-7 relative">
+          <pre className="code-terminal p-4 pr-24 rounded-xl text-xs text-cyan-100 font-mono overflow-x-auto leading-relaxed min-h-[168px]">
+            {activeSnippet}
+          </pre>
+          <button
+            type="button"
+            onClick={() => copyText("snippet", activeSnippet)}
+            className="keep-white absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/20 text-[10.5px] font-mono text-white inline-flex items-center gap-1 shadow-sm"
+          >
+            {copiedKey === "snippet" ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-400" /> Copied
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" /> Copy
+              </>
+            )}
+          </button>
         </div>
       </div>
 

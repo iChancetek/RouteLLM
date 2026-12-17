@@ -393,3 +393,103 @@ main table td {
   stroke-dasharray: 6 26;
   animation: packetFlow 3.8s linear infinite;
 }
+
+/* ==========================================================================
+   3D Interactive Live Routing Pipeline — Spatial Depth, Orbital & Glow Motion
+   ========================================================================== */
+.pipeline-3d-viewport {
+  perspective: 1450px;
+  perspective-origin: 50% 48%;
+}
+
+.pipeline-3d-stage {
+  transform-style: preserve-3d;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.pipeline-3d-floor {
+  background-image:
+    linear-gradient(to right, rgba(37, 99, 235, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.14) 1px, transparent 1px);
+  background-size: 36px 36px;
+  transform: perspective(560px) rotateX(68deg) scale(1.35);
+  transform-origin: center bottom;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 85%, rgba(0, 0, 0, 0.9) 0%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 85%, rgba(0, 0, 0, 0.9) 0%, transparent 78%);
+}
+
+.dark .pipeline-3d-floor {
+  background-image:
+    linear-gradient(to right, rgba(56, 189, 248, 0.2) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.18) 1px, transparent 1px);
+}
+
+@keyframes pipelineOrbitSlow {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -280;
+  }
+}
+
+@keyframes pipelineOrbitReverse {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 280;
+  }
+}
+
+@keyframes pipelineCoreFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes pipelineAuraPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.06);
+  }
+}
+
+.pipeline-orbit-cw {
+  stroke-dasharray: 22 14 8 14;
+  animation: pipelineOrbitSlow 9s linear infinite;
+}
+
+.pipeline-orbit-ccw {
+  stroke-dasharray: 16 18 6 16;
+  animation: pipelineOrbitReverse 13s linear infinite;
+}
+
+.pipeline-core-float {
+  animation: pipelineCoreFloat 4.6s ease-in-out infinite;
+}
+
+.pipeline-aura-pulse {
+  animation: pipelineAuraPulse 5.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pipeline-orbit-cw,
+  .pipeline-orbit-ccw,
+  .pipeline-core-float,
+  .pipeline-aura-pulse,
+  .animate-packet,
+  .animate-packet-slow {
+    animation: none;
+  }
+}

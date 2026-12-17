@@ -965,9 +965,8 @@ const res = await client.chatCompletions({
         })}
       </div>
 
-      {/* Live Active-Only Pipeline Topology */}
+      {/* Live Active-Only 3D Interactive Pipeline Topology */}
       <NeuralRoutingCanvas
-        compact
         activeMode={routingMode}
         activeProvidersCount={analytics.providers.length || providers.filter((p) => p.enabled).length}
         activeModelsCount={analytics.models.length}
@@ -976,6 +975,38 @@ const res = await client.chatCompletions({
         providerRequestCounts={providerRequestCounts}
         activePipelineStage={activeStage}
         liveStreaming={!feedPaused || running}
+        latestDecision={gatewayOps.routingSavings.latestDecision}
+        activeModels={gatewayOps.activeModels}
+        cumulativeSavedUsd={gatewayOps.routingSavings.cumulativeSavedUsd}
+        cumulativeSavingsPct={gatewayOps.routingSavings.cumulativeSavingsPct}
+        onInspectLatestDecision={(event) =>
+          setDeepDive(
+            buildRoutingSelectionDeepDive(event, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectActiveModel={(model) =>
+          setDeepDive(
+            buildGatewayActiveModelDeepDive(model, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
         onNodeSelect={handleNodeSelect}
       />
 
