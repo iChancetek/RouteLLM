@@ -46,6 +46,8 @@ import {
   AgentRecord,
   ApiKeyRecord,
   ApplicationRecord,
+  BudgetRecord,
+  CircuitBreakerSnapshot,
   McpServerRecord,
   ModelRegistryEntry,
   OverviewMetricsResponse,
@@ -56,6 +58,7 @@ import {
   ProviderModelTelemetrySummary,
   RequestTraceRecord,
   RoutingPolicyRecord,
+  SemanticCacheStats,
   TenantMemberRecord,
   UsageMeteringRecord,
 } from "@/lib/types";
@@ -63,6 +66,7 @@ import {
   NeuralRoutingCanvas,
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
+import { GatewayOperationsPanel } from "@/components/GatewayOperationsPanel";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
@@ -87,6 +91,11 @@ import {
   resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
+import {
+  buildGatewaySubsystemDeepDive,
+  buildLoadBalancerEndpointDeepDive,
+  computeGatewayOperationsSnapshot,
+} from "@/lib/gateway-operations";
 import {
   buildApplicationDeepDive,
   buildCoreStageDeepDive,
@@ -134,6 +143,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [pipelineExecutions, setPipelineExecutions] = useState<PipelineExecutionRecord[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
   const [copilotCaps, setCopilotCaps] = useState<CopilotCapabilitiesSnapshot | null>(null);
+  const [circuits, setCircuits] = useState<CircuitBreakerSnapshot[]>([]);
+  const [budgets, setBudgets] = useState<BudgetRecord[]>([]);
+  const [cacheStats, setCacheStats] = useState<SemanticCacheStats | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -196,6 +208,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           pipeExecs,
           mcpList,
           capsRes,
+          circuitList,
+          budgetList,
+          cacheRes,
         ] = await Promise.all([
           gatewayApi.getOverview(token, activeTenantId),
           gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
@@ -215,6 +230,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           fetch("/api/copilot/capabilities", { cache: "no-store" })
             .then((r) => (r.ok ? (r.json() as Promise<CopilotCapabilitiesSnapshot>) : null))
             .catch(() => null),
+          gatewayApi.listCircuits(token, activeTenantId).catch(() => [] as CircuitBreakerSnapshot[]),
+          gatewayApi.listBudgets(token, activeTenantId).catch(() => [] as BudgetRecord[]),
+          gatewayApi.getCacheStats(token, activeTenantId).catch(() => null as SemanticCacheStats | null),
         ]);
 
         setMetrics(ov);
@@ -233,6 +251,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setPipelineExecutions(pipeExecs);
         setMcpServers(mcpList);
         if (capsRes) setCopilotCaps(capsRes);
+        setCircuits(circuitList);
+        setBudgets(budgetList);
+        setCacheStats(cacheRes);
         setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
       } catch (err) {
         if (!silent) {
@@ -479,6 +500,32 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const trafficSummary = useMemo(() => computeTrafficShareAnalytics(scopedUsage), [scopedUsage]);
   const providerDist = useMemo(() => buildProviderDistribution(scopedUsage, models), [scopedUsage, models]);
 
+  const gatewayOps = useMemo(
+    () =>
+      computeGatewayOperationsSnapshot({
+        providers,
+        usage: scopedUsage,
+        requestTraces: scopedTraces,
+        applications,
+        apiKeys,
+        routingPolicies,
+        circuits,
+        budgets,
+        cacheStats,
+      }),
+    [
+      providers,
+      scopedUsage,
+      scopedTraces,
+      applications,
+      apiKeys,
+      routingPolicies,
+      circuits,
+      budgets,
+      cacheStats,
+    ]
+  );
+
   const providerRequestCounts = useMemo(() => {
     const out: Record<string, number> = {};
     for (const u of scopedUsage) {
@@ -538,6 +585,43 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           }
           : null
       );
+    }
+  }
+
+  async function openRequestTraceById(requestId: string) {
+    const matchedUsage = reconciledUsage.find((u) => u.requestId === requestId);
+    if (matchedUsage) {
+      await openRequestTrace(matchedUsage);
+      return;
+    }
+    if (!activeTenantId) return;
+    const localTrace = requestTraces.find((t) => t.requestId === requestId);
+    if (localTrace) {
+      setDeepDive({
+        eyebrow: "Live Request Execution Trace",
+        title: `${localTrace.servingProvider}/${localTrace.resolvedModelId}`,
+        subtitle: `Request ID: ${localTrace.requestId}`,
+        accentColor: getProviderPalette(localTrace.servingProvider).hex,
+        requestTrace: localTrace,
+        actionLabel: "Open AI Gateway",
+        actionSection: "ai-gateway",
+      });
+      return;
+    }
+    try {
+      const token = await getIdToken();
+      const trace = await gatewayApi.getRequestTrace(token, activeTenantId, requestId);
+      setDeepDive({
+        eyebrow: "Live Request Execution Trace",
+        title: `${trace.servingProvider}/${trace.resolvedModelId}`,
+        subtitle: `Request ID: ${trace.requestId}`,
+        accentColor: getProviderPalette(trace.servingProvider).hex,
+        requestTrace: trace,
+        actionLabel: "Open AI Gateway",
+        actionSection: "ai-gateway",
+      });
+    } catch {
+      // ignore unavailable trace
     }
   }
 
@@ -2621,6 +2705,41 @@ resp = client.chat.completions.create(
           </div>
         </div>
       </div>
+
+      {/* Live Load Balancer, Circuit Breakers, 6 Gateway Subsystems & Step-by-Step Action Tape */}
+      <GatewayOperationsPanel
+        snapshot={gatewayOps}
+        onInspectSubsystem={(subsystemId) =>
+          setDeepDive(
+            buildGatewaySubsystemDeepDive(subsystemId, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void openRequestTraceById(id);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectEndpoint={(ep) =>
+          setDeepDive(
+            buildLoadBalancerEndpointDeepDive(ep, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void openRequestTraceById(id);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectRequestId={(id) => {
+          void openRequestTraceById(id);
+        }}
+        onNavigate={onNavigate}
+      />
 
       {/* Real-Time Routed Workloads Matrix (Models, Copilots, Agents, Agentic, Voice, TTS, STT, Vision/MCP) */}
       <div className="space-y-3">

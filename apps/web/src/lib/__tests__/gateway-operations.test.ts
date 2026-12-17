@@ -1,0 +1,608 @@
+import { describe, expect, it } from "vitest";
+import {
+  GatewaySubsystemId,
+  buildGatewaySubsystemDeepDive,
+  buildLoadBalancerEndpointDeepDive,
+  computeGatewayOperationsSnapshot,
+} from "../gateway-operations";
+import {
+  ApiKeyRecord,
+  ApplicationRecord,
+  BudgetRecord,
+  CircuitBreakerSnapshot,
+  ProviderConnectionRecord,
+  RequestTraceRecord,
+  RoutingPolicyRecord,
+  SemanticCacheStats,
+  UsageMeteringRecord,
+} from "../types";
+
+const NOW = Date.parse("2026-12-17T12:00:00.000Z");
+
+const PROVIDERS: ProviderConnectionRecord[] = [
+  {
+    connectionId: "prov_openai_primary",
+    tenantId: "tenant_1",
+    name: "OpenAI Primary",
+    servingProvider: "openai",
+    protocol: "openai_compatible",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    maskedKey: "••••_t8A",
+    enabled: true,
+    priority: 100,
+    notes: "",
+    healthStatus: "healthy",
+    lastLatencyMs: 820,
+    discoveredModelsCount: 94,
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-17T11:55:00.000Z",
+  },
+  {
+    connectionId: "prov_openai_backup",
+    tenantId: "tenant_1",
+    name: "OpenAI EU Backup",
+    servingProvider: "openai",
+    protocol: "openai_compatible",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    maskedKey: "••••_k2B",
+    enabled: true,
+    priority: 100,
+    notes: "",
+    healthStatus: "healthy",
+    lastLatencyMs: 910,
+    discoveredModelsCount: 94,
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-17T11:55:00.000Z",
+  },
+  {
+    connectionId: "prov_openai_badkey",
+    tenantId: "tenant_1",
+    name: "OpenAI Stale Key",
+    servingProvider: "openai",
+    protocol: "openai_compatible",
+    baseUrl: "https://api.openai.com/v1",
+    authType: "bearer",
+    maskedKey: "••••_bad",
+    enabled: true,
+    priority: 100,
+    notes: "",
+    healthStatus: "unhealthy",
+    lastLatencyMs: 540,
+    lastError: "Authentication/authorization failed (401): Incorrect API key",
+    discoveredModelsCount: 0,
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-17T11:55:00.000Z",
+  },
+];
+
+const APPLICATIONS: ApplicationRecord[] = [
+  {
+    applicationId: "app_famio",
+    tenantId: "tenant_1",
+    name: "famio.us",
+    slug: "famio-us",
+    description: "Famio production app",
+    defaultRoutingProfile: "balanced",
+    allowedModels: [],
+    status: "active",
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  },
+  {
+    applicationId: "app_ichancetek",
+    tenantId: "tenant_1",
+    name: "ichancetek.com",
+    slug: "ichancetek-com",
+    description: "iChanceTEK Copilot",
+    defaultRoutingProfile: "balanced",
+    allowedModels: [],
+    status: "active",
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  },
+];
+
+const API_KEYS: ApiKeyRecord[] = [
+  {
+    keyId: "key_famio",
+    tenantId: "tenant_1",
+    applicationIds: ["app_famio"],
+    label: "famio.us live key",
+    keyPrefix: "rllm_live_11111111",
+    scopes: ["gateway:invoke"],
+    allowedModels: [],
+    allowedProviders: [],
+    rateLimitRpm: 120,
+    status: "active",
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+  },
+  {
+    keyId: "key_ichancetek",
+    tenantId: "tenant_1",
+    applicationIds: ["app_ichancetek"],
+    label: "ichancetek.com copilot",
+    keyPrefix: "rllm_live_22222222",
+    scopes: ["gateway:invoke"],
+    allowedModels: [],
+    allowedProviders: [],
+    rateLimitRpm: 240,
+    status: "active",
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+  },
+];
+
+const POLICIES: RoutingPolicyRecord[] = [
+  {
+    policyId: "pol_default",
+    tenantId: "tenant_1",
+    version: 1,
+    name: "Production Default",
+    description: "Default enterprise routing policy",
+    isDefault: true,
+    defaultProfile: "balanced",
+    defaultStrategy: "predictive",
+    enableLoadBalancing: true,
+    blockExternalOnSensitiveData: true,
+    allowedProviders: [],
+    blockedProviders: [],
+    allowedModels: [],
+    blockedModels: [],
+    allowedRegions: [],
+    allowSameProviderFallback: true,
+    allowCrossProviderFallback: true,
+    maxFallbackAttempts: 2,
+    enabled: true,
+    createdBy: "uid_1",
+    createdAt: "2026-12-10T00:00:00.000Z",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  },
+];
+
+const CIRCUITS: CircuitBreakerSnapshot[] = [
+  {
+    tenantId: "tenant_1",
+    connectionId: "prov_openai_primary",
+    servingProvider: "openai",
+    modelId: "gpt-4o-mini",
+    state: "healthy",
+    totalRequests: 14,
+    errorRate: 0,
+    consecutiveFailures: 0,
+    avgLatencyMs: 640,
+  },
+  {
+    tenantId: "tenant_1",
+    connectionId: "prov_openai_badkey",
+    servingProvider: "openai",
+    modelId: "gpt-4o",
+    state: "open",
+    totalRequests: 3,
+    errorRate: 1,
+    consecutiveFailures: 3,
+    avgLatencyMs: 540,
+  },
+];
+
+const BUDGETS: BudgetRecord[] = [
+  {
+    budgetId: "bud_1",
+    tenantId: "tenant_1",
+    name: "Monthly Production Cap",
+    scope: "tenant",
+    period: "monthly",
+    limitUsd: 100,
+    spentUsd: 12.5,
+    reservedUsd: 0,
+    softAlertThresholdPct: 80,
+    hardStop: true,
+    softAlertTriggered: false,
+  },
+];
+
+const CACHE_STATS: SemanticCacheStats = {
+  tenantId: "tenant_1",
+  entriesCount: 18,
+  cacheHits: 6,
+  cacheMisses: 14,
+  hitRate: 0.3,
+};
+
+const USAGE: UsageMeteringRecord[] = [
+  {
+    usageId: "u1",
+    requestId: "req_1",
+    tenantId: "tenant_1",
+    applicationId: "app_famio",
+    apiKeyId: "key_famio",
+    authMode: "api_key",
+    servingProvider: "openai",
+    connectionId: "prov_openai_primary",
+    modelId: "gpt-5-mini",
+    modelFamily: "openai",
+    inputTokens: 400,
+    outputTokens: 200,
+    totalTokens: 600,
+    estimatedCostUsd: 0.0005,
+    latencyMs: 700,
+    status: "succeeded",
+    createdAt: "2026-12-17T11:58:00.000Z",
+  },
+  {
+    usageId: "u2",
+    requestId: "req_2",
+    tenantId: "tenant_1",
+    applicationId: "app_ichancetek",
+    apiKeyId: "key_ichancetek",
+    authMode: "api_key",
+    servingProvider: "openai",
+    connectionId: "prov_openai_backup",
+    modelId: "gpt-6.1-terra",
+    modelFamily: "openai",
+    inputTokens: 800,
+    outputTokens: 400,
+    totalTokens: 1200,
+    estimatedCostUsd: 0.0021,
+    latencyMs: 1100,
+    status: "succeeded",
+    createdAt: "2026-12-17T11:45:00.000Z",
+  },
+  {
+    usageId: "u3",
+    requestId: "req_3",
+    tenantId: "tenant_1",
+    applicationId: "app_famio",
+    apiKeyId: "key_famio",
+    authMode: "api_key",
+    servingProvider: "openai",
+    connectionId: "prov_openai_primary",
+    modelId: "text-embedding-3-small",
+    modelFamily: "openai",
+    inputTokens: 150,
+    outputTokens: 0,
+    totalTokens: 150,
+    estimatedCostUsd: 0.000003,
+    latencyMs: 220,
+    status: "succeeded",
+    createdAt: "2026-12-17T11:59:00.000Z",
+  },
+  {
+    usageId: "u4",
+    requestId: "req_4",
+    tenantId: "tenant_1",
+    authMode: "firebase_jwt",
+    servingProvider: "openai",
+    connectionId: "prov_openai_primary",
+    modelId: "gpt-4o-mini",
+    modelFamily: "openai",
+    inputTokens: 100,
+    outputTokens: 0,
+    totalTokens: 100,
+    estimatedCostUsd: 0,
+    latencyMs: 320,
+    status: "failed",
+    createdAt: "2026-12-17T10:00:00.000Z",
+  },
+];
+
+const TRACES: RequestTraceRecord[] = [
+  {
+    requestId: "req_1",
+    tenantId: "tenant_1",
+    applicationId: "app_famio",
+    apiKeyId: "key_famio",
+    authMode: "api_key",
+    endpoint: "/v1/chat/completions",
+    requestedModel: "auto",
+    resolvedModelId: "gpt-5-mini",
+    servingProvider: "openai",
+    modelFamily: "openai",
+    connectionId: "prov_openai_primary",
+    stream: true,
+    status: "succeeded",
+    inputTokens: 400,
+    outputTokens: 200,
+    totalTokens: 600,
+    estimatedCostUsd: 0.0005,
+    latencyMs: 700,
+    ttftMs: 210,
+    routingDecision: {
+      mode: "auto",
+      strategy: "predictive",
+      requestedModelOrAlias: "auto",
+      resolvedProfile: "balanced",
+      detectedTaskCategory: "code_generation",
+      estimatedInputTokens: 400,
+      requiredModalities: ["text"],
+      requiresTools: false,
+      requiresStructuredOutputs: false,
+      routingScope: "same_provider",
+      selectedConnectionId: "prov_openai_primary",
+      selectedServingProvider: "openai",
+      selectedModelId: "gpt-5-mini",
+      selectedModelFamily: "openai",
+      promptAnalysis: {
+        intent: "code_generation",
+        complexityTier: "moderate",
+        complexityScore: 0.62,
+        promptLengthChars: 1600,
+        estimatedInputTokens: 400,
+        domain: "software_engineering",
+        latencyNeed: "standard",
+        dataSensitivity: "sensitive_pii",
+        detectedPiiCategories: ["email"],
+      },
+      candidatesEvaluated: [
+        {
+          entryId: "ent_1",
+          connectionId: "prov_openai_primary",
+          servingProvider: "openai",
+          modelId: "gpt-5-mini",
+          modelFamily: "openai",
+          eligible: true,
+          exclusionReasons: [],
+          totalScore: 0.91,
+          scoreBreakdown: { quality: 0.88, cost: 0.94, latency: 0.92 },
+          circuitState: "healthy",
+        },
+        {
+          entryId: "ent_2",
+          connectionId: "prov_openai_badkey",
+          servingProvider: "openai",
+          modelId: "gpt-4o",
+          modelFamily: "openai",
+          eligible: false,
+          exclusionReasons: ["circuit_open"],
+          totalScore: 0,
+          scoreBreakdown: {},
+          circuitState: "open",
+        },
+      ],
+      fallbackEvents: [
+        {
+          fromConnectionId: "prov_openai_badkey",
+          fromProvider: "openai",
+          fromModelId: "gpt-4o",
+          toConnectionId: "prov_openai_primary",
+          toProvider: "openai",
+          toModelId: "gpt-5-mini",
+          fallbackScope: "same_provider",
+          errorKind: "auth_error",
+          reason: "HTTP 401 on stale connection",
+        },
+      ],
+      cascadeEvents: [
+        {
+          initialConnectionId: "prov_openai_primary",
+          initialProvider: "openai",
+          initialModelId: "gpt-4o-mini",
+          escalated: true,
+          escalatedToConnectionId: "prov_openai_primary",
+          escalatedToProvider: "openai",
+          escalatedToModelId: "gpt-5-mini",
+          qualityScore: 0.42,
+          qualityPassed: false,
+          validationReasons: ["Below quality bar"],
+        },
+      ],
+    },
+    createdAt: "2026-12-17T11:58:00.000Z",
+  },
+  {
+    requestId: "req_2",
+    tenantId: "tenant_1",
+    applicationId: "app_ichancetek",
+    apiKeyId: "key_ichancetek",
+    authMode: "api_key",
+    endpoint: "/v1/responses",
+    requestedModel: "openai/gpt-6.1-terra",
+    resolvedModelId: "gpt-6.1-terra",
+    servingProvider: "openai",
+    modelFamily: "openai",
+    connectionId: "prov_openai_backup",
+    stream: false,
+    status: "succeeded",
+    inputTokens: 800,
+    outputTokens: 400,
+    totalTokens: 1200,
+    estimatedCostUsd: 0.0021,
+    latencyMs: 1100,
+    ttftMs: 420,
+    routingDecision: {
+      mode: "direct",
+      strategy: "rule_based",
+      requestedModelOrAlias: "openai/gpt-6.1-terra",
+      resolvedProfile: "balanced",
+      detectedTaskCategory: "general_chat",
+      estimatedInputTokens: 800,
+      requiredModalities: ["text"],
+      requiresTools: false,
+      requiresStructuredOutputs: false,
+      routingScope: "single_provider",
+      selectedConnectionId: "prov_openai_backup",
+      selectedServingProvider: "openai",
+      selectedModelId: "gpt-6.1-terra",
+      selectedModelFamily: "openai",
+      candidatesEvaluated: [],
+      fallbackEvents: [],
+    },
+    createdAt: "2026-12-17T11:45:00.000Z",
+  },
+  {
+    requestId: "req_4",
+    tenantId: "tenant_1",
+    authMode: "firebase_jwt",
+    endpoint: "/v1/chat/completions",
+    requestedModel: "openai/gpt-4o-mini",
+    resolvedModelId: "gpt-4o-mini",
+    servingProvider: "openai",
+    modelFamily: "openai",
+    connectionId: "prov_openai_primary",
+    stream: false,
+    status: "failed",
+    errorMessage: "429 Rate limit exceeded",
+    inputTokens: 100,
+    outputTokens: 0,
+    totalTokens: 100,
+    estimatedCostUsd: 0,
+    latencyMs: 320,
+    createdAt: "2026-12-17T10:00:00.000Z",
+  },
+];
+
+describe("computeGatewayOperationsSnapshot", () => {
+  it("computes accurate Load Balancer pool shares, bypassed endpoints, velocity, and percentiles", () => {
+    const snap = computeGatewayOperationsSnapshot({
+      providers: PROVIDERS,
+      usage: USAGE,
+      requestTraces: TRACES,
+      applications: APPLICATIONS,
+      apiKeys: API_KEYS,
+      routingPolicies: POLICIES,
+      circuits: CIRCUITS,
+      budgets: BUDGETS,
+      cacheStats: CACHE_STATS,
+      nowMs: NOW,
+    });
+
+    expect(snap.totalRequests).toBe(4);
+    expect(snap.loadBalancer.enabled).toBe(true);
+    expect(snap.loadBalancer.activeEndpointsCount).toBe(2);
+    expect(snap.loadBalancer.bypassedEndpointsCount).toBe(1);
+    expect(snap.loadBalancer.requestsLast5m).toBe(2);
+    expect(snap.loadBalancer.requestsLast60m).toBe(3);
+    expect(snap.loadBalancer.p50LatencyMs).toBe(320);
+    expect(snap.loadBalancer.p95LatencyMs).toBe(700);
+    expect(snap.loadBalancer.avgTtftMs).toBe(315);
+
+    const primary = snap.loadBalancer.endpoints.find((e) => e.connectionId === "prov_openai_primary")!;
+    const backup = snap.loadBalancer.endpoints.find((e) => e.connectionId === "prov_openai_backup")!;
+    const bad = snap.loadBalancer.endpoints.find((e) => e.connectionId === "prov_openai_badkey")!;
+
+    expect(primary.poolState).toBe("serving");
+    expect(primary.weightPct).toBe(50);
+    expect(primary.requests).toBe(3);
+    expect(primary.loadSharePct).toBe(75);
+    expect(primary.successRatePct).toBe(66.7);
+
+    expect(backup.poolState).toBe("serving");
+    expect(backup.weightPct).toBe(50);
+    expect(backup.requests).toBe(1);
+    expect(backup.loadSharePct).toBe(25);
+
+    expect(bad.poolState).toBe("bypassed");
+    expect(bad.weightPct).toBe(0);
+    expect(bad.circuitState).toBe("open");
+    expect(bad.lastError).toContain("401");
+  });
+
+  it("tracks circuit breakers, routing decisions, protocol adaptations, guardrails, and semantic cache", () => {
+    const snap = computeGatewayOperationsSnapshot({
+      providers: PROVIDERS,
+      usage: USAGE,
+      requestTraces: TRACES,
+      applications: APPLICATIONS,
+      apiKeys: API_KEYS,
+      routingPolicies: POLICIES,
+      circuits: CIRCUITS,
+      budgets: BUDGETS,
+      cacheStats: CACHE_STATS,
+      nowMs: NOW,
+    });
+
+    // Circuit breakers & failover
+    expect(snap.circuitBreaker.healthyCircuits).toBe(1);
+    expect(snap.circuitBreaker.openCircuits).toBe(1);
+    expect(snap.circuitBreaker.failoverRecoveries).toBe(1);
+    expect(snap.circuitBreaker.cascadeEscalations).toBe(1);
+
+    // Routing engine
+    expect(snap.routingEngine.autoCount).toBe(1);
+    expect(snap.routingEngine.directCount).toBe(3);
+    expect(snap.routingEngine.autoSharePct).toBe(25);
+    expect(snap.routingEngine.avgCandidatesScored).toBe(2);
+    expect(snap.routingEngine.totalExcludedByPolicy).toBe(1);
+    expect(snap.routingEngine.privacyLockEnabled).toBe(true);
+    expect(snap.routingEngine.piiFlaggedCount).toBe(1);
+
+    // Protocol translator
+    expect(snap.protocolTranslation.chatCount).toBe(2);
+    expect(snap.protocolTranslation.responsesCount).toBe(1);
+    expect(snap.protocolTranslation.embeddingsCount).toBe(1);
+    expect(snap.protocolTranslation.streamingCount).toBe(1);
+    expect(snap.protocolTranslation.maxCompletionTokenAdaptations).toBe(2);
+
+    // Guardrails & budgets
+    expect(snap.guardrails.apiKeyAuthCount).toBe(3);
+    expect(snap.guardrails.firebaseAuthCount).toBe(1);
+    expect(snap.guardrails.activeVirtualKeysCount).toBe(2);
+    expect(snap.guardrails.minRpmCap).toBe(120);
+    expect(snap.guardrails.maxRpmCap).toBe(240);
+    expect(snap.guardrails.rateLimitedOrBlockedCount).toBe(1);
+    expect(snap.guardrails.totalBudgetLimitUsd).toBe(100);
+    expect(snap.guardrails.totalBudgetSpentUsd).toBe(12.5);
+    expect(snap.guardrails.budgetUtilizationPct).toBe(12.5);
+
+    // Semantic cache
+    expect(snap.semanticCache.entriesCount).toBe(18);
+    expect(snap.semanticCache.cacheHits).toBe(6);
+    expect(snap.semanticCache.cacheMisses).toBe(14);
+    expect(snap.semanticCache.hitRatePct).toBe(30);
+
+    // Action tape carries human-readable badges for every request
+    expect(snap.recentActions).toHaveLength(4);
+    const req1Action = snap.recentActions.find((a) => a.requestId === "req_1")!;
+    expect(req1Action.sourceLabel).toBe("famio.us");
+    expect(req1Action.authBadge).toBe("Virtual Key");
+    expect(req1Action.protocolNote).toBe("max_completion_tokens translated");
+    expect(req1Action.hadFailover).toBe(true);
+    expect(req1Action.hadCascade).toBe(true);
+    expect(req1Action.stream).toBe(true);
+  });
+
+  it("builds distinct clickable DeepDiveContent for all 6 subsystems and individual endpoints", () => {
+    const snap = computeGatewayOperationsSnapshot({
+      providers: PROVIDERS,
+      usage: USAGE,
+      requestTraces: TRACES,
+      applications: APPLICATIONS,
+      apiKeys: API_KEYS,
+      routingPolicies: POLICIES,
+      circuits: CIRCUITS,
+      budgets: BUDGETS,
+      cacheStats: CACHE_STATS,
+      nowMs: NOW,
+    });
+
+    const ids: GatewaySubsystemId[] = [
+      "load_balancer",
+      "circuit_breakers",
+      "routing_engine",
+      "protocol_translation",
+      "guardrails",
+      "semantic_cache",
+    ];
+    const titles = new Set<string>();
+    for (const id of ids) {
+      const dd = buildGatewaySubsystemDeepDive(id, snap);
+      expect(dd.title.length).toBeGreaterThan(0);
+      expect(dd.kpis && dd.kpis.length).toBeGreaterThanOrEqual(3);
+      expect(dd.items && dd.items.length).toBeGreaterThan(0);
+      titles.add(dd.title);
+    }
+    expect(titles.size).toBe(6);
+
+    const epDeepDive = buildLoadBalancerEndpointDeepDive(snap.loadBalancer.endpoints[0], snap);
+    expect(epDeepDive.title).toContain("OpenAI Primary");
+    expect(epDeepDive.kpis && epDeepDive.kpis.length).toBe(3);
+    expect(epDeepDive.items && epDeepDive.items.length).toBeGreaterThan(0);
+  });
+});

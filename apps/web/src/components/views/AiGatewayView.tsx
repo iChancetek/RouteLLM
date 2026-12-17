@@ -28,17 +28,21 @@ import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   ApiKeyRecord,
   ApplicationRecord,
+  BudgetRecord,
+  CircuitBreakerSnapshot,
   ModelRegistryEntry,
   ProviderConnectionRecord,
   RequestTraceRecord,
   RoutingPolicyRecord,
   RoutingProfile,
+  SemanticCacheStats,
   UsageMeteringRecord,
 } from "@/lib/types";
 import {
   NeuralRoutingCanvas,
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
+import { GatewayOperationsPanel } from "@/components/GatewayOperationsPanel";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { RequestLifecyclePanel } from "@/components/RequestLifecyclePanel";
 import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
@@ -51,6 +55,11 @@ import {
   getProviderPalette,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
+import {
+  buildGatewaySubsystemDeepDive,
+  buildLoadBalancerEndpointDeepDive,
+  computeGatewayOperationsSnapshot,
+} from "@/lib/gateway-operations";
 import { buildCoreStageDeepDive, buildModelDeepDive } from "@/lib/stage-deep-dive";
 
 const GATEWAY_URL =
@@ -84,6 +93,9 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [routingPolicies, setRoutingPolicies] = useState<RoutingPolicyRecord[]>([]);
+  const [circuits, setCircuits] = useState<CircuitBreakerSnapshot[]>([]);
+  const [budgets, setBudgets] = useState<BudgetRecord[]>([]);
+  const [cacheStats, setCacheStats] = useState<SemanticCacheStats | null>(null);
 
   const [selectedTrace, setSelectedTrace] = useState<RequestTraceRecord | null>(null);
   const [liveProcessingStage, setLiveProcessingStage] = useState<number | null>(null);
@@ -126,15 +138,19 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       if (!silent) setLoading(true);
       try {
         const token = await getIdToken();
-        const [pList, mList, uList, rList, aList, kList, polList] = await Promise.all([
-          gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
-          gatewayApi.listModels(token, activeTenantId),
-          gatewayApi.listUsage(token, activeTenantId, 100),
-          gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
-          gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
-          gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
-          gatewayApi.listRoutingPolicies(token, activeTenantId).catch(() => [] as RoutingPolicyRecord[]),
-        ]);
+        const [pList, mList, uList, rList, aList, kList, polList, cList, bList, cacheRes] =
+          await Promise.all([
+            gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
+            gatewayApi.listModels(token, activeTenantId),
+            gatewayApi.listUsage(token, activeTenantId, 100),
+            gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
+            gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
+            gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
+            gatewayApi.listRoutingPolicies(token, activeTenantId).catch(() => [] as RoutingPolicyRecord[]),
+            gatewayApi.listCircuits(token, activeTenantId).catch(() => [] as CircuitBreakerSnapshot[]),
+            gatewayApi.listBudgets(token, activeTenantId).catch(() => [] as BudgetRecord[]),
+            gatewayApi.getCacheStats(token, activeTenantId).catch(() => null as SemanticCacheStats | null),
+          ]);
         const enabled = mList.filter((m) => m.enabled);
         setProviders(pList);
         setModels(enabled);
@@ -143,6 +159,9 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         setApplications(aList);
         setApiKeys(kList);
         setRoutingPolicies(polList);
+        setCircuits(cList);
+        setBudgets(bList);
+        setCacheStats(cacheRes);
         setSelectedModel((prev) =>
           prev || (enabled.length > 0 ? `${enabled[0].servingProvider}/${enabled[0].modelId}` : "")
         );
@@ -231,6 +250,22 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   );
 
   const analytics = useMemo(() => computeTrafficShareAnalytics(usageList), [usageList]);
+
+  const gatewayOps = useMemo(
+    () =>
+      computeGatewayOperationsSnapshot({
+        providers,
+        usage: usageList,
+        requestTraces,
+        applications,
+        apiKeys,
+        routingPolicies,
+        circuits,
+        budgets,
+        cacheStats,
+      }),
+    [providers, usageList, requestTraces, applications, apiKeys, routingPolicies, circuits, budgets, cacheStats]
+  );
 
   const providerRequestCounts = useMemo(() => {
     const out: Record<string, number> = {};
@@ -939,6 +974,43 @@ const res = await client.chatCompletions({
         activePipelineStage={activeStage}
         liveStreaming={!feedPaused || running}
         onNodeSelect={handleNodeSelect}
+      />
+
+      {/* Live Load Balancer, Circuit Breakers, 6 Gateway Subsystems & Step-by-Step Action Tape */}
+      <GatewayOperationsPanel
+        snapshot={gatewayOps}
+        onInspectSubsystem={(subsystemId) =>
+          setDeepDive(
+            buildGatewaySubsystemDeepDive(subsystemId, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectEndpoint={(ep) =>
+          setDeepDive(
+            buildLoadBalancerEndpointDeepDive(ep, gatewayOps, {
+              onInspectRequestId: (id) => {
+                void inspectRequestById(id);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            })
+          )
+        }
+        onInspectRequestId={(id) => {
+          void inspectRequestById(id);
+        }}
+        onNavigate={onNavigate}
       />
 
       {error && (
