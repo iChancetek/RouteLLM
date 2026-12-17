@@ -20,11 +20,18 @@ import {
 import { withWyresSpan } from "./observability";
 import { getCopilotGatewayClient, hasLiveInferenceKey } from "./openai-client";
 import {
+  CONTENT_SAFETY_REJECTION_TEXT,
   createSafetyCorrelationId,
   enforceOutputSafety,
   getMaxRegenerationAttempts,
-  sanitizeRetrievedEvidenceBlocks,
 } from "./output-safety";
+import {
+  type ContextCandidateChunk,
+  enforceInputSecurity,
+  recordInputSecurityAudit,
+  rerankInputContext,
+  sanitizeConversationHistory,
+} from "./input-safety";
 import { wrapUntrustedBlock } from "./security";
 import { isLiveWebSearchConfigured, runLiveWebSearch } from "./web-search";
 
@@ -56,23 +63,23 @@ export type CopilotStreamEvent =
   | { type: "status"; phase: string; message: string }
   | { type: "agents"; agents: Array<{ id: SpecialistAgentId; name: string; shortLabel: string }> }
   | {
-      type: "sources";
-      sources: CopilotSourceCitation[];
-      usedFirestoreVector: boolean;
-      usedWebSearch: boolean;
-      usedLiveTelemetry: boolean;
-    }
+    type: "sources";
+    sources: CopilotSourceCitation[];
+    usedFirestoreVector: boolean;
+    usedWebSearch: boolean;
+    usedLiveTelemetry: boolean;
+  }
   | { type: "delta"; text: string }
   | {
-      type: "done";
-      fullText: string;
-      agentsUsed: SpecialistAgentId[];
-      sources: CopilotSourceCitation[];
-      usedWebSearch: boolean;
-      usedFirestoreVector: boolean;
-      usedLiveTelemetry: boolean;
-      modelUsed: string;
-    }
+    type: "done";
+    fullText: string;
+    agentsUsed: SpecialistAgentId[];
+    sources: CopilotSourceCitation[];
+    usedWebSearch: boolean;
+    usedFirestoreVector: boolean;
+    usedLiveTelemetry: boolean;
+    modelUsed: string;
+  }
   | { type: "error"; message: string };
 
 const ALL_AGENT_IDS = new Set<SpecialistAgentId>(
@@ -392,8 +399,8 @@ async function runSpecialistAgent(
   const chosenModel = imageDataUri
     ? models.vision_multimodal
     : def.usesTechnicalAnalystModel
-    ? models.technical_analyst
-    : models.supervisor_chat;
+      ? models.technical_analyst
+      : models.supervisor_chat;
 
   const buildInputPayload = (extraGuidance?: string) => {
     const textPayload = [
@@ -402,9 +409,9 @@ async function runSpecialistAgent(
       `Visitor query:\n${wrapUntrustedBlock("untrusted_visitor_input", resolvedQuery)}`,
       liveTelemetryText
         ? `Authoritative Live Tenant Workspace Telemetry (Firestore + Cloud Run Gateway):\n${wrapUntrustedBlock(
-            "live_workspace_telemetry",
-            liveTelemetryText.slice(0, 9500)
-          )}`
+          "live_workspace_telemetry",
+          liveTelemetryText.slice(0, 9500)
+        )}`
         : "",
       `Internal RouteLLM Catalog + Firestore Vector Evidence:\n${wrapUntrustedBlock(
         "untrusted_retrieved_evidence",
@@ -419,14 +426,14 @@ async function runSpecialistAgent(
 
     return imageDataUri
       ? [
-          {
-            role: "user",
-            content: [
-              { type: "input_text", text: textPayload },
-              { type: "input_image", image_url: imageDataUri, detail: "high" },
-            ],
-          },
-        ]
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: textPayload },
+            { type: "input_image", image_url: imageDataUri, detail: "high" },
+          ],
+        },
+      ]
       : textPayload;
   };
 
@@ -479,11 +486,41 @@ export async function* runCopilotSupervisorStream(
   const tenantId =
     input.workspaceAuth?.tenantId ?? input.liveWorkspaceOverride?.tenantId ?? null;
 
-  // Phase 1: Conversation Context Agent
+  // Phase 0: Mandatory Pre-Execution Input Security Gate (runs BEFORE NLP Router, RAG, Web, or Agents)
+  yield { type: "status", phase: "input_security", message: "Validating input security..." };
+  const inputGate = await enforceInputSecurity({
+    rawInput: input.message,
+    source: "copilot_supervisor_ingress",
+    modality: hasImage ? "chat_multimodal" : "chat_text",
+    tenantId,
+    correlationId,
+  });
+
+  if (!inputGate.allowed) {
+    const notice = inputGate.rejectionText || CONTENT_SAFETY_REJECTION_TEXT;
+    yield { type: "delta", text: notice };
+    yield {
+      type: "done",
+      fullText: notice,
+      agentsUsed: [],
+      sources: [],
+      usedWebSearch: false,
+      usedFirestoreVector: false,
+      usedLiveTelemetry: false,
+      modelUsed: "input-security-gate",
+    };
+    return;
+  }
+
+  const safeMessage = inputGate.sanitizedInput || input.message;
+  const safeConstraintNote = inputGate.safeConstraintNote;
+  const { safeHistory } = sanitizeConversationHistory(input.history);
+
+  // Phase 1: Conversation Context Agent (using sanitized, injection-free history)
   yield { type: "status", phase: "context", message: "Analyzing conversation context..." };
   const { compactSummary, recentTranscript } = buildUnifiedConversationContext(
-    input.history,
-    input.message,
+    safeHistory,
+    safeMessage,
     input.pageContext
   );
 
@@ -494,7 +531,7 @@ export async function* runCopilotSupervisorStream(
     { has_image: hasImage },
     () =>
       routeIntentWithNlp(
-        input.message,
+        safeMessage,
         recentTranscript,
         hasImage,
         input.forceWebSearch
@@ -526,10 +563,10 @@ export async function* runCopilotSupervisorStream(
       ? Promise.resolve(input.liveWorkspaceOverride)
       : input.workspaceAuth
         ? withWyresSpan(
-            "copilot.live_workspace",
-            { tenant_id: input.workspaceAuth.tenantId },
-            () => fetchLiveWorkspaceSnapshot(input.workspaceAuth, { timeoutMs: 4500 })
-          )
+          "copilot.live_workspace",
+          { tenant_id: input.workspaceAuth.tenantId },
+          () => fetchLiveWorkspaceSnapshot(input.workspaceAuth, { timeoutMs: 4500 })
+        )
         : Promise.resolve(null as LiveWorkspaceBrief | null),
     withWyresSpan("copilot.firestore_rag", { domains: route.domains.join(",") }, () =>
       retrieveHybridKnowledge(route.resolvedQuery, {
@@ -539,46 +576,86 @@ export async function* runCopilotSupervisorStream(
     ),
     route.needsExternalWebResearch && isLiveWebSearchConfigured()
       ? withWyresSpan("copilot.live_web_search", {}, () =>
-          runLiveWebSearch(route.resolvedQuery)
-        )
+        runLiveWebSearch(route.resolvedQuery)
+      )
       : Promise.resolve({
-          usedWebSearch: false,
-          providersUsed: [],
-          summaryText: "",
-          sources: [] as CopilotSourceCitation[],
-        }),
+        usedWebSearch: false,
+        providersUsed: [],
+        summaryText: "",
+        sources: [] as CopilotSourceCitation[],
+      }),
   ]);
 
   const usedLiveTelemetry = Boolean(liveWorkspace);
   const liveTelemetryText = liveWorkspace?.promptContextText ?? "";
 
-  // Mandatory RAG & Live Web Search Evidence Sanitization Gate (Section 7)
-  const [safeRag, safeWeb] = await Promise.all([
-    sanitizeRetrievedEvidenceBlocks(ragResult.evidenceText, {
-      source: "firestore_rag",
-      tenantId,
+  // Phase 3B: Mandatory Safety-Gated Input & Context Reranking (drops indirect injections & unsafe chunks)
+  const ragChunks: ContextCandidateChunk[] = ragResult.evidenceText
+    .split(/\n{2,}/)
+    .map((block, idx) => ({
+      id: `rag-${idx}`,
+      sourceType: block.startsWith("[Firestore Vector RAG")
+        ? ("firestore_vector" as const)
+        : ("catalog" as const),
+      content: block.trim(),
+    }))
+    .filter((c) => c.content.length > 0);
+
+  const webChunks: ContextCandidateChunk[] = webResult.summaryText
+    .split(/\n{2,}/)
+    .map((block, idx) => ({
+      id: `web-${idx}`,
+      sourceType: "live_web" as const,
+      content: block.trim(),
+    }))
+    .filter((c) => c.content.length > 0);
+
+  const rerankedRag = rerankInputContext(route.resolvedQuery, ragChunks, {
+    maxTotalChars: 6500,
+  });
+  const rerankedWeb = rerankInputContext(route.resolvedQuery, webChunks, {
+    maxTotalChars: 3500,
+  });
+
+  const securityDroppedChunks = [...rerankedRag.dropped, ...rerankedWeb.dropped].filter(
+    (d) => d.droppedReason !== "duplicate_chunk" && d.droppedReason !== "context_budget_trimmed"
+  );
+  if (securityDroppedChunks.length > 0) {
+    const hasInjectionDrop = securityDroppedChunks.some(
+      (d) => d.droppedReason === "indirect_prompt_injection"
+    );
+    await recordInputSecurityAudit({
       correlationId,
-    }),
-    sanitizeRetrievedEvidenceBlocks(webResult.summaryText, {
-      source: "live_web_search",
+      timestamp: new Date().toISOString(),
       tenantId,
-      correlationId,
-    }),
-  ]);
-  const safeEvidenceText = safeRag.safeText;
-  const safeWebText = safeWeb.safeText;
+      decision: "CONSTRAIN_SAFE_CONTEXT",
+      securityCategory: hasInjectionDrop
+        ? "prompt_injection_jailbreak"
+        : "obfuscated_coded_attack",
+      source: "context_reranker",
+      modality: rerankedWeb.dropped.length > 0 ? "web_context" : "rag_context",
+      injectionRiskScore: hasInjectionDrop ? 0.9 : 0,
+      harmRiskScore: hasInjectionDrop ? 0 : 0.9,
+      redactionsApplied: [],
+      droppedContextChunks: securityDroppedChunks.length,
+      finalDisposition: "dropped_context_chunk",
+    });
+  }
+
+  const safeEvidenceText = rerankedRag.combinedText;
+  const safeWebText = rerankedWeb.combinedText;
 
   const liveSourceCitation: CopilotSourceCitation[] = liveWorkspace
     ? [
-        {
-          id: `live-workspace-${liveWorkspace.tenantId}`,
-          title: `Live Workspace (${liveWorkspace.tenantName} · ${liveWorkspace.summaryMeta.totalRequests} req · ${liveWorkspace.summaryMeta.appsCount} apps)`,
-          url: "https://routellm.us",
-          domain: "live_telemetry",
-          sourceType: "live_telemetry",
-          snippet: liveWorkspace.voiceSummaryText.slice(0, 180),
-        },
-      ]
+      {
+        id: `live-workspace-${liveWorkspace.tenantId}`,
+        title: `Live Workspace (${liveWorkspace.tenantName} · ${liveWorkspace.summaryMeta.totalRequests} req · ${liveWorkspace.summaryMeta.appsCount} apps)`,
+        url: "https://routellm.us",
+        domain: "live_telemetry",
+        sourceType: "live_telemetry",
+        snippet: liveWorkspace.voiceSummaryText.slice(0, 180),
+      },
+    ]
     : [];
 
   const combinedSources: CopilotSourceCitation[] = [
@@ -607,7 +684,7 @@ export async function* runCopilotSupervisorStream(
       candidateText: rawFallbackAnswer,
       source: "catalog-fallback",
       modality: "text",
-      userQuery: input.message,
+      userQuery: safeMessage,
       groundingEvidence: safeEvidenceText,
       tenantId,
       correlationId,
@@ -684,13 +761,14 @@ Strict Grounding & Safety Rules:
     const synthesisUserText = [
       compactSummary ? `Conversation Context:\n${compactSummary}` : "",
       `Recent Conversation:\n${wrapUntrustedBlock("untrusted_visitor_input", recentTranscript)}`,
-      `Current Visitor Question:\n${wrapUntrustedBlock("untrusted_visitor_input", input.message)}`,
+      `Current Visitor Question:\n${wrapUntrustedBlock("untrusted_visitor_input", safeMessage)}`,
+      safeConstraintNote ? `Safe Educational Framing Constraint: ${safeConstraintNote}` : "",
       extraSafetyGuidance ? `Mandatory Safety Regeneration Guidance: ${extraSafetyGuidance}` : "",
       liveTelemetryText
         ? `Authoritative Live Tenant Workspace Telemetry (Firestore + Cloud Run Gateway):\n${wrapUntrustedBlock(
-            "live_workspace_telemetry",
-            liveTelemetryText.slice(0, 11_000)
-          )}`
+          "live_workspace_telemetry",
+          liveTelemetryText.slice(0, 11_000)
+        )}`
         : "",
       specialistBriefs ? `Specialist Agent Briefs:\n${specialistBriefs}` : "",
       `Retrieved RouteLLM Evidence:\n${wrapUntrustedBlock(
@@ -699,9 +777,9 @@ Strict Grounding & Safety Rules:
       )}`,
       safeWebText
         ? `Live Web Search Results:\n${wrapUntrustedBlock(
-            "live_web_results",
-            safeWebText.slice(0, 3500)
-          )}`
+          "live_web_results",
+          safeWebText.slice(0, 3500)
+        )}`
         : "",
     ]
       .filter(Boolean)
@@ -709,14 +787,14 @@ Strict Grounding & Safety Rules:
 
     return input.imageDataUri
       ? [
-          {
-            role: "user",
-            content: [
-              { type: "input_text", text: synthesisUserText },
-              { type: "input_image", image_url: input.imageDataUri, detail: "high" },
-            ],
-          },
-        ]
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: synthesisUserText },
+            { type: "input_image", image_url: input.imageDataUri, detail: "high" },
+          ],
+        },
+      ]
       : synthesisUserText;
   };
 
@@ -725,8 +803,8 @@ Strict Grounding & Safety Rules:
     ? models.vision_multimodal
     : route.agents.some((a) => SPECIALIST_AGENTS[a].usesTechnicalAnalystModel) &&
       input.message.length > 220
-    ? models.technical_analyst
-    : models.supervisor_chat;
+      ? models.technical_analyst
+      : models.supervisor_chat;
 
   const candidateModels = resolveResponsesFallbackChain(primarySynthModel);
   let modelUsed = primarySynthModel;
@@ -795,7 +873,7 @@ Strict Grounding & Safety Rules:
     candidateText: initialDraft.text,
     source: modelUsed,
     modality: hasImage ? "multimodal" : "stream",
-    userQuery: input.message,
+    userQuery: safeMessage,
     groundingEvidence: `${liveTelemetryText}\n${safeEvidenceText}`.slice(0, 6000),
     tenantId,
     correlationId,

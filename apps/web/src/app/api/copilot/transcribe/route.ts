@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { toFile } from "openai";
 import { getCopilotModels } from "@/lib/copilot/model-router";
+import { enforceInputSecurity } from "@/lib/copilot/input-safety";
 import { withWyresSpan } from "@/lib/copilot/observability";
 import { getOpenAiClient, hasLiveOpenAiKey } from "@/lib/copilot/openai-client";
+import { CONTENT_SAFETY_REJECTION_VOICE } from "@/lib/copilot/output-safety";
 import { checkRateLimit, validateAudioDataUri } from "@/lib/copilot/security";
 
 export const runtime = "nodejs";
@@ -58,6 +60,7 @@ export async function POST(request: Request) {
     new Set([models.recorded_stt, ...models.recorded_stt_fallbacks])
   );
   const client = getOpenAiClient();
+  const tenantId = request.headers.get("x-tenant-id")?.trim() || null;
 
   return withWyresSpan("copilot.stt.transcribe", { mime: check.mimeType }, async () => {
     let lastError: unknown = null;
@@ -74,12 +77,43 @@ export async function POST(request: Request) {
           model,
           ...(body.language ? { language: body.language } : {}),
         });
+        const rawTranscript = (transcription.text || "").trim();
+
+        // Mandatory STT Input Security Gate (blocks harmful/abusive/injection speech & redacts secrets/PII)
+        const inputGate = await enforceInputSecurity({
+          rawInput: rawTranscript,
+          source: model,
+          modality: "voice_stt",
+          tenantId,
+        });
+        if (!inputGate.allowed) {
+          return NextResponse.json(
+            {
+              error: inputGate.rejectionVoiceText || CONTENT_SAFETY_REJECTION_VOICE,
+              blocked: true,
+              decision: inputGate.decision,
+            },
+            {
+              status: 400,
+              headers: {
+                "Cache-Control": "no-store",
+                "X-Copilot-Input-Decision": inputGate.decision,
+              },
+            }
+          );
+        }
+
         return NextResponse.json(
           {
-            text: (transcription.text || "").trim(),
+            text: inputGate.sanitizedInput,
             modelUsed: model,
           },
-          { headers: { "Cache-Control": "no-store" } }
+          {
+            headers: {
+              "Cache-Control": "no-store",
+              "X-Copilot-Input-Decision": inputGate.decision,
+            },
+          }
         );
       } catch (err) {
         lastError = err;

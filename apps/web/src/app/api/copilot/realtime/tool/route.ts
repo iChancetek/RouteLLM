@@ -1,11 +1,19 @@
 import { NextResponse } from "next/server";
+import {
+  type ContextCandidateChunk,
+  enforceInputSecurity,
+  rerankInputContext,
+} from "@/lib/copilot/input-safety";
 import { retrieveHybridKnowledge } from "@/lib/copilot/knowledge";
 import {
   extractWorkspaceAuthFromRequest,
   fetchLiveWorkspaceSnapshot,
 } from "@/lib/copilot/live-workspace";
 import { withWyresSpan } from "@/lib/copilot/observability";
-import { enforceOutputSafety } from "@/lib/copilot/output-safety";
+import {
+  CONTENT_SAFETY_REJECTION_VOICE,
+  enforceOutputSafety,
+} from "@/lib/copilot/output-safety";
 import { checkRateLimit } from "@/lib/copilot/security";
 import { runCopilotSupervisor } from "@/lib/copilot/supervisor";
 import { runLiveWebSearch } from "@/lib/copilot/web-search";
@@ -71,9 +79,52 @@ export async function POST(request: Request) {
 
   return withWyresSpan("copilot.realtime.tool", { tool: toolName }, async () => {
     try {
+      // Mandatory Pre-Execution Input Security Gate on all Voice Tool arguments
+      const combinedToolInput = [query, focus].filter(Boolean).join(" ").trim();
+      let safeQuery = query;
+      let safeFocus = focus;
+
+      if (combinedToolInput) {
+        const inputGate = await enforceInputSecurity({
+          rawInput: combinedToolInput,
+          source: toolName || "realtime_voice_tool",
+          modality: "voice_tool_args",
+          tenantId: workspaceAuth?.tenantId ?? null,
+        });
+        if (!inputGate.allowed) {
+          return NextResponse.json(
+            {
+              summary: inputGate.rejectionVoiceText || CONTENT_SAFETY_REJECTION_VOICE,
+              sources: [],
+              agentsUsed: [],
+              usedWebSearch: false,
+              blocked: true,
+            },
+            {
+              headers: {
+                "Cache-Control": "no-store",
+                "X-Copilot-Input-Decision": inputGate.decision,
+              },
+            }
+          );
+        }
+        if (query) {
+          const qGate = await enforceInputSecurity({
+            rawInput: query,
+            source: toolName || "realtime_voice_tool",
+            modality: "voice_tool_args",
+            tenantId: workspaceAuth?.tenantId ?? null,
+          });
+          safeQuery = qGate.sanitizedInput || query;
+        }
+        if (focus) {
+          safeFocus = inputGate.sanitizedInput.slice(0, 180) || focus;
+        }
+      }
+
       if (toolName === "get_live_workspace_telemetry") {
         const live = await fetchLiveWorkspaceSnapshot(workspaceAuth, {
-          focus: focus || query || undefined,
+          focus: safeFocus || safeQuery || undefined,
           timeoutMs: 4500,
         });
         if (!live) {
@@ -93,7 +144,7 @@ export async function POST(request: Request) {
           candidateText: live.promptContextText.slice(0, 5500),
           source: "get_live_workspace_telemetry",
           modality: "voice_tool",
-          userQuery: focus || query || undefined,
+          userQuery: safeFocus || safeQuery || undefined,
           tenantId: workspaceAuth?.tenantId ?? null,
           allowMildProfanityRedaction: true,
           maxRegenerations: 0,
@@ -119,12 +170,23 @@ export async function POST(request: Request) {
       }
 
       if (toolName === "search_platform_knowledge") {
-        const rag = await retrieveHybridKnowledge(query, { topK: 5 });
+        const rag = await retrieveHybridKnowledge(safeQuery, { topK: 5 });
+        const ragChunks: ContextCandidateChunk[] = rag.evidenceText
+          .split(/\n{2,}/)
+          .map((c, idx) => ({
+            id: `vrag-${idx}`,
+            sourceType: c.startsWith("[Firestore Vector RAG")
+              ? ("firestore_vector" as const)
+              : ("catalog" as const),
+            content: c.trim(),
+          }))
+          .filter((c) => c.content.length > 0);
+        const reranked = rerankInputContext(safeQuery, ragChunks, { maxTotalChars: 3200 });
         const safeRag = await enforceOutputSafety({
-          candidateText: rag.evidenceText.slice(0, 3200),
+          candidateText: reranked.combinedText.slice(0, 3200),
           source: "search_platform_knowledge",
           modality: "voice_tool",
-          userQuery: query,
+          userQuery: safeQuery,
           tenantId: workspaceAuth?.tenantId ?? null,
           allowMildProfanityRedaction: true,
           maxRegenerations: 0,
@@ -142,15 +204,24 @@ export async function POST(request: Request) {
       }
 
       if (toolName === "search_live_web") {
-        const web = await runLiveWebSearch(query);
+        const web = await runLiveWebSearch(safeQuery);
+        const webChunks: ContextCandidateChunk[] = (web.summaryText || "")
+          .split(/\n{2,}/)
+          .map((c, idx) => ({
+            id: `vweb-${idx}`,
+            sourceType: "live_web" as const,
+            content: c.trim(),
+          }))
+          .filter((c) => c.content.length > 0);
+        const rerankedWeb = rerankInputContext(safeQuery, webChunks, { maxTotalChars: 3200 });
         const rawWebSummary =
-          web.summaryText ||
+          rerankedWeb.combinedText ||
           "Live web search is not configured with BRAVE_API_KEY or SERPAPI_API_KEY on this server. Answer using RouteLLM's verified knowledge where possible.";
         const safeWeb = await enforceOutputSafety({
           candidateText: rawWebSummary,
           source: "search_live_web",
           modality: "voice_tool",
-          userQuery: query,
+          userQuery: safeQuery,
           tenantId: workspaceAuth?.tenantId ?? null,
           allowMildProfanityRedaction: true,
           maxRegenerations: 0,
@@ -169,8 +240,8 @@ export async function POST(request: Request) {
       // `consult_copilot_supervisor` or `run_technical_analyst`
       const prompt =
         toolName === "run_technical_analyst"
-          ? `Technical deep-dive requested (keep spoken summary concise yet accurate): ${query}`
-          : query;
+          ? `Technical deep-dive requested (keep spoken summary concise yet accurate): ${safeQuery}`
+          : safeQuery;
 
       const res = await runCopilotSupervisor({
         message: prompt,
@@ -183,7 +254,7 @@ export async function POST(request: Request) {
         candidateText: res.summary.slice(0, 3800),
         source: toolName || "consult_copilot_supervisor",
         modality: "voice_tool",
-        userQuery: query,
+        userQuery: safeQuery,
         tenantId: workspaceAuth?.tenantId ?? null,
         allowMildProfanityRedaction: false,
         maxRegenerations: 0,

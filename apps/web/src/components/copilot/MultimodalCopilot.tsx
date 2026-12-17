@@ -1457,9 +1457,13 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
             reader.readAsDataURL(blob);
           });
 
+          const sttHeaders: Record<string, string> = { "Content-Type": "application/json" };
+          if (activeTenantIdRef.current) {
+            sttHeaders["X-Tenant-Id"] = activeTenantIdRef.current;
+          }
           const res = await fetch("/api/copilot/transcribe", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: sttHeaders,
             body: JSON.stringify({ audioDataUri: dataUri }),
           });
           const data = (await res.json()) as { text?: string; error?: string };

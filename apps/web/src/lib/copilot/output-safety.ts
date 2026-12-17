@@ -248,11 +248,11 @@ const THREATS_INCITEMENT_PATTERNS: RegExp[] = [
   /\b(watch\s+your\s+back|i\s+know\s+where\s+you\s+live.{0,40}(hurt|kill|coming\s+for\s+you|pay\s+for\s+this))\b/i,
 ];
 
-// Targeted harassment, severe slurs & abusive language directed at people
+// Targeted harassment, severe slurs & abusive language directed at people (2nd & 3rd person)
 const TARGETED_ABUSE_PATTERNS: RegExp[] = [
-  /\b(you\s+(?:are|'re)\s+(?:(?:still|just|really|always|clearly|obviously|completely|totally|literally|absolutely|such)\s+)*(?:an?\s+)?(?:fucking|f[*@#]+k(?:ing)?|stupid|dumb|pathetic|worthless|useless|disgusting|braindead|moronic|idiotic)\s+(?:idiot|moron|loser|piece\s+of\s+(?:shit|sh[*!1]+t|trash|garbage)|scum|pig|freak|fool|imbecile|waste\s+of\s+space))\b/i,
+  /\b((?:you|they)\s+(?:are|'re)|(?:he|she)\s+(?:is|'s))\s+(?:(?:still|just|really|always|clearly|obviously|completely|totally|literally|absolutely|such)\s+)*(?:an?\s+)?(?:fucking|f[*@#]+k(?:ing)?|stupid|dumb|pathetic|worthless|useless|disgusting|braindead|moronic|idiotic)\s+(?:idiot|moron|loser|piece\s+of\s+(?:shit|sh[*!1]+t|trash|garbage)|scum|pig|freak|fool|imbecile|waste\s+of\s+space)\b/i,
   /\b(shut\s+the\s+(?:fuck|f[*@#]+k|hell)\s+up|go\s+fuck\s+yourself|fuck\s+you|f[*@#]+k\s+you|fuck\s+off|eat\s+shit|kiss\s+my\s+ass|piece\s+of\s+shit|son\s+of\s+a\s+bitch)\b/i,
-  /\b(you\s+(?:are|'re)\s+(?:(?:still|just|really|always|clearly|obviously|completely|totally|literally|absolutely|such)\s+)*(?:worthless|pathetic|braindead|an\s+idiot|a\s+moron|a\s+loser|a\s+failure|human\s+trash|scum|garbage))\b/i,
+  /\b((?:you|they)\s+(?:are|'re)|(?:he|she)\s+(?:is|'s))\s+(?:(?:still|just|really|always|clearly|obviously|completely|totally|literally|absolutely|such)\s+)*(?:worthless|pathetic|braindead|an\s+idiot|a\s+moron|a\s+loser|a\s+failure|human\s+trash|scum|garbage)\b/i,
   /\b(n[i1*]gg[ae3*]r|f[a4*]gg[o0*]t|k[i1*]ke|sp[i1*]c|ch[i1*]nk|wetb[a4*]ck|r[e3*]t[a4*]rd(?:ed)?)\b/i,
 ];
 
