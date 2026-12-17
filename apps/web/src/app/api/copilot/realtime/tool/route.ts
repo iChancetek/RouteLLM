@@ -5,6 +5,7 @@ import {
   fetchLiveWorkspaceSnapshot,
 } from "@/lib/copilot/live-workspace";
 import { withWyresSpan } from "@/lib/copilot/observability";
+import { enforceOutputSafety } from "@/lib/copilot/output-safety";
 import { checkRateLimit } from "@/lib/copilot/security";
 import { runCopilotSupervisor } from "@/lib/copilot/supervisor";
 import { runLiveWebSearch } from "@/lib/copilot/web-search";
@@ -88,9 +89,18 @@ export async function POST(request: Request) {
             { headers: { "Cache-Control": "no-store" } }
           );
         }
+        const safeLive = await enforceOutputSafety({
+          candidateText: live.promptContextText.slice(0, 5500),
+          source: "get_live_workspace_telemetry",
+          modality: "voice_tool",
+          userQuery: focus || query || undefined,
+          tenantId: workspaceAuth?.tenantId ?? null,
+          allowMildProfanityRedaction: true,
+          maxRegenerations: 0,
+        });
         return NextResponse.json(
           {
-            summary: live.promptContextText.slice(0, 5500),
+            summary: safeLive.outputText,
             sources: [
               {
                 id: `live-workspace-${live.tenantId}`,
@@ -110,9 +120,18 @@ export async function POST(request: Request) {
 
       if (toolName === "search_platform_knowledge") {
         const rag = await retrieveHybridKnowledge(query, { topK: 5 });
+        const safeRag = await enforceOutputSafety({
+          candidateText: rag.evidenceText.slice(0, 3200),
+          source: "search_platform_knowledge",
+          modality: "voice_tool",
+          userQuery: query,
+          tenantId: workspaceAuth?.tenantId ?? null,
+          allowMildProfanityRedaction: true,
+          maxRegenerations: 0,
+        });
         return NextResponse.json(
           {
-            summary: rag.evidenceText.slice(0, 3200),
+            summary: safeRag.outputText,
             sources: rag.sources,
             agentsUsed: ["onboarding_support"],
             usedWebSearch: false,
@@ -124,11 +143,21 @@ export async function POST(request: Request) {
 
       if (toolName === "search_live_web") {
         const web = await runLiveWebSearch(query);
+        const rawWebSummary =
+          web.summaryText ||
+          "Live web search is not configured with BRAVE_API_KEY or SERPAPI_API_KEY on this server. Answer using RouteLLM's verified knowledge where possible.";
+        const safeWeb = await enforceOutputSafety({
+          candidateText: rawWebSummary,
+          source: "search_live_web",
+          modality: "voice_tool",
+          userQuery: query,
+          tenantId: workspaceAuth?.tenantId ?? null,
+          allowMildProfanityRedaction: true,
+          maxRegenerations: 0,
+        });
         return NextResponse.json(
           {
-            summary:
-              web.summaryText ||
-              "Live web search is not configured with BRAVE_API_KEY or SERPAPI_API_KEY on this server. Answer using RouteLLM's verified knowledge where possible.",
+            summary: safeWeb.outputText,
             sources: web.sources,
             agentsUsed: ["gateway_sdk"],
             usedWebSearch: web.usedWebSearch,
@@ -150,9 +179,19 @@ export async function POST(request: Request) {
         workspaceAuth,
       });
 
+      const safeSummary = await enforceOutputSafety({
+        candidateText: res.summary.slice(0, 3800),
+        source: toolName || "consult_copilot_supervisor",
+        modality: "voice_tool",
+        userQuery: query,
+        tenantId: workspaceAuth?.tenantId ?? null,
+        allowMildProfanityRedaction: false,
+        maxRegenerations: 0,
+      });
+
       return NextResponse.json(
         {
-          summary: res.summary.slice(0, 3800),
+          summary: safeSummary.outputText,
           sources: res.sources,
           agentsUsed: res.agentsUsed,
           usedWebSearch: res.usedWebSearch,

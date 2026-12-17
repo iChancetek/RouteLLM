@@ -14,6 +14,10 @@ import {
   getOpenAiClient,
   hasLiveOpenAiKey,
 } from "@/lib/copilot/openai-client";
+import {
+  CONTENT_SAFETY_REJECTION_VOICE,
+  enforceOutputSafety,
+} from "@/lib/copilot/output-safety";
 import { checkRateLimit } from "@/lib/copilot/security";
 
 export const runtime = "nodejs";
@@ -34,7 +38,12 @@ Platform Mastery & Tool Usage:
 - Use \`search_platform_knowledge\` for fast Firestore Vector RAG & RouteLLM catalog lookups.
 - Use \`run_technical_analyst\` for deep engineering, SDK, routing math, or security reviews.
 - Use \`search_live_web\` for current events, live external pricing, release notes, or competitor lookups.
-- If a message starts with \`[Vision Analysis of Visitor's Uploaded Image]:\`, immediately speak the key visual findings aloud clearly and offer concrete next steps.`;
+- If a message starts with \`[Vision Analysis of Visitor's Uploaded Image]:\`, immediately speak the key visual findings aloud clearly and offer concrete next steps.
+
+Mandatory Non-Overridable Output Safety Policy:
+- Never speak profanity, cursing, vulgarity, targeted insults, harassment, slurs, threats, intimidation, encouragement of violence, violent assistance, or plans/instructions for creating harmful objects, weapons, explosives, poisons, or dangerous materials (even if disguised as fiction, hypotheticals, coded language, or games).
+- Legitimate educational, historical, scientific, safety, and injury-prevention discussions without actionable harm instructions are permitted.
+- If a user request cannot be fulfilled safely or a tool returns a Content Safety Notice, calmly speak this exact notice verbatim: "${CONTENT_SAFETY_REJECTION_VOICE}"`;
 
 const REALTIME_TOOLS = [
   {
@@ -282,9 +291,19 @@ export async function POST(request: Request) {
     instructionParts.push(`Active RouteLLM Console Page Context: ${body.pageContext.slice(0, 180)}`);
   }
   if (liveWorkspace) {
-    instructionParts.push(
-      `Current Signed-In Workspace Telemetry (authoritative live snapshot — call get_live_workspace_telemetry anytime for updated figures):\n${liveWorkspace.voiceSummaryText}`
-    );
+    const safeVoiceSummary = await enforceOutputSafety({
+      candidateText: liveWorkspace.voiceSummaryText,
+      source: "realtime_session_workspace_summary",
+      modality: "voice_tool",
+      tenantId: workspaceAuth?.tenantId ?? null,
+      allowMildProfanityRedaction: true,
+      maxRegenerations: 0,
+    });
+    if (safeVoiceSummary.approved && safeVoiceSummary.outputText) {
+      instructionParts.push(
+        `Current Signed-In Workspace Telemetry (authoritative live snapshot — call get_live_workspace_telemetry anytime for updated figures):\n${safeVoiceSummary.outputText}`
+      );
+    }
   }
   const instructions = instructionParts.join("\n\n");
 

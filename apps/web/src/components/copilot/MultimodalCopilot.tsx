@@ -474,9 +474,13 @@ export function MultimodalCopilot({ embedded = false }: MultimodalCopilotProps) 
       setPlayingTtsId(messageId);
       void acquireWakeLock();
       try {
+        const ttsHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (activeTenantIdRef.current) {
+          ttsHeaders["X-Tenant-Id"] = activeTenantIdRef.current;
+        }
         const res = await fetch("/api/copilot/tts", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: ttsHeaders,
           body: JSON.stringify({ text, voice: voiceRef.current }),
         });
         if (!res.ok) {
