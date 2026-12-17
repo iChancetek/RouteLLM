@@ -597,6 +597,8 @@ describe("computeGatewayOperationsSnapshot", () => {
       expect(dd.title.length).toBeGreaterThan(0);
       expect(dd.kpis && dd.kpis.length).toBeGreaterThanOrEqual(3);
       expect(dd.items && dd.items.length).toBeGreaterThan(0);
+      expect(dd.donut && dd.donut.data.length).toBeGreaterThan(0);
+      expect(dd.bars && dd.bars.data.length).toBeGreaterThan(0);
       titles.add(dd.title);
     }
     expect(titles.size).toBe(6);
@@ -604,6 +606,8 @@ describe("computeGatewayOperationsSnapshot", () => {
     const epDeepDive = buildLoadBalancerEndpointDeepDive(snap.loadBalancer.endpoints[0], snap);
     expect(epDeepDive.title).toContain("OpenAI Primary");
     expect(epDeepDive.kpis && epDeepDive.kpis.length).toBe(3);
+    expect(epDeepDive.donut && epDeepDive.donut.data.length).toBeGreaterThan(0);
+    expect(epDeepDive.bars && epDeepDive.bars.data.length).toBeGreaterThan(0);
     expect(epDeepDive.items && epDeepDive.items.length).toBeGreaterThan(0);
 
     // Real-time active models in Load Balancing & Gateway
@@ -621,6 +625,8 @@ describe("computeGatewayOperationsSnapshot", () => {
     const modelDeepDive = buildGatewayActiveModelDeepDive(gpt5Model, snap);
     expect(modelDeepDive.title).toBe("openai/gpt-5-mini");
     expect(modelDeepDive.kpis && modelDeepDive.kpis.length).toBe(3);
+    expect(modelDeepDive.donut && modelDeepDive.donut.data.length).toBeGreaterThan(0);
+    expect(modelDeepDive.bars && modelDeepDive.bars.data.length).toBeGreaterThan(0);
     expect(modelDeepDive.items && modelDeepDive.items.length).toBeGreaterThan(0);
   });
 });

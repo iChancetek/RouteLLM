@@ -1,11 +1,35 @@
 import { DeepDiveContent, DeepDiveItem, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
-  PRIMARY_RBY_PALETTE,
+  ChartDatum,
   enrichUsageWithTraces,
   formatUsdCost,
   resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
+
+/**
+ * High-contrast 10-color jewel-tone 3D palette for real-time Load Balancer & Gateway Pie/Bar charts.
+ */
+export const VIBRANT_GATEWAY_PALETTE: ReadonlyArray<{
+  hex: string;
+  to: string;
+  depth: string;
+}> = [
+  { hex: "#2563eb", to: "#60a5fa", depth: "#1d4ed8" }, // Electric Blue
+  { hex: "#10b981", to: "#34d399", depth: "#047857" }, // Emerald
+  { hex: "#7c3aed", to: "#a78bfa", depth: "#5b21b6" }, // Vivid Violet
+  { hex: "#f59e0b", to: "#fbbf24", depth: "#b45309" }, // Amber Gold
+  { hex: "#f43f5e", to: "#fb7185", depth: "#be123c" }, // Coral Rose
+  { hex: "#06b6d4", to: "#22d3ee", depth: "#0e7490" }, // Bright Cyan
+  { hex: "#ec4899", to: "#f472b6", depth: "#be185d" }, // Magenta Pink
+  { hex: "#4f46e5", to: "#818cf8", depth: "#3730a3" }, // Indigo
+  { hex: "#14b8a6", to: "#2dd4bf", depth: "#0f766e" }, // Teal
+  { hex: "#f97316", to: "#fb923c", depth: "#c2410c" }, // Vibrant Orange
+];
+
+export function getVibrantGatewayColor(index: number) {
+  return VIBRANT_GATEWAY_PALETTE[Math.abs(index) % VIBRANT_GATEWAY_PALETTE.length];
+}
 import {
   ApiKeyRecord,
   ApplicationRecord,
@@ -540,7 +564,7 @@ export function computeGatewayOperationsSnapshot(
             lastUsedAt: mc.lastUsedAt,
           })),
         lastError: p.lastError,
-        color: PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length].hex,
+        color: getVibrantGatewayColor(idx).hex,
       };
     })
     .sort((a, b) => {
@@ -601,7 +625,7 @@ export function computeGatewayOperationsSnapshot(
         circuitState: worstCircuitByModel.get(m.modelKey) ?? "healthy",
         lastUsedAt: m.lastUsedAt,
         isRecentLive,
-        color: PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length].hex,
+        color: getVibrantGatewayColor(idx).hex,
       };
     });
 
@@ -877,8 +901,8 @@ export function computeGatewayOperationsSnapshot(
 }
 
 /**
- * Produces a rich clickable DeepDiveContent for any of the 6 Gateway Subsystems
- * or any individual Load Balancer endpoint pool card.
+ * Produces a rich clickable DeepDiveContent with colorful Pie/Donut & 3D Bar charts
+ * for any of the 6 Gateway Subsystems.
  */
 export function buildGatewaySubsystemDeepDive(
   subsystemId: GatewaySubsystemId,
@@ -890,24 +914,53 @@ export function buildGatewaySubsystemDeepDive(
 ): DeepDiveContent {
   const { onInspectRequestId, onNavigate } = options;
 
+  const modelDetailByKey: Record<string, DeepDiveContent> = {};
+  for (const m of snapshot.activeModels.slice(0, 12)) {
+    modelDetailByKey[m.modelKey] = buildGatewayActiveModelDeepDive(m, snapshot, options, 1);
+  }
+
+  const endpointDetailById: Record<string, DeepDiveContent> = {};
+  for (const ep of snapshot.loadBalancer.endpoints) {
+    endpointDetailById[ep.connectionId] = buildLoadBalancerEndpointDeepDive(ep, snapshot, options, 1);
+  }
+
+  const topModelsBarData: ChartDatum[] = snapshot.activeModels.slice(0, 8).map((m, idx) => {
+    const pal = getVibrantGatewayColor(idx);
+    return {
+      id: m.modelKey,
+      label: m.modelId,
+      sublabel: `${m.servingProvider} · ${m.loadSharePct}% share · ${m.avgLatencyMs ?? "—"} ms`,
+      value: m.requests,
+      requests: m.requests,
+      inputTokens: m.inputTokens,
+      outputTokens: m.outputTokens,
+      totalTokens: m.totalTokens,
+      costUsd: m.costUsd,
+      avgLatencyMs: m.avgLatencyMs,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
   if (subsystemId === "load_balancer") {
     const lb = snapshot.loadBalancer;
-    const donutData = lb.endpoints
+    const donutData: ChartDatum[] = lb.endpoints
       .filter((e) => e.requests > 0)
       .map((e, idx) => {
-        const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+        const pal = getVibrantGatewayColor(idx);
         return {
           id: e.connectionId,
           label: `${e.name} (${e.connectionId.slice(0, 8)})`,
-          sublabel: `${e.loadSharePct}% load · ${e.avgLatencyMs ?? "—"} ms`,
+          sublabel: `${e.loadSharePct}% load · ${e.activeModelStats.length} models · ${e.avgLatencyMs ?? "—"} ms`,
           value: e.requests,
           requests: e.requests,
           totalTokens: e.totalTokens,
           costUsd: e.costUsd,
           avgLatencyMs: e.avgLatencyMs,
-          color: pal.hex,
-          gradientTo: pal.to,
-          depthColor: pal.depth,
+          color: e.poolState === "bypassed" ? "#f43f5e" : pal.hex,
+          gradientTo: e.poolState === "bypassed" ? "#fb7185" : pal.to,
+          depthColor: e.poolState === "bypassed" ? "#be123c" : pal.depth,
         };
       });
 
@@ -940,9 +993,19 @@ export function buildGatewaySubsystemDeepDive(
       donut:
         donutData.length > 0
           ? {
-              title: "Live Load Distribution Across Endpoints",
+              title: "Live Load Distribution Across Endpoints (Click Slice to Inspect Hub)",
               centerLabel: "Requests",
               data: donutData,
+              detailById: endpointDetailById,
+            }
+          : undefined,
+      bars:
+        topModelsBarData.length > 0
+          ? {
+              title: "Active Models Load-Balanced Right Now (Click Bar to Inspect Model)",
+              unit: "req",
+              data: topModelsBarData,
+              detailById: modelDetailByKey,
             }
           : undefined,
       itemsTitle: `Endpoint Pool Members (${lb.endpoints.length})`,
@@ -951,7 +1014,10 @@ export function buildGatewaySubsystemDeepDive(
           { label: `Load Share: ${ep.loadSharePct}%`, tone: ep.requests > 0 ? "indigo" : "slate" },
           { label: `Pool Weight: ${ep.weightPct}% (P${ep.priority})`, tone: "cyan" },
           { label: `Circuit: ${ep.circuitState}`, tone: ep.circuitState === "healthy" ? "emerald" : "rose" },
-          ...ep.activeModels.slice(0, 3).map((m) => ({ label: m, tone: "amber" as const })),
+          ...ep.activeModelStats.slice(0, 3).map((m) => ({
+            label: `${m.modelId} (${m.requests})`,
+            tone: "amber" as const,
+          })),
         ];
         return {
           id: `lb-ep-${ep.connectionId}`,
@@ -974,7 +1040,7 @@ export function buildGatewaySubsystemDeepDive(
           ],
           tags,
           errorNote: ep.lastError ? `Bypass Reason: ${ep.lastError}` : null,
-          detail: buildLoadBalancerEndpointDeepDive(ep, snapshot, options),
+          detail: buildLoadBalancerEndpointDeepDive(ep, snapshot, options, 1),
         };
       }),
       actionLabel: "Configure Providers & Priorities",
@@ -984,6 +1050,91 @@ export function buildGatewaySubsystemDeepDive(
 
   if (subsystemId === "circuit_breakers") {
     const cb = snapshot.circuitBreaker;
+    const cbDonut: ChartDatum[] = [
+      ...(cb.healthyCircuits > 0
+        ? [
+            {
+              id: "cb-healthy",
+              label: "Healthy Circuits",
+              sublabel: "Closed & serving live load",
+              value: cb.healthyCircuits,
+              color: "#10b981",
+              gradientTo: "#34d399",
+              depthColor: "#047857",
+            },
+          ]
+        : []),
+      ...(cb.degradedCircuits > 0
+        ? [
+            {
+              id: "cb-degraded",
+              label: "Degraded Circuits",
+              sublabel: "Elevated error rate",
+              value: cb.degradedCircuits,
+              color: "#f59e0b",
+              gradientTo: "#fbbf24",
+              depthColor: "#b45309",
+            },
+          ]
+        : []),
+      ...(cb.openCircuits > 0
+        ? [
+            {
+              id: "cb-open",
+              label: "Open Circuits",
+              sublabel: "Tripped — cooling down",
+              value: cb.openCircuits,
+              color: "#f43f5e",
+              gradientTo: "#fb7185",
+              depthColor: "#be123c",
+            },
+          ]
+        : []),
+      ...(cb.halfOpenCircuits > 0
+        ? [
+            {
+              id: "cb-half-open",
+              label: "Half-Open Probes",
+              sublabel: "Testing recovery",
+              value: cb.halfOpenCircuits,
+              color: "#06b6d4",
+              gradientTo: "#22d3ee",
+              depthColor: "#0e7490",
+            },
+          ]
+        : []),
+      ...(cb.bypassedEndpointsCount > 0
+        ? [
+            {
+              id: "cb-bypassed",
+              label: "Bypassed Unhealthy Hubs",
+              sublabel: "Excluded from LB pool",
+              value: cb.bypassedEndpointsCount,
+              color: "#7c3aed",
+              gradientTo: "#a78bfa",
+              depthColor: "#5b21b6",
+            },
+          ]
+        : []),
+    ];
+
+    const cbBars: ChartDatum[] =
+      cb.snapshots.length > 0
+        ? cb.snapshots.slice(0, 8).map((c, idx) => {
+            const pal = getVibrantGatewayColor(idx);
+            return {
+              id: `${c.servingProvider}/${c.modelId}`,
+              label: c.modelId,
+              sublabel: `${c.servingProvider} · ${c.state} · err ${(c.errorRate * 100).toFixed(0)}%`,
+              value: Math.max(1, c.totalRequests),
+              avgLatencyMs: c.avgLatencyMs ?? null,
+              color: c.state === "open" ? "#f43f5e" : c.state === "degraded" ? "#f59e0b" : pal.hex,
+              gradientTo: c.state === "open" ? "#fb7185" : c.state === "degraded" ? "#fbbf24" : pal.to,
+              depthColor: c.state === "open" ? "#be123c" : c.state === "degraded" ? "#b45309" : pal.depth,
+            };
+          })
+        : topModelsBarData;
+
     const cbItems: DeepDiveItem[] = [
       ...cb.snapshots.map((c) => ({
         id: `cb-${c.connectionId}-${c.modelId}`,
@@ -1007,7 +1158,7 @@ export function buildGatewaySubsystemDeepDive(
           badge: "bypassed",
           badgeTone: "rose" as const,
           errorNote: e.lastError ?? "Unhealthy endpoint",
-          onClick: onNavigate ? () => onNavigate("providers") : undefined,
+          detail: buildLoadBalancerEndpointDeepDive(e, snapshot, options, 1),
         })),
     ];
 
@@ -1016,7 +1167,7 @@ export function buildGatewaySubsystemDeepDive(
       title: `Circuit Breakers & Auto-Failover (${cb.totalTrackedCircuits} tracked)`,
       subtitle:
         "Sliding-window circuit breakers monitor every (connection, model) pair in real time, opening after 3 consecutive upstream errors and probing half-open recovery after 30s cooldown.",
-      accentColor: cb.openCircuits > 0 || cb.bypassedEndpointsCount > 0 ? "#dc2626" : "#10b981",
+      accentColor: cb.openCircuits > 0 || cb.bypassedEndpointsCount > 0 ? "#f43f5e" : "#10b981",
       kpis: [
         {
           label: "Healthy / Open",
@@ -1035,6 +1186,26 @@ export function buildGatewaySubsystemDeepDive(
           onClick: onNavigate ? () => onNavigate("providers") : undefined,
         },
       ],
+      donut:
+        cbDonut.length > 0
+          ? {
+              title: "Circuit Breaker & Hub Health Distribution",
+              centerLabel: "Circuits",
+              data: cbDonut,
+            }
+          : undefined,
+      bars:
+        cbBars.length > 0
+          ? {
+              title:
+                cb.snapshots.length > 0
+                  ? "Tracked Model Circuits (Window Samples)"
+                  : "Active Models Protected by Failover",
+              unit: cb.snapshots.length > 0 ? "samples" : "req",
+              data: cbBars,
+              detailById: modelDetailByKey,
+            }
+          : undefined,
       itemsTitle: `Active Circuit States & Bypassed Endpoints (${cbItems.length})`,
       items: cbItems,
       actionLabel: "Open Observability & Circuits",
@@ -1044,11 +1215,12 @@ export function buildGatewaySubsystemDeepDive(
 
   if (subsystemId === "routing_engine") {
     const rt = snapshot.routingEngine;
-    const stratDonut = Object.entries(rt.strategyCounts).map(([strat, count], idx) => {
-      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+    const stratDonut: ChartDatum[] = Object.entries(rt.strategyCounts).map(([strat, count], idx) => {
+      const pal = getVibrantGatewayColor(idx);
       return {
         id: strat,
         label: strat.replace(/_/g, " "),
+        sublabel: `${snapshot.totalRequests > 0 ? Math.round((count / snapshot.totalRequests) * 100) : 0}% of decisions`,
         value: count,
         requests: count,
         color: pal.hex,
@@ -1057,12 +1229,31 @@ export function buildGatewaySubsystemDeepDive(
       };
     });
 
+    const autoRoutedBars: ChartDatum[] = snapshot.activeModels
+      .slice(0, 8)
+      .map((m, idx) => {
+        const pal = getVibrantGatewayColor(idx);
+        return {
+          id: m.modelKey,
+          label: m.modelId,
+          sublabel: `${m.autoCount} auto · ${m.directCount} direct · ${formatUsdCost(m.costUsd)}`,
+          value: m.requests,
+          requests: m.requests,
+          totalTokens: m.totalTokens,
+          costUsd: m.costUsd,
+          avgLatencyMs: m.avgLatencyMs,
+          color: pal.hex,
+          gradientTo: pal.to,
+          depthColor: pal.depth,
+        };
+      });
+
     return {
       eyebrow: "AI Gateway Engine · Intelligent Routing",
       title: `Routing & Policy Engine (${rt.autoSharePct}% Auto)`,
       subtitle:
         "Zero-LLM intent classification, policy allowlist filtering, multi-factor candidate scoring, and Privacy Lock enforcement.",
-      accentColor: "#eab308",
+      accentColor: "#f59e0b",
       kpis: [
         { label: "Auto / Direct", value: `${rt.autoCount} / ${rt.directCount}`, hint: `${rt.autoSharePct}% intelligent auto` },
         { label: "Avg Candidates", value: String(rt.avgCandidatesScored), hint: `${rt.totalExcludedByPolicy} policy-excluded` },
@@ -1074,6 +1265,15 @@ export function buildGatewaySubsystemDeepDive(
               title: "Routing Strategy Distribution",
               centerLabel: "Decisions",
               data: stratDonut,
+            }
+          : undefined,
+      bars:
+        autoRoutedBars.length > 0
+          ? {
+              title: "Models Chosen by Intelligent Router (Click Bar for Deep Dive)",
+              unit: "req",
+              data: autoRoutedBars,
+              detailById: modelDetailByKey,
             }
           : undefined,
       itemsTitle: "Recent Routing Decisions (Click to Inspect Trace)",
@@ -1093,8 +1293,8 @@ export function buildGatewaySubsystemDeepDive(
 
   if (subsystemId === "protocol_translation") {
     const pt = snapshot.protocolTranslation;
-    const epDonut = pt.endpointBreakdown.map((ep, idx) => {
-      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+    const epDonut: ChartDatum[] = pt.endpointBreakdown.map((ep, idx) => {
+      const pal = getVibrantGatewayColor(idx);
       return {
         id: ep.endpoint,
         label: ep.endpoint,
@@ -1107,12 +1307,34 @@ export function buildGatewaySubsystemDeepDive(
       };
     });
 
+    const tokenBars: ChartDatum[] = [...snapshot.activeModels]
+      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .slice(0, 8)
+      .map((m, idx) => {
+        const pal = getVibrantGatewayColor(idx);
+        return {
+          id: m.modelKey,
+          label: m.modelId,
+          sublabel: `${m.gatewayEndpoints.join(", ")} · ${m.inputTokens} in / ${m.outputTokens} out`,
+          value: Math.max(0, m.totalTokens),
+          requests: m.requests,
+          inputTokens: m.inputTokens,
+          outputTokens: m.outputTokens,
+          totalTokens: m.totalTokens,
+          costUsd: m.costUsd,
+          avgLatencyMs: m.avgLatencyMs,
+          color: pal.hex,
+          gradientTo: pal.to,
+          depthColor: pal.depth,
+        };
+      });
+
     return {
       eyebrow: "AI Gateway Engine · Unified API Translator",
       title: `Protocol Normalization & Endpoint Mix (${snapshot.totalRequests} calls)`,
       subtitle:
         "Normalizes OpenAI Chat Completions, OpenAI Responses API, Embeddings, Anthropic Messages, and Gemini Native schemas + automatically adapts max_tokens → max_completion_tokens for GPT-5/GPT-6/o-series models.",
-      accentColor: "#0284c7",
+      accentColor: "#06b6d4",
       kpis: [
         { label: "Chat / Responses", value: `${pt.chatCount} / ${pt.responsesCount}`, hint: `${pt.embeddingsCount} embeddings` },
         { label: "Streaming / Sync", value: `${pt.streamingCount} / ${pt.syncCount}`, hint: "SSE vs JSON responses" },
@@ -1124,6 +1346,15 @@ export function buildGatewaySubsystemDeepDive(
               title: "Gateway Endpoint Distribution",
               centerLabel: "Calls",
               data: epDonut,
+            }
+          : undefined,
+      bars:
+        tokenBars.length > 0
+          ? {
+              title: "Translated Token Volume by Model",
+              unit: "tok",
+              data: tokenBars,
+              detailById: modelDetailByKey,
             }
           : undefined,
       itemsTitle: "Recent Translated Executions",
@@ -1143,6 +1374,48 @@ export function buildGatewaySubsystemDeepDive(
 
   if (subsystemId === "guardrails") {
     const gr = snapshot.guardrails;
+    const authDonut: ChartDatum[] = [
+      ...(gr.apiKeyAuthCount > 0
+        ? [
+            {
+              id: "auth-virtual-key",
+              label: "Virtual API Keys (rllm_live_*)",
+              sublabel: `${gr.activeVirtualKeysCount} active key(s)`,
+              value: gr.apiKeyAuthCount,
+              color: "#10b981",
+              gradientTo: "#34d399",
+              depthColor: "#047857",
+            },
+          ]
+        : []),
+      ...(gr.firebaseAuthCount > 0
+        ? [
+            {
+              id: "auth-firebase-web",
+              label: "Web Console (Firebase JWT)",
+              sublabel: "Authenticated console sessions",
+              value: gr.firebaseAuthCount,
+              color: "#2563eb",
+              gradientTo: "#60a5fa",
+              depthColor: "#1d4ed8",
+            },
+          ]
+        : []),
+      ...(gr.rateLimitedOrBlockedCount > 0
+        ? [
+            {
+              id: "auth-blocked",
+              label: "Blocked / Auth-Failed",
+              sublabel: "Enforced by guardrails",
+              value: gr.rateLimitedOrBlockedCount,
+              color: "#f43f5e",
+              gradientTo: "#fb7185",
+              depthColor: "#be123c",
+            },
+          ]
+        : []),
+    ];
+
     return {
       eyebrow: "AI Gateway Engine · Auth, Rate Limits & Budgets",
       title: `Access Control & Guardrails (${gr.activeVirtualKeysCount} active keys)`,
@@ -1167,6 +1440,23 @@ export function buildGatewaySubsystemDeepDive(
           hint: gr.budgetUtilizationPct != null ? `${gr.budgetUtilizationPct}% utilized` : "Configure in Billing",
         },
       ],
+      donut:
+        authDonut.length > 0
+          ? {
+              title: "Ingress Authentication & Guardrail Enforcement",
+              centerLabel: "Calls",
+              data: authDonut,
+            }
+          : undefined,
+      bars:
+        topModelsBarData.length > 0
+          ? {
+              title: "Governed Active Models by Authorized Calls",
+              unit: "req",
+              data: topModelsBarData,
+              detailById: modelDetailByKey,
+            }
+          : undefined,
       itemsTitle: "Recent Authenticated Gateway Calls",
       items: snapshot.recentActions.map((a) => ({
         id: `gr-act-${a.requestId}`,
@@ -1184,12 +1474,110 @@ export function buildGatewaySubsystemDeepDive(
 
   // semantic_cache
   const sc = snapshot.semanticCache;
+  let fastCount = 0;
+  let modCount = 0;
+  let slowCount = 0;
+  for (const a of snapshot.recentActions) {
+    if (a.latencyMs < 800) fastCount += 1;
+    else if (a.latencyMs < 2000) modCount += 1;
+    else slowCount += 1;
+  }
+  const cacheOrSpeedDonut: ChartDatum[] =
+    sc.cacheHits + sc.cacheMisses > 0
+      ? [
+          ...(sc.cacheHits > 0
+            ? [
+                {
+                  id: "cache-hits",
+                  label: "Semantic Cache Hits",
+                  sublabel: "Zero upstream LLM spend",
+                  value: sc.cacheHits,
+                  color: "#10b981",
+                  gradientTo: "#34d399",
+                  depthColor: "#047857",
+                },
+              ]
+            : []),
+          ...(sc.cacheMisses > 0
+            ? [
+                {
+                  id: "cache-misses",
+                  label: "Cache Misses (Live Routed)",
+                  sublabel: "Forwarded to Load Balancer",
+                  value: sc.cacheMisses,
+                  color: "#7c3aed",
+                  gradientTo: "#a78bfa",
+                  depthColor: "#5b21b6",
+                },
+              ]
+            : []),
+        ]
+      : [
+          ...(fastCount > 0
+            ? [
+                {
+                  id: "speed-fast",
+                  label: "Fast (<800 ms)",
+                  value: fastCount,
+                  color: "#10b981",
+                  gradientTo: "#34d399",
+                  depthColor: "#047857",
+                },
+              ]
+            : []),
+          ...(modCount > 0
+            ? [
+                {
+                  id: "speed-mod",
+                  label: "Moderate (800–2000 ms)",
+                  value: modCount,
+                  color: "#f59e0b",
+                  gradientTo: "#fbbf24",
+                  depthColor: "#b45309",
+                },
+              ]
+            : []),
+          ...(slowCount > 0
+            ? [
+                {
+                  id: "speed-slow",
+                  label: "Slow (>2000 ms)",
+                  value: slowCount,
+                  color: "#f43f5e",
+                  gradientTo: "#fb7185",
+                  depthColor: "#be123c",
+                },
+              ]
+            : []),
+        ];
+
+  const latencyBars: ChartDatum[] = [...snapshot.activeModels]
+    .filter((m) => m.avgLatencyMs != null)
+    .sort((a, b) => (a.avgLatencyMs ?? 0) - (b.avgLatencyMs ?? 0))
+    .slice(0, 8)
+    .map((m, idx) => {
+      const pal = getVibrantGatewayColor(idx);
+      return {
+        id: m.modelKey,
+        label: m.modelId,
+        sublabel: `${m.servingProvider} · ${m.requests} req`,
+        value: m.avgLatencyMs ?? 0,
+        requests: m.requests,
+        avgLatencyMs: m.avgLatencyMs,
+        totalTokens: m.totalTokens,
+        costUsd: m.costUsd,
+        color: pal.hex,
+        gradientTo: pal.to,
+        depthColor: pal.depth,
+      };
+    });
+
   return {
     eyebrow: "AI Gateway Engine · Semantic Cache & Speed",
     title: `Semantic Cache (${sc.entriesCount} entries · ${sc.hitRatePct != null ? `${sc.hitRatePct}% hit rate` : "Standby"})`,
     subtitle:
       "Firestore Vector-backed semantic caching serving matching tenant prompts without redundant upstream LLM spend.",
-    accentColor: "#8b5cf6",
+    accentColor: "#7c3aed",
     kpis: [
       { label: "Cached Entries", value: String(sc.entriesCount), hint: "Tenant-isolated vectors" },
       { label: "Hits / Misses", value: `${sc.cacheHits} / ${sc.cacheMisses}`, hint: sc.hitRatePct != null ? `${sc.hitRatePct}% hit rate` : "Awaiting lookups" },
@@ -1202,6 +1590,26 @@ export function buildGatewaySubsystemDeepDive(
         hint: "Gateway response times",
       },
     ],
+    donut:
+      cacheOrSpeedDonut.length > 0
+        ? {
+            title:
+              sc.cacheHits + sc.cacheMisses > 0
+                ? "Semantic Cache Hit vs Miss Ratio"
+                : "Recent Gateway Response Speed Tiers",
+            centerLabel: sc.cacheHits + sc.cacheMisses > 0 ? "Lookups" : "Calls",
+            data: cacheOrSpeedDonut,
+          }
+        : undefined,
+    bars:
+      latencyBars.length > 0
+        ? {
+            title: "Average Latency by Active Model (Fastest First)",
+            unit: "ms",
+            data: latencyBars,
+            detailById: modelDetailByKey,
+          }
+        : undefined,
     itemsTitle: "Recent Gateway Executions",
     items: snapshot.recentActions.map((a) => ({
       id: `sc-act-${a.requestId}`,
@@ -1226,7 +1634,8 @@ export function buildLoadBalancerEndpointDeepDive(
   options: {
     onInspectRequestId?: (requestId: string) => void;
     onNavigate?: (sectionId: string) => void;
-  } = {}
+  } = {},
+  depth = 0
 ): DeepDiveContent {
   const { onInspectRequestId, onNavigate } = options;
   const endpointCircuits = snapshot.circuitBreaker.snapshots.filter(
@@ -1237,6 +1646,54 @@ export function buildLoadBalancerEndpointDeepDive(
       a.loadBalancerTarget.includes(ep.connectionId.slice(0, 10)) ||
       (ep.poolState === "serving" && a.modelKey.startsWith(`${ep.servingProvider}/`))
   );
+
+  const modelDetailByKey: Record<string, DeepDiveContent> = {};
+  if (depth < 1) {
+    for (const ms of ep.activeModelStats.slice(0, 10)) {
+      const fullModel = snapshot.activeModels.find((m) => m.modelKey === ms.modelKey);
+      if (fullModel) {
+        modelDetailByKey[ms.modelKey] = buildGatewayActiveModelDeepDive(
+          fullModel,
+          snapshot,
+          options,
+          depth + 1
+        );
+      }
+    }
+  }
+
+  const epModelDonut: ChartDatum[] = ep.activeModelStats.slice(0, 8).map((ms, idx) => {
+    const pal = getVibrantGatewayColor(idx);
+    return {
+      id: ms.modelKey,
+      label: ms.modelId,
+      sublabel: `${ms.sharePct}% of hub · ${ms.avgLatencyMs ?? "—"} ms`,
+      value: ms.requests,
+      requests: ms.requests,
+      avgLatencyMs: ms.avgLatencyMs,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  const epLatencyBars: ChartDatum[] = ep.activeModelStats
+    .filter((ms) => ms.avgLatencyMs != null)
+    .slice(0, 8)
+    .map((ms, idx) => {
+      const pal = getVibrantGatewayColor(idx);
+      return {
+        id: ms.modelKey,
+        label: ms.modelId,
+        sublabel: `${ms.requests} req (${ms.sharePct}%)`,
+        value: ms.avgLatencyMs ?? 0,
+        requests: ms.requests,
+        avgLatencyMs: ms.avgLatencyMs,
+        color: pal.hex,
+        gradientTo: pal.to,
+        depthColor: pal.depth,
+      };
+    });
 
   const items: DeepDiveItem[] = [
     ...endpointCircuits.map((c) => ({
@@ -1278,7 +1735,7 @@ export function buildLoadBalancerEndpointDeepDive(
     eyebrow: `Load Balancer Endpoint · ${ep.servingProvider.toUpperCase()}`,
     title: `${ep.name} (${ep.poolState.toUpperCase()})`,
     subtitle: `${ep.baseUrl} · Connection ${ep.connectionId}${ep.maskedKey ? ` · Key ${ep.maskedKey}` : ""} · Priority P${ep.priority} · Pool Weight ${ep.weightPct}%`,
-    accentColor: ep.poolState === "bypassed" ? "#dc2626" : ep.color,
+    accentColor: ep.poolState === "bypassed" ? "#f43f5e" : ep.color,
     kpis: [
       {
         label: "Load Share",
@@ -1299,6 +1756,24 @@ export function buildLoadBalancerEndpointDeepDive(
         hint: `${ep.totalTokens.toLocaleString()} tok · ${formatUsdCost(ep.costUsd)}`,
       },
     ],
+    donut:
+      epModelDonut.length > 0
+        ? {
+            title: "Models Served on This Load Balancer Hub",
+            centerLabel: "Calls",
+            data: epModelDonut,
+            detailById: depth < 1 ? modelDetailByKey : undefined,
+          }
+        : undefined,
+    bars:
+      epLatencyBars.length > 0
+        ? {
+            title: "Average Latency by Model on This Hub",
+            unit: "ms",
+            data: epLatencyBars,
+            detailById: depth < 1 ? modelDetailByKey : undefined,
+          }
+        : undefined,
     itemsTitle:
       ep.activeModels.length > 0
         ? `Circuits & Routed Calls · Active Models: ${ep.activeModels.slice(0, 4).join(", ")}`
@@ -1318,13 +1793,20 @@ export function buildGatewayActiveModelDeepDive(
   options: {
     onInspectRequestId?: (requestId: string) => void;
     onNavigate?: (sectionId: string) => void;
-  } = {}
+  } = {},
+  depth = 0
 ): DeepDiveContent {
   const { onInspectRequestId, onNavigate } = options;
 
   const modelActions = snapshot.recentActions.filter((a) => a.modelKey === model.modelKey);
+  const endpointDetailById: Record<string, DeepDiveContent> = {};
   const endpointItems: DeepDiveItem[] = model.loadBalancerTargets.map((t) => {
     const ep = snapshot.loadBalancer.endpoints.find((e) => e.connectionId === t.connectionId);
+    const epDetail =
+      ep && depth < 1
+        ? buildLoadBalancerEndpointDeepDive(ep, snapshot, options, depth + 1)
+        : undefined;
+    if (epDetail) endpointDetailById[t.connectionId] = epDetail;
     return {
       id: `mod-lb-${model.modelKey}-${t.connectionId}`,
       title: `Load Balancer Hub · ${t.name} (${t.connectionId.slice(0, 12)})`,
@@ -1339,7 +1821,7 @@ export function buildGatewayActiveModelDeepDive(
             ? "rose"
             : "amber",
       metric: `${Math.round((t.requests / Math.max(1, model.requests)) * 100)}%`,
-      detail: ep ? buildLoadBalancerEndpointDeepDive(ep, snapshot, options) : undefined,
+      detail: epDetail,
     };
   });
 
@@ -1353,14 +1835,28 @@ export function buildGatewayActiveModelDeepDive(
     onClick: onInspectRequestId ? () => onInspectRequestId(a.requestId) : undefined,
   }));
 
-  const lbDonut = model.loadBalancerTargets.map((t, idx) => {
-    const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+  const lbDonut: ChartDatum[] = model.loadBalancerTargets.map((t, idx) => {
+    const pal = getVibrantGatewayColor(idx);
     return {
       id: t.connectionId,
       label: `${t.name} (${t.connectionId.slice(0, 8)})`,
       sublabel: `${t.requests} req · ${t.poolState}`,
       value: t.requests,
       requests: t.requests,
+      color: t.poolState === "bypassed" ? "#f43f5e" : pal.hex,
+      gradientTo: t.poolState === "bypassed" ? "#fb7185" : pal.to,
+      depthColor: t.poolState === "bypassed" ? "#be123c" : pal.depth,
+    };
+  });
+
+  const sourceAppBars: ChartDatum[] = model.sourceApps.map((a, idx) => {
+    const pal = getVibrantGatewayColor(idx + 1);
+    return {
+      id: `app-${a.name}`,
+      label: a.name,
+      sublabel: `${Math.round((a.requests / Math.max(1, model.requests)) * 100)}% of model traffic`,
+      value: a.requests,
+      requests: a.requests,
       color: pal.hex,
       gradientTo: pal.to,
       depthColor: pal.depth,
@@ -1395,6 +1891,15 @@ export function buildGatewayActiveModelDeepDive(
             title: "Load Balancer Endpoint Distribution for This Model",
             centerLabel: "Calls",
             data: lbDonut,
+            detailById: depth < 1 ? endpointDetailById : undefined,
+          }
+        : undefined,
+    bars:
+      sourceAppBars.length > 0
+        ? {
+            title: "Connected Applications & Sources Using This Model",
+            unit: "req",
+            data: sourceAppBars,
           }
         : undefined,
     itemsTitle: `Load Balancer Targets & Live Executions (${endpointItems.length} hub${endpointItems.length === 1 ? "" : "s"}, ${actionItems.length} recent calls)`,

@@ -6,11 +6,13 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
   CheckCircle2,
   Cpu,
   Database,
   GitFork,
   Layers,
+  PieChart,
   Scale,
   Server,
   ShieldCheck,
@@ -18,12 +20,17 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  InteractiveBarChart,
+  InteractiveDonutChart,
+} from "@/components/charts/TelemetryCharts";
+import {
   GatewayActiveModelMetric,
   GatewayOperationsSnapshot,
   GatewaySubsystemId,
   LoadBalancerEndpointMetric,
+  getVibrantGatewayColor,
 } from "@/lib/gateway-operations";
-import { formatUsdCost } from "@/lib/live-telemetry";
+import { ChartDatum, formatUsdCost } from "@/lib/live-telemetry";
 
 interface GatewayOperationsPanelProps {
   snapshot: GatewayOperationsSnapshot;
@@ -84,11 +91,323 @@ export function GatewayOperationsPanel({
   const { loadBalancer: lb, circuitBreaker: cb, routingEngine: rt, protocolTranslation: pt, guardrails: gr, semanticCache: sc } =
     snapshot;
   const [modelFilter, setModelFilter] = useState<"all" | "auto" | "direct" | "embeddings">("all");
+  const [pieLens, setPieLens] = useState<"endpoints" | "models" | "routing" | "apis">("models");
+  const [barLens, setBarLens] = useState<"model_load" | "model_latency" | "model_tokens" | "lb_hubs">(
+    "model_load"
+  );
 
   const activeModelByKey = useMemo(
     () => new Map(snapshot.activeModels.map((m) => [m.modelKey, m])),
     [snapshot.activeModels]
   );
+
+  const endpointById = useMemo(
+    () => new Map(lb.endpoints.map((ep) => [ep.connectionId, ep])),
+    [lb.endpoints]
+  );
+
+  // Live Interactive Pie / Donut Chart Dataset (4 Real-Time Lenses)
+  const pieChartConfig = useMemo((): {
+    title: string;
+    centerLabel: string;
+    data: ChartDatum[];
+    onClick: (item: ChartDatum) => void;
+  } => {
+    if (pieLens === "endpoints") {
+      const data: ChartDatum[] = lb.endpoints
+        .filter((e) => e.requests > 0 || lb.endpoints.length <= 4)
+        .map((e, idx) => {
+          const pal = getVibrantGatewayColor(idx);
+          const isByp = e.poolState === "bypassed";
+          return {
+            id: e.connectionId,
+            label: `${e.name} (${e.connectionId.slice(0, 8)})`,
+            sublabel: `${e.poolState.toUpperCase()} · ${e.activeModelStats.length} models · P${e.priority}`,
+            value: e.requests,
+            requests: e.requests,
+            totalTokens: e.totalTokens,
+            costUsd: e.costUsd,
+            avgLatencyMs: e.avgLatencyMs,
+            color: isByp ? "#f43f5e" : pal.hex,
+            gradientTo: isByp ? "#fb7185" : pal.to,
+            depthColor: isByp ? "#be123c" : pal.depth,
+          };
+        })
+        .filter((d) => d.value > 0);
+      return {
+        title: "Load Balancer Endpoint Share",
+        centerLabel: "Routed",
+        data,
+        onClick: (item) => {
+          const ep = endpointById.get(item.id);
+          if (ep && onInspectEndpoint) onInspectEndpoint(ep);
+          else onInspectSubsystem("load_balancer");
+        },
+      };
+    }
+
+    if (pieLens === "routing") {
+      const entries = Object.entries(rt.strategyCounts);
+      const data: ChartDatum[] =
+        entries.length > 0
+          ? entries.map(([strat, count], idx) => {
+              const pal = getVibrantGatewayColor(idx);
+              return {
+                id: strat,
+                label: strat.replace(/_/g, " ").toUpperCase(),
+                sublabel: `${count} routed decision${count === 1 ? "" : "s"}`,
+                value: count,
+                requests: count,
+                color: pal.hex,
+                gradientTo: pal.to,
+                depthColor: pal.depth,
+              };
+            })
+          : [
+              ...(rt.autoCount > 0
+                ? [
+                    {
+                      id: "auto",
+                      label: "Auto Intelligent Mode",
+                      value: rt.autoCount,
+                      color: "#f59e0b",
+                      gradientTo: "#fbbf24",
+                      depthColor: "#b45309",
+                    },
+                  ]
+                : []),
+              ...(rt.directCount > 0
+                ? [
+                    {
+                      id: "direct",
+                      label: "Direct Model Mode",
+                      value: rt.directCount,
+                      color: "#2563eb",
+                      gradientTo: "#60a5fa",
+                      depthColor: "#1d4ed8",
+                    },
+                  ]
+                : []),
+            ];
+      return {
+        title: "Intelligent Routing Strategy Mix",
+        centerLabel: "Decisions",
+        data,
+        onClick: () => onInspectSubsystem("routing_engine"),
+      };
+    }
+
+    if (pieLens === "apis") {
+      const data: ChartDatum[] = pt.endpointBreakdown.map((ep, idx) => {
+        const pal = getVibrantGatewayColor(idx);
+        return {
+          id: ep.endpoint,
+          label: ep.endpoint,
+          sublabel: `${ep.pct}% of gateway calls`,
+          value: ep.count,
+          requests: ep.count,
+          color: pal.hex,
+          gradientTo: pal.to,
+          depthColor: pal.depth,
+        };
+      });
+      return {
+        title: "Unified Gateway API Traffic Split",
+        centerLabel: "API Calls",
+        data,
+        onClick: () => onInspectSubsystem("protocol_translation"),
+      };
+    }
+
+    // Default: "models" — Live Active Models Share
+    const data: ChartDatum[] = snapshot.activeModels.slice(0, 8).map((m, idx) => {
+      const pal = getVibrantGatewayColor(idx);
+      return {
+        id: m.modelKey,
+        label: m.modelId,
+        sublabel: `${m.servingProvider} · ${m.routingMode.toUpperCase()} · ${formatUsdCost(m.costUsd)}`,
+        value: m.requests,
+        requests: m.requests,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        totalTokens: m.totalTokens,
+        costUsd: m.costUsd,
+        avgLatencyMs: m.avgLatencyMs,
+        color: pal.hex,
+        gradientTo: pal.to,
+        depthColor: pal.depth,
+      };
+    });
+    return {
+      title: "Real-Time Active Models Share",
+      centerLabel: "Calls",
+      data,
+      onClick: (item) => {
+        const mod = activeModelByKey.get(item.id);
+        if (mod && onInspectModel) onInspectModel(mod);
+        else onInspectSubsystem("load_balancer");
+      },
+    };
+  }, [
+    pieLens,
+    lb.endpoints,
+    rt.strategyCounts,
+    rt.autoCount,
+    rt.directCount,
+    pt.endpointBreakdown,
+    snapshot.activeModels,
+    endpointById,
+    activeModelByKey,
+    onInspectEndpoint,
+    onInspectModel,
+    onInspectSubsystem,
+  ]);
+
+  // Live Interactive 3D Bar Chart Dataset (4 Real-Time Lenses)
+  const barChartConfig = useMemo((): {
+    title: string;
+    unit: string;
+    data: ChartDatum[];
+    onClick: (item: ChartDatum) => void;
+  } => {
+    if (barLens === "lb_hubs") {
+      const data: ChartDatum[] = lb.endpoints.map((ep, idx) => {
+        const pal = getVibrantGatewayColor(idx);
+        const isByp = ep.poolState === "bypassed";
+        return {
+          id: ep.connectionId,
+          label: `${ep.name} (${ep.connectionId.slice(0, 8)})`,
+          sublabel: `${ep.poolState.toUpperCase()} · ${ep.activeModelStats.length} models · weight ${ep.weightPct}%`,
+          value: ep.requests,
+          requests: ep.requests,
+          totalTokens: ep.totalTokens,
+          costUsd: ep.costUsd,
+          avgLatencyMs: ep.avgLatencyMs,
+          color: isByp ? "#f43f5e" : pal.hex,
+          gradientTo: isByp ? "#fb7185" : pal.to,
+          depthColor: isByp ? "#be123c" : pal.depth,
+        };
+      });
+      return {
+        title: "Load Balancer Hubs — Routed Volume",
+        unit: "req",
+        data,
+        onClick: (item) => {
+          const ep = endpointById.get(item.id);
+          if (ep && onInspectEndpoint) onInspectEndpoint(ep);
+          else onInspectSubsystem("load_balancer");
+        },
+      };
+    }
+
+    if (barLens === "model_latency") {
+      const data: ChartDatum[] = [...snapshot.activeModels]
+        .filter((m) => m.avgLatencyMs != null)
+        .sort((a, b) => (b.avgLatencyMs ?? 0) - (a.avgLatencyMs ?? 0))
+        .slice(0, 8)
+        .map((m, idx) => {
+          const pal = getVibrantGatewayColor(idx);
+          return {
+            id: m.modelKey,
+            label: m.modelId,
+            sublabel: `${m.servingProvider} · ${m.requests} req · ${m.successRatePct}% ok`,
+            value: m.avgLatencyMs ?? 0,
+            requests: m.requests,
+            inputTokens: m.inputTokens,
+            outputTokens: m.outputTokens,
+            totalTokens: m.totalTokens,
+            costUsd: m.costUsd,
+            avgLatencyMs: m.avgLatencyMs,
+            color: pal.hex,
+            gradientTo: pal.to,
+            depthColor: pal.depth,
+          };
+        });
+      return {
+        title: "Active Model Latency Comparison",
+        unit: "ms",
+        data,
+        onClick: (item) => {
+          const mod = activeModelByKey.get(item.id);
+          if (mod && onInspectModel) onInspectModel(mod);
+          else onInspectSubsystem("load_balancer");
+        },
+      };
+    }
+
+    if (barLens === "model_tokens") {
+      const data: ChartDatum[] = [...snapshot.activeModels]
+        .sort((a, b) => b.totalTokens - a.totalTokens)
+        .slice(0, 8)
+        .map((m, idx) => {
+          const pal = getVibrantGatewayColor(idx);
+          return {
+            id: m.modelKey,
+            label: m.modelId,
+            sublabel: `${m.inputTokens.toLocaleString()} in / ${m.outputTokens.toLocaleString()} out · ${formatUsdCost(m.costUsd)}`,
+            value: m.totalTokens,
+            requests: m.requests,
+            inputTokens: m.inputTokens,
+            outputTokens: m.outputTokens,
+            totalTokens: m.totalTokens,
+            costUsd: m.costUsd,
+            avgLatencyMs: m.avgLatencyMs,
+            color: pal.hex,
+            gradientTo: pal.to,
+            depthColor: pal.depth,
+          };
+        });
+      return {
+        title: "Active Model Token Consumption",
+        unit: "tok",
+        data,
+        onClick: (item) => {
+          const mod = activeModelByKey.get(item.id);
+          if (mod && onInspectModel) onInspectModel(mod);
+          else onInspectSubsystem("protocol_translation");
+        },
+      };
+    }
+
+    // Default: "model_load"
+    const data: ChartDatum[] = snapshot.activeModels.slice(0, 8).map((m, idx) => {
+      const pal = getVibrantGatewayColor(idx);
+      return {
+        id: m.modelKey,
+        label: m.modelId,
+        sublabel: `${m.servingProvider} · ${m.loadSharePct}% share · ${m.routingMode.toUpperCase()} · ${formatUsdCost(m.costUsd)}`,
+        value: m.requests,
+        requests: m.requests,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        totalTokens: m.totalTokens,
+        costUsd: m.costUsd,
+        avgLatencyMs: m.avgLatencyMs,
+        color: pal.hex,
+        gradientTo: pal.to,
+        depthColor: pal.depth,
+      };
+    });
+    return {
+      title: "Load-Balanced Models — Request Volume",
+      unit: "req",
+      data,
+      onClick: (item) => {
+        const mod = activeModelByKey.get(item.id);
+        if (mod && onInspectModel) onInspectModel(mod);
+        else onInspectSubsystem("load_balancer");
+      },
+    };
+  }, [
+    barLens,
+    lb.endpoints,
+    snapshot.activeModels,
+    endpointById,
+    activeModelByKey,
+    onInspectEndpoint,
+    onInspectModel,
+    onInspectSubsystem,
+  ]);
 
   const filteredActiveModels = useMemo(() => {
     if (modelFilter === "all") return snapshot.activeModels;
@@ -291,6 +610,100 @@ export function GatewayOperationsPanel({
             </button>
           );
         })}
+      </div>
+
+      {/* Live Colorful Pie & Bar Visual Telemetry Deck ("Inside the Load Balancers & Gateways") */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Left: Colorful Interactive 3D Pie / Donut Chart */}
+        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+                <PieChart className="w-4 h-4 text-violet-600 dark:text-cyan-400" />
+                {pieChartConfig.title}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Real-time proportional share — hover for details or click any slice to deep dive.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[11px] font-mono">
+              {(
+                [
+                  { id: "models", label: "Models" },
+                  { id: "endpoints", label: "LB Hubs" },
+                  { id: "routing", label: "Routing" },
+                  { id: "apis", label: "APIs" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPieLens(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg transition font-semibold ${
+                    pieLens === tab.id
+                      ? "keep-white bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-sm"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <InteractiveDonutChart
+            data={pieChartConfig.data}
+            centerLabel={pieChartConfig.centerLabel}
+            size={212}
+            emptyText="Live pie metrics will populate automatically as requests route through the gateway."
+            onSliceClick={pieChartConfig.onClick}
+          />
+        </div>
+
+        {/* Right: Colorful Interactive 3D Bar Chart */}
+        <div className="xl:col-span-6 future-glass rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                {barChartConfig.title}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Live ranked performance bars — click any bar to inspect its full deep dive.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-[11px] font-mono">
+              {(
+                [
+                  { id: "model_load", label: "Calls" },
+                  { id: "model_latency", label: "Latency" },
+                  { id: "model_tokens", label: "Tokens" },
+                  { id: "lb_hubs", label: "LB Hubs" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setBarLens(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg transition font-semibold ${
+                    barLens === tab.id
+                      ? "keep-white bg-gradient-to-r from-emerald-600 to-cyan-600 text-white shadow-sm"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <InteractiveBarChart
+            data={barChartConfig.data}
+            unit={barChartConfig.unit}
+            emptyText="Live bar metrics will populate automatically as requests flow through the load balancer."
+            onBarClick={barChartConfig.onClick}
+          />
+        </div>
       </div>
 
       {/* Live Load Balancer Pool & Endpoint Distribution Visualizer */}
