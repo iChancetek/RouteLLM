@@ -236,9 +236,15 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
     def _parse_usage(self, raw_usage: Optional[Dict[str, Any]]) -> CanonicalUsage:
         if not raw_usage:
             return CanonicalUsage()
-        prompt_tokens = int(raw_usage.get("prompt_tokens", 0) or 0)
-        completion_tokens = int(raw_usage.get("completion_tokens", 0) or 0)
-        total_tokens = int(raw_usage.get("total_tokens", prompt_tokens + completion_tokens) or 0)
+        prompt_tokens = int(
+            raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens") or 0
+        )
+        completion_tokens = int(
+            raw_usage.get("completion_tokens") or raw_usage.get("output_tokens") or 0
+        )
+        total_tokens = int(
+            raw_usage.get("total_tokens") or (prompt_tokens + completion_tokens) or 0
+        )
         cached = None
         if isinstance(raw_usage.get("prompt_tokens_details"), dict):
             cached = raw_usage["prompt_tokens_details"].get("cached_tokens")

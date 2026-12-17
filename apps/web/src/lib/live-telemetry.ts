@@ -160,22 +160,193 @@ export interface PlatformAnalyticsRow {
 }
 
 export const CONSOLE_UNSCOPED_APP_ID = "__console__";
+export const UNSCOPED_API_KEY_SCOPE_ID = "__api_key_unscoped__";
+
+export function normalizeAppIdentifier(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*(virtual\s+key|api\s+key|gateway\s+key|key)\s*$/i, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Returns virtual API keys associated with an application:
+ * 1. Keys explicitly scoped via `key.applicationIds.includes(app.applicationId)`
+ * 2. Fallback: keys whose `applicationIds` don't match any currently registered app
+ *    AND whose normalized label matches `app.name` or `app.slug` (handles apps recreated
+ *    under a new project or keys created before app registration).
+ */
+export function getKeysForApplication(
+  app: ApplicationRecord,
+  apiKeys: ApiKeyRecord[],
+  allApplications: ApplicationRecord[] = []
+): ApiKeyRecord[] {
+  const validAppIds = new Set(allApplications.map((a) => a.applicationId));
+  validAppIds.add(app.applicationId);
+  const appNormName = normalizeAppIdentifier(app.name);
+  const appNormSlug = normalizeAppIdentifier(app.slug || app.name);
+
+  return apiKeys.filter((k) => {
+    const bound = k.applicationIds ?? [];
+    if (bound.includes(app.applicationId)) return true;
+    const hasValidExplicitBinding = bound.some((id) => validAppIds.has(id));
+    if (hasValidExplicitBinding) return false;
+    const keyNorm = normalizeAppIdentifier(k.label);
+    return (
+      keyNorm.length >= 3 &&
+      (keyNorm === appNormName || keyNorm === appNormSlug)
+    );
+  });
+}
+
+/**
+ * Produces a single deduplicated list of usage records enriched with trace metadata
+ * (`apiKeyId`, `authMode`, `applicationId`, `projectId`) so KPIs, app cards,
+ * dropdown counters, and charts always add up from the exact same dataset.
+ */
+export function enrichUsageWithTraces(
+  usageRecords: UsageMeteringRecord[],
+  requestTraces: RequestTraceRecord[] = []
+): UsageMeteringRecord[] {
+  const traceByReqId = new Map<string, RequestTraceRecord>();
+  for (const tr of requestTraces) {
+    if (tr.requestId) traceByReqId.set(tr.requestId, tr);
+  }
+
+  const out: UsageMeteringRecord[] = [];
+  const seen = new Set<string>();
+
+  for (const u of usageRecords) {
+    const key = u.requestId || u.usageId;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const tr = u.requestId ? traceByReqId.get(u.requestId) : undefined;
+    out.push({
+      ...u,
+      applicationId: u.applicationId ?? tr?.applicationId ?? null,
+      projectId: u.projectId ?? tr?.projectId ?? null,
+      apiKeyId: u.apiKeyId ?? tr?.apiKeyId ?? null,
+      actorUid: u.actorUid ?? tr?.actorUid ?? null,
+      authMode: u.authMode ?? tr?.authMode ?? null,
+      estimatedCostUsd: u.estimatedCostUsd ?? tr?.estimatedCostUsd ?? null,
+    });
+  }
+
+  for (const tr of requestTraces) {
+    const key = tr.requestId;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      usageId: tr.requestId,
+      requestId: tr.requestId,
+      tenantId: tr.tenantId,
+      actorUid: tr.actorUid ?? null,
+      apiKeyId: tr.apiKeyId ?? null,
+      authMode: tr.authMode ?? null,
+      applicationId: tr.applicationId ?? null,
+      projectId: tr.projectId ?? null,
+      agentId: tr.agentId ?? null,
+      connectionId: tr.connectionId,
+      servingProvider: tr.servingProvider,
+      modelId: tr.resolvedModelId,
+      modelFamily: tr.modelFamily,
+      inputTokens: tr.inputTokens,
+      outputTokens: tr.outputTokens,
+      totalTokens: tr.totalTokens,
+      estimatedCostUsd: tr.estimatedCostUsd ?? null,
+      latencyMs: tr.latencyMs,
+      status: tr.status,
+      createdAt: tr.createdAt,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Authoritatively assigns every telemetry record to exactly one mutually exclusive bucket:
+ * - A registered `app.applicationId` (explicit binding, key binding, or key-label match)
+ * - `UNSCOPED_API_KEY_SCOPE_ID` (external API key or archived app not matching a live app)
+ * - `CONSOLE_UNSCOPED_APP_ID` (direct Console / Playground / Firebase Auth request)
+ *
+ * Guarantee: sum(all apps) + unbound API keys + console === 100% of deduplicated requests.
+ */
+export function resolveRecordAppScopeId(
+  record: {
+    applicationId?: string | null;
+    apiKeyId?: string | null;
+    authMode?: string | null;
+  },
+  applications: ApplicationRecord[] = [],
+  apiKeys: ApiKeyRecord[] = []
+): string {
+  const validAppIds = new Set(applications.map((a) => a.applicationId));
+
+  // 1. Direct match on a currently registered application
+  if (record.applicationId && validAppIds.has(record.applicationId)) {
+    return record.applicationId;
+  }
+
+  // 2. Match via apiKeyId (explicit single-app binding OR label matching an existing app)
+  if (record.apiKeyId && apiKeys.length > 0) {
+    const matchedKey = apiKeys.find((k) => k.keyId === record.apiKeyId);
+    if (matchedKey) {
+      const liveBound = (matchedKey.applicationIds ?? []).filter((id) => validAppIds.has(id));
+      if (liveBound.length === 1) {
+        return liveBound[0];
+      }
+      const keyNorm = normalizeAppIdentifier(matchedKey.label);
+      if (keyNorm.length >= 3) {
+        const byLabel = applications.find(
+          (a) =>
+            normalizeAppIdentifier(a.name) === keyNorm ||
+            normalizeAppIdentifier(a.slug || a.name) === keyNorm
+        );
+        if (byLabel) return byLabel.applicationId;
+      }
+    }
+    return UNSCOPED_API_KEY_SCOPE_ID;
+  }
+
+  // 3. Explicit api_key auth mode or archived/deleted applicationId
+  if (record.authMode === "api_key" || record.applicationId) {
+    return UNSCOPED_API_KEY_SCOPE_ID;
+  }
+
+  // 4. Direct Firebase Console / Playground call
+  return CONSOLE_UNSCOPED_APP_ID;
+}
 
 /**
  * Filters usage or request trace records to the active Overview application scope.
  * - `selectedAppIds === null` => Combined Workspace mode (returns all records).
- * - `selectedAppIds` array => returns records belonging to any selected applicationId
- *   (including `CONSOLE_UNSCOPED_APP_ID` for direct console / unscoped traffic).
+ * - `selectedAppIds` array => returns records whose resolved scope bucket is in `selectedAppIds`.
  */
-export function filterRecordsByAppScope<T extends { applicationId?: string | null }>(
+export function filterRecordsByAppScope<
+  T extends {
+    applicationId?: string | null;
+    apiKeyId?: string | null;
+    authMode?: string | null;
+  },
+>(
   records: T[],
-  selectedAppIds: string[] | null
+  selectedAppIds: string[] | null,
+  applications: ApplicationRecord[] = [],
+  apiKeys: ApiKeyRecord[] = []
 ): T[] {
   if (selectedAppIds === null) return records;
   const set = new Set(selectedAppIds);
   return records.filter((r) => {
-    const key = r.applicationId || CONSOLE_UNSCOPED_APP_ID;
-    return set.has(key);
+    const scopeId =
+      applications.length > 0 || apiKeys.length > 0
+        ? resolveRecordAppScopeId(r, applications, apiKeys)
+        : r.applicationId
+          ? r.applicationId
+          : r.apiKeyId || r.authMode === "api_key"
+            ? UNSCOPED_API_KEY_SCOPE_ID
+            : CONSOLE_UNSCOPED_APP_ID;
+    return set.has(scopeId);
   });
 }
 
@@ -654,7 +825,8 @@ export function computeTrafficShareAnalytics(
 export function computePlatformAnalytics(
   applications: ApplicationRecord[],
   usageRecords: UsageMeteringRecord[],
-  requestTraces?: RequestTraceRecord[]
+  requestTraces: RequestTraceRecord[] = [],
+  apiKeys: ApiKeyRecord[] = []
 ): Map<string, PlatformAnalyticsRow> {
   const byApp = new Map<string, PlatformAnalyticsRow>();
   for (const app of applications) {
@@ -679,61 +851,13 @@ export function computePlatformAnalytics(
   const costSums = new Map<string, { sum: number; count: number }>();
   const modelSets = new Map<string, Set<string>>();
 
-  // Deduplicate by requestId across requestTraces + usageRecords so neither misses events
-  const seenReqIds = new Set<string>();
-  const source: Array<{
-    applicationId?: string | null;
-    modelKey: string;
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-    estimatedCostUsd: number | null;
-    latencyMs: number;
-    status: string;
-    createdAt: string;
-  }> = [];
+  const reconciled = enrichUsageWithTraces(usageRecords, requestTraces);
 
-  for (const r of requestTraces ?? []) {
-    if (r.requestId) seenReqIds.add(r.requestId);
-    source.push({
-      applicationId: r.applicationId,
-      modelKey: `${r.servingProvider}/${r.resolvedModelId}`,
-      inputTokens: r.inputTokens,
-      outputTokens: r.outputTokens,
-      totalTokens: r.totalTokens,
-      estimatedCostUsd: resolveRecordCostUsd({
-        servingProvider: r.servingProvider,
-        modelId: r.resolvedModelId,
-        inputTokens: r.inputTokens,
-        outputTokens: r.outputTokens,
-        estimatedCostUsd: r.estimatedCostUsd,
-      }),
-      latencyMs: r.latencyMs,
-      status: r.status,
-      createdAt: r.createdAt,
-    });
-  }
-
-  for (const u of usageRecords) {
-    if (u.requestId && seenReqIds.has(u.requestId)) continue;
-    if (u.requestId) seenReqIds.add(u.requestId);
-    source.push({
-      applicationId: u.applicationId,
-      modelKey: `${u.servingProvider}/${u.modelId}`,
-      inputTokens: u.inputTokens,
-      outputTokens: u.outputTokens,
-      totalTokens: u.totalTokens,
-      estimatedCostUsd: resolveRecordCostUsd(u),
-      latencyMs: u.latencyMs,
-      status: u.status,
-      createdAt: u.createdAt,
-    });
-  }
-
-  for (const item of source) {
-    if (!item.applicationId) continue;
-    const row = byApp.get(item.applicationId);
+  for (const item of reconciled) {
+    const resolvedAppId = resolveRecordAppScopeId(item, applications, apiKeys);
+    const row = byApp.get(resolvedAppId);
     if (!row) continue;
+
     row.requests += 1;
     if (item.status === "succeeded") row.succeeded += 1;
     else row.failed += 1;
@@ -743,20 +867,21 @@ export function computePlatformAnalytics(
     if (!row.lastActivityAt || item.createdAt > row.lastActivityAt) {
       row.lastActivityAt = item.createdAt;
     }
-    if (!modelSets.has(item.applicationId)) modelSets.set(item.applicationId, new Set());
-    modelSets.get(item.applicationId)!.add(item.modelKey);
+    if (!modelSets.has(resolvedAppId)) modelSets.set(resolvedAppId, new Set());
+    modelSets.get(resolvedAppId)!.add(`${item.servingProvider}/${item.modelId}`);
 
     if (Number.isFinite(item.latencyMs) && item.latencyMs > 0) {
-      const l = latSums.get(item.applicationId) ?? { sum: 0, count: 0 };
+      const l = latSums.get(resolvedAppId) ?? { sum: 0, count: 0 };
       l.sum += item.latencyMs;
       l.count += 1;
-      latSums.set(item.applicationId, l);
+      latSums.set(resolvedAppId, l);
     }
-    if (item.estimatedCostUsd != null && Number.isFinite(item.estimatedCostUsd)) {
-      const c = costSums.get(item.applicationId) ?? { sum: 0, count: 0 };
-      c.sum += item.estimatedCostUsd;
+    const cost = resolveRecordCostUsd(item);
+    if (cost != null && Number.isFinite(cost)) {
+      const c = costSums.get(resolvedAppId) ?? { sum: 0, count: 0 };
+      c.sum += cost;
       c.count += 1;
-      costSums.set(item.applicationId, c);
+      costSums.set(resolvedAppId, c);
     }
   }
 
@@ -879,14 +1004,14 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
   const voiceLiveItems = [
     ...(copilotModels?.realtime_voice_primary
       ? [
-          {
-            id: "copilot-rt-primary",
-            name: copilotModels.realtime_voice_primary,
-            provider: "openai",
-            status: "copilot active",
-            detail: `Copilot WebRTC Full-Duplex Voice (${snapshot.copilotCaps?.voices?.length ?? 8} voices)`,
-          },
-        ]
+        {
+          id: "copilot-rt-primary",
+          name: copilotModels.realtime_voice_primary,
+          provider: "openai",
+          status: "copilot active",
+          detail: `Copilot WebRTC Full-Duplex Voice (${snapshot.copilotCaps?.voices?.length ?? 8} voices)`,
+        },
+      ]
       : []),
     ...voiceModels.slice(0, 8).map((m) => ({
       id: m.entryId,
@@ -900,14 +1025,14 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
   const ttsLiveItems = [
     ...(copilotModels?.tts
       ? [
-          {
-            id: "copilot-tts-primary",
-            name: copilotModels.tts,
-            provider: "openai",
-            status: "copilot active",
-            detail: "Copilot /api/copilot/tts neural speech output",
-          },
-        ]
+        {
+          id: "copilot-tts-primary",
+          name: copilotModels.tts,
+          provider: "openai",
+          status: "copilot active",
+          detail: "Copilot /api/copilot/tts neural speech output",
+        },
+      ]
       : []),
     ...ttsModels.slice(0, 8).map((m) => ({
       id: m.entryId,
@@ -921,14 +1046,14 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
   const sttLiveItems = [
     ...(copilotModels?.recorded_stt
       ? [
-          {
-            id: "copilot-stt-recorded",
-            name: copilotModels.recorded_stt,
-            provider: "openai",
-            status: "copilot active",
-            detail: "Copilot /api/copilot/transcribe",
-          },
-        ]
+        {
+          id: "copilot-stt-recorded",
+          name: copilotModels.recorded_stt,
+          provider: "openai",
+          status: "copilot active",
+          detail: "Copilot /api/copilot/transcribe",
+        },
+      ]
       : []),
     ...sttModels.slice(0, 8).map((m) => ({
       id: m.entryId,
@@ -945,9 +1070,8 @@ export function buildWorkloadChannels(snapshot: LiveWorkspaceSnapshot): Workload
       name: a.name,
       provider: a.defaultRoutingProfile,
       status: a.status,
-      detail: `Platform ${a.applicationId} · profile: ${a.defaultRoutingProfile}${
-        a.monthlyBudgetUsd != null ? ` · $${a.monthlyBudgetUsd}/mo` : ""
-      }`,
+      detail: `Platform ${a.applicationId} · profile: ${a.defaultRoutingProfile}${a.monthlyBudgetUsd != null ? ` · $${a.monthlyBudgetUsd}/mo` : ""
+        }`,
     })),
     ...copilotSpecialists.map((s) => ({
       id: `copilot-agent-${s.id}`,
@@ -1177,9 +1301,8 @@ export function buildProviderDistribution(
         return {
           id: p.provider,
           label: p.displayName,
-          sublabel: `${p.totalTokens.toLocaleString()} tok${
-            p.costUsd != null ? ` · $${p.costUsd.toFixed(4)}` : ""
-          }`,
+          sublabel: `${p.totalTokens.toLocaleString()} tok${p.costUsd != null ? ` · $${p.costUsd.toFixed(4)}` : ""
+            }`,
           value: p.requests,
           requests: p.requests,
           inputTokens: p.inputTokens,
@@ -1242,9 +1365,8 @@ export function buildModelPerformanceBars(
         return {
           id: m.key,
           label: m.modelId,
-          sublabel: `${m.provider} · ${m.requests} req · ${m.totalTokens.toLocaleString()} tok${
-            m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
-          }`,
+          sublabel: `${m.provider} · ${m.requests} req · ${m.totalTokens.toLocaleString()} tok${m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
+            }`,
           value,
           requests: m.requests,
           inputTokens: m.inputTokens,
@@ -1353,38 +1475,38 @@ export function buildProviderConnectionLinks(
   // 2. Active virtual keys & platforms authorized to route through this connection
   const boundApiKeys = isServing
     ? apiKeys
-        .filter(
-          (k) =>
-            k.status === "active" &&
-            (k.allowedProviders.length === 0 ||
-              k.allowedProviders.includes(provider.servingProvider))
-        )
-        .map((k) => ({
-          keyId: k.keyId,
-          label: k.label,
-          keyPrefix: k.keyPrefix,
-        }))
+      .filter(
+        (k) =>
+          k.status === "active" &&
+          (k.allowedProviders.length === 0 ||
+            k.allowedProviders.includes(provider.servingProvider))
+      )
+      .map((k) => ({
+        keyId: k.keyId,
+        label: k.label,
+        keyPrefix: k.keyPrefix,
+      }))
     : [];
 
   const livePlatformIds = new Set(livePlatforms.map((p) => p.id));
   const authorizedPlatforms = isServing
     ? applications
-        .filter((a) => a.status === "active" && !livePlatformIds.has(a.applicationId))
-        .map((a) => ({ id: a.applicationId, name: a.name }))
+      .filter((a) => a.status === "active" && !livePlatformIds.has(a.applicationId))
+      .map((a) => ({ id: a.applicationId, name: a.name }))
     : [];
 
   // 3. Agents linked via live usage or configured default/preferred provider
   const boundAgents = isServing
     ? agents
-        .filter(
-          (ag) =>
-            liveAgentIds.has(ag.agentId) ||
-            ag.status === "active"
-        )
-        .map((ag) => ({ agentId: ag.agentId, name: ag.name }))
+      .filter(
+        (ag) =>
+          liveAgentIds.has(ag.agentId) ||
+          ag.status === "active"
+      )
+      .map((ag) => ({ agentId: ag.agentId, name: ag.name }))
     : agents
-        .filter((ag) => liveAgentIds.has(ag.agentId))
-        .map((ag) => ({ agentId: ag.agentId, name: ag.name }));
+      .filter((ag) => liveAgentIds.has(ag.agentId))
+      .map((ag) => ({ agentId: ag.agentId, name: ag.name }));
 
   const upstreamSummary = `${provider.baseUrl} · key ${provider.maskedKey || "none"} · ${provider.discoveredModelsCount} discovered models`;
 
@@ -1401,18 +1523,16 @@ export function buildProviderConnectionLinks(
       .slice(0, 3)
       .map((p) => `${p.name} (${p.requests} req)`)
       .join(", ");
-    connectionSummary = `Serving live traffic from ${names}${
-      authorizedPlatforms.length > 0 ? ` + ${authorizedPlatforms.length} ready platform(s)` : ""
-    }`;
+    connectionSummary = `Serving live traffic from ${names}${authorizedPlatforms.length > 0 ? ` + ${authorizedPlatforms.length} ready platform(s)` : ""
+      }`;
   } else if (authorizedPlatforms.length > 0 || boundApiKeys.length > 0) {
     const readyNames = authorizedPlatforms
       .slice(0, 3)
       .map((p) => p.name)
       .join(", ");
     connectionSummary = readyNames
-      ? `Connected & ready for ${readyNames}${
-          boundApiKeys.length > 0 ? ` (${boundApiKeys.length} active key${boundApiKeys.length === 1 ? "" : "s"})` : ""
-        }`
+      ? `Connected & ready for ${readyNames}${boundApiKeys.length > 0 ? ` (${boundApiKeys.length} active key${boundApiKeys.length === 1 ? "" : "s"})` : ""
+      }`
       : `Connected & ready for ${boundApiKeys.length} active virtual key(s)`;
   } else {
     connectionSummary = "Healthy upstream endpoint · awaiting connected platform traffic";
@@ -1441,9 +1561,8 @@ export function buildModelShareDonut(usage: UsageMeteringRecord[]): ChartDatum[]
     return {
       id: m.key,
       label: m.modelId,
-      sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok${
-        m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
-      }`,
+      sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok${m.costUsd != null ? ` · $${m.costUsd.toFixed(4)}` : ""
+        }`,
       value: m.requests,
       requests: m.requests,
       inputTokens: m.inputTokens,

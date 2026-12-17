@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.secrets import LocalEncryptedSecretStore
 from app.main import create_app
 from app.providers.openai_compat import (
+    OpenAICompatibleAdapter,
     classify_non_chat_model_modality,
     uses_max_completion_tokens,
 )
@@ -54,6 +55,12 @@ def test_openai_max_completion_tokens_detection_and_non_chat_classification():
     assert classify_non_chat_model_modality("gpt-6.1-terra") is None
     assert classify_non_chat_model_modality("chat-latest") is None
     assert classify_non_chat_model_modality("meta-llama/Llama-3.3-70B-Instruct-Turbo") is None
+
+    adapter = OpenAICompatibleAdapter()
+    parsed = adapter._parse_usage({"input_tokens": 50, "output_tokens": 25})
+    assert parsed.input_tokens == 50
+    assert parsed.output_tokens == 25
+    assert parsed.total_tokens == 75
 
 
 def test_openai_adapter_translates_max_tokens_and_retries_400_parameter_mismatch():

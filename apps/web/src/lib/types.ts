@@ -384,6 +384,9 @@ export interface UsageMeteringRecord {
   usageId: string;
   requestId: string;
   tenantId: string;
+  actorUid?: string | null;
+  apiKeyId?: string | null;
+  authMode?: string | null;
   applicationId?: string | null;
   projectId?: string | null;
   agentId?: string | null;

@@ -21,7 +21,12 @@ import {
   UsageMeteringRecord,
 } from "@/lib/types";
 import { parseApplicationTypesFromDescription } from "@/lib/app-setup";
-import { computePlatformAnalytics } from "@/lib/live-telemetry";
+import {
+  computePlatformAnalytics,
+  enrichUsageWithTraces,
+  getKeysForApplication,
+  resolveRecordAppScopeId,
+} from "@/lib/live-telemetry";
 
 export interface StageDeepDiveContext {
   stageId: string;
@@ -1743,11 +1748,16 @@ export function buildApplicationDeepDive(ctx: ApplicationDeepDiveContext): DeepD
     onNavigate,
   } = ctx;
 
-  const appUsage = usage.filter((u) => u.applicationId === app.applicationId);
-  const appTraces = requestTraces.filter((r) => r.applicationId === app.applicationId);
-  const boundKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
+  const reconciledAll = enrichUsageWithTraces(usage, requestTraces);
+  const appUsage = reconciledAll.filter(
+    (u) => resolveRecordAppScopeId(u, [app], apiKeys) === app.applicationId
+  );
+  const appTraces = requestTraces.filter(
+    (r) => resolveRecordAppScopeId(r, [app], apiKeys) === app.applicationId
+  );
+  const boundKeys = getKeysForApplication(app, apiKeys, [app]);
   const activeBoundKeys = boundKeys.filter((k) => k.status === "active");
-  const stats = computePlatformAnalytics([app], appUsage, appTraces).get(app.applicationId);
+  const stats = computePlatformAnalytics([app], reconciledAll, [], apiKeys).get(app.applicationId);
   const appAnalytics = computeTrafficShareAnalytics(appUsage);
   const parsedTypes = parseApplicationTypesFromDescription(app.description);
 
@@ -1967,17 +1977,19 @@ export function buildProjectDeepDive(ctx: ProjectDeepDiveContext): DeepDiveConte
 
   const linkedApps = applications.filter((a) => a.projectId === project.projectId);
   const linkedAppIds = new Set(linkedApps.map((a) => a.applicationId));
-  const statsByApp = computePlatformAnalytics(linkedApps, usage, requestTraces);
+  const reconciledAll = enrichUsageWithTraces(usage, requestTraces);
+  const statsByApp = computePlatformAnalytics(applications, reconciledAll, [], apiKeys);
 
-  const projectUsage = usage.filter(
-    (u) => u.projectId === project.projectId || (u.applicationId ? linkedAppIds.has(u.applicationId) : false)
-  );
+  const projectUsage = reconciledAll.filter((u) => {
+    const resolvedApp = resolveRecordAppScopeId(u, applications, apiKeys);
+    return u.projectId === project.projectId || linkedAppIds.has(resolvedApp);
+  });
   const projectAnalytics = computeTrafficShareAnalytics(projectUsage);
 
   const appDetailById: Record<string, DeepDiveContent> = {};
   const appItems: DeepDiveItem[] = linkedApps.map((app) => {
     const s = statsByApp.get(app.applicationId);
-    const boundKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
+    const boundKeys = getKeysForApplication(app, apiKeys, applications);
     const parsedTypes = parseApplicationTypesFromDescription(app.description);
     const appDetail = buildApplicationDeepDive({
       app,

@@ -47,7 +47,12 @@ import {
   resolveMultiAppSetupDefaults,
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
-import { computePlatformAnalytics, formatUsdCost } from "@/lib/live-telemetry";
+import {
+  computePlatformAnalytics,
+  formatUsdCost,
+  getKeysForApplication,
+  resolveRecordAppScopeId,
+} from "@/lib/live-telemetry";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
 import { buildProjectDeepDive } from "@/lib/stage-deep-dive";
 import {
@@ -651,26 +656,31 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   }
 
   function keysForApp(appId: string) {
-    return apiKeys.filter(
-      (k) => Array.isArray(k.applicationIds) && k.applicationIds.includes(appId)
-    );
+    const appObj = apps.find((a) => a.applicationId === appId);
+    if (!appObj) {
+      return apiKeys.filter(
+        (k) => Array.isArray(k.applicationIds) && k.applicationIds.includes(appId)
+      );
+    }
+    return getKeysForApplication(appObj, apiKeys, apps);
   }
 
   const platformStatsById = useMemo(
-    () => computePlatformAnalytics(apps, usageRecords, requestTraces),
-    [apps, usageRecords, requestTraces]
+    () => computePlatformAnalytics(apps, usageRecords, requestTraces, apiKeys),
+    [apps, usageRecords, requestTraces, apiKeys]
   );
 
   const tracesByAppId = useMemo(() => {
     const map = new Map<string, RequestTraceRecord[]>();
     for (const tr of requestTraces) {
-      if (!tr.applicationId) continue;
-      const arr = map.get(tr.applicationId) ?? [];
+      const resolvedAppId = resolveRecordAppScopeId(tr, apps, apiKeys);
+      if (!apps.some((a) => a.applicationId === resolvedAppId)) continue;
+      const arr = map.get(resolvedAppId) ?? [];
       arr.push(tr);
-      map.set(tr.applicationId, arr);
+      map.set(resolvedAppId, arr);
     }
     return map;
-  }, [requestTraces]);
+  }, [requestTraces, apps, apiKeys]);
 
   const filteredApps = useMemo(() => {
     const q = platformSearch.trim().toLowerCase();
@@ -770,8 +780,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           <div className="flex items-center gap-2.5">
             <div
               className={`w-8 h-8 rounded-xl border flex items-center justify-center ${healthyProviders.length > 0
-                  ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
-                  : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-600 dark:text-amber-300"
+                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
+                : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-600 dark:text-amber-300"
                 }`}
             >
               <Plug className="w-4 h-4" />
@@ -807,8 +817,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           <div className="flex items-center gap-2.5">
             <div
               className={`w-8 h-8 rounded-xl border flex items-center justify-center ${apps.length > 0
-                  ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
-                  : "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-600 dark:text-indigo-300"
+                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
+                : "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-600 dark:text-indigo-300"
                 }`}
             >
               <Box className="w-4 h-4" />
@@ -830,8 +840,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           <div className="flex items-center gap-2.5">
             <div
               className={`w-8 h-8 rounded-xl border flex items-center justify-center ${activeKeysCount > 0
-                  ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
-                  : "bg-cyan-50 dark:bg-cyan-500/15 border-cyan-200 dark:border-cyan-400/30 text-cyan-600 dark:text-cyan-300"
+                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
+                : "bg-cyan-50 dark:bg-cyan-500/15 border-cyan-200 dark:border-cyan-400/30 text-cyan-600 dark:text-cyan-300"
                 }`}
             >
               <KeyRound className="w-4 h-4" />
@@ -927,8 +937,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                     aria-pressed={selected}
                     onClick={() => toggleTemplateType(tpl.id)}
                     className={`relative text-left p-3.5 rounded-xl border transition ${selected
-                        ? "bg-indigo-50 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm ring-1 ring-indigo-500/30 dark:ring-cyan-400/30"
-                        : "bg-white/70 dark:bg-obsidian-950/70 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-slate-600"
+                      ? "bg-indigo-50 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm ring-1 ring-indigo-500/30 dark:ring-cyan-400/30"
+                      : "bg-white/70 dark:bg-obsidian-950/70 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-slate-600"
                       }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -937,8 +947,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                       </p>
                       <span
                         className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition ${selected
-                            ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
-                            : "border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-obsidian-900"
+                          ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
+                          : "border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-obsidian-900"
                           }`}
                       >
                         {selected && <Check className="w-3 h-3 stroke-[3]" />}
@@ -1009,8 +1019,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                     type="button"
                     onClick={() => setAllowedProviders([])}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${allowedProviders.length === 0
-                        ? "bg-emerald-600 text-white border-emerald-600"
-                        : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                       }`}
                   >
                     All Connected Providers (Auto-Route)
@@ -1029,8 +1039,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                           )
                         }
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${active
-                            ? "bg-indigo-600 text-white border-indigo-600"
-                            : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                           }`}
                       >
                         {prov.name} ({prov.healthStatus})
@@ -1415,8 +1425,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                 type="button"
                 onClick={() => setPlatformStatusFilter(st)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition ${platformStatusFilter === st
-                    ? "bg-blue-600 text-white border-blue-600"
-                    : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                  ? "bg-blue-600 text-white border-blue-600"
+                  : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                   }`}
               >
                 {st === "active" ? "Connected" : st === "paused" ? "Paused" : "All"}
@@ -1473,8 +1483,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                 <div
                   key={app.applicationId}
                   className={`future-card rounded-2xl overflow-hidden border transition ${isExpanded
-                      ? "border-blue-500/70 dark:border-cyan-400/40"
-                      : "border-slate-200 dark:border-white/[0.08]"
+                    ? "border-blue-500/70 dark:border-cyan-400/40"
+                    : "border-slate-200 dark:border-white/[0.08]"
                     }`}
                 >
                   {/* Card Summary Header */}
@@ -1491,8 +1501,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                           </span>
                           <span
                             className={`px-2.5 py-0.5 rounded-full border text-xs font-mono font-semibold uppercase ${app.status === "active"
-                                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300"
-                                : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-700 dark:text-amber-300"
+                              ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-700 dark:text-amber-300"
                               }`}
                           >
                             {app.status === "active" ? "connected" : "paused"}
@@ -1548,8 +1558,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                               disabled={togglingStatusAppId === app.applicationId}
                               onClick={() => void handleToggleAppStatus(app)}
                               className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${app.status === "active"
-                                  ? "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
-                                  : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                                ? "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
+                                : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
                                 }`}
                             >
                               {app.status === "active" ? (
@@ -1769,8 +1779,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                     )
                                   }
                                   className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${checked
-                                      ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500"
-                                      : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400"
+                                    ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500"
+                                    : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400"
                                     }`}
                                 >
                                   {checked && <Check className="w-3 h-3 stroke-[3]" />}
@@ -1928,8 +1938,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                             {verify && (
                               <div
                                 className={`p-3 rounded-lg text-[11px] space-y-1 border ${verify.error
-                                    ? "bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300"
-                                    : "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200"
+                                  ? "bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300"
+                                  : "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200"
                                   }`}
                               >
                                 {verify.error ? (
@@ -2020,8 +2030,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                 type="button"
                                 onClick={() => setActiveCodeTab(tabId)}
                                 className={`px-2.5 py-1 rounded-lg transition ${activeCodeTab === tabId
-                                    ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm dark:shadow-none border border-slate-200 dark:border-cyan-400/30 font-semibold"
-                                    : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                                  ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm dark:shadow-none border border-slate-200 dark:border-cyan-400/30 font-semibold"
+                                  : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
                                   }`}
                               >
                                 {kit.snippets[tabId].label}
@@ -2071,8 +2081,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                     {k.label}
                                     <span
                                       className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${k.status === "active"
-                                          ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                          : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                        ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
                                         }`}
                                     >
                                       {k.status}
@@ -2159,8 +2169,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                     <td className="py-2 px-3 text-right">
                                       <span
                                         className={`px-2 py-0.5 rounded-full font-mono uppercase text-[11px] ${tr.status === "succeeded"
-                                            ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                            : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                          ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                          : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
                                           }`}
                                       >
                                         {tr.status}
@@ -2251,11 +2261,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                   key={p.projectId}
                   type="button"
                   onClick={() => openProjectInspector(p)}
-                  className={`text-left p-4 rounded-xl border transition space-y-2.5 group cursor-pointer ${
-                    isFiltered
+                  className={`text-left p-4 rounded-xl border transition space-y-2.5 group cursor-pointer ${isFiltered
                       ? "bg-indigo-50/70 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm"
                       : "bg-slate-50 hover:bg-indigo-50/50 dark:bg-obsidian-950 dark:hover:bg-white/[0.04] border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-cyan-400/50"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>

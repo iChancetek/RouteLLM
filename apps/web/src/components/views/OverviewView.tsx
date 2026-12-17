@@ -69,6 +69,7 @@ import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepD
 import {
   CONSOLE_UNSCOPED_APP_ID,
   CopilotCapabilitiesSnapshot,
+  UNSCOPED_API_KEY_SCOPE_ID,
   WorkloadChannelId,
   WorkloadChannelSummary,
   buildModelPerformanceBars,
@@ -78,9 +79,12 @@ import {
   classifyUsageRecordToWorkload,
   computePlatformAnalytics,
   computeTrafficShareAnalytics,
+  enrichUsageWithTraces,
   filterRecordsByAppScope,
   formatUsdCost,
+  getKeysForApplication,
   getProviderPalette,
+  resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
 import {
@@ -358,14 +362,21 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
 
   const isFilteredScope = selectedAppIds !== null;
 
+  // Single deduplicated, trace-enriched telemetry dataset so KPIs, app cards,
+  // dropdown counters, and 3D charts ALWAYS add up to 100% of requests & tokens.
+  const reconciledUsage = useMemo(
+    () => enrichUsageWithTraces(usage, requestTraces),
+    [usage, requestTraces]
+  );
+
   const scopedUsage = useMemo(
-    () => filterRecordsByAppScope(usage, selectedAppIds),
-    [usage, selectedAppIds]
+    () => filterRecordsByAppScope(reconciledUsage, selectedAppIds, applications, apiKeys),
+    [reconciledUsage, selectedAppIds, applications, apiKeys]
   );
 
   const scopedTraces = useMemo(
-    () => filterRecordsByAppScope(requestTraces, selectedAppIds),
-    [requestTraces, selectedAppIds]
+    () => filterRecordsByAppScope(requestTraces, selectedAppIds, applications, apiKeys),
+    [requestTraces, selectedAppIds, applications, apiKeys]
   );
 
   const scopedApplications = useMemo(() => {
@@ -375,8 +386,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   }, [applications, selectedAppIds]);
 
   const platformStatsById = useMemo(
-    () => computePlatformAnalytics(applications, usage, requestTraces),
-    [applications, usage, requestTraces]
+    () => computePlatformAnalytics(applications, reconciledUsage, [], apiKeys),
+    [applications, reconciledUsage, apiKeys]
   );
 
   const projectById = useMemo(
@@ -384,10 +395,16 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     [projects]
   );
 
-  const consoleRequestsCount = useMemo(
-    () => usage.filter((u) => !u.applicationId).length,
-    [usage]
-  );
+  const { consoleRequestsCount, unboundApiKeyRequestsCount } = useMemo(() => {
+    let consoleCount = 0;
+    let unboundKeyCount = 0;
+    for (const u of reconciledUsage) {
+      const bucket = resolveRecordAppScopeId(u, applications, apiKeys);
+      if (bucket === CONSOLE_UNSCOPED_APP_ID) consoleCount += 1;
+      else if (bucket === UNSCOPED_API_KEY_SCOPE_ID) unboundKeyCount += 1;
+    }
+    return { consoleRequestsCount: consoleCount, unboundApiKeyRequestsCount: unboundKeyCount };
+  }, [reconciledUsage, applications, apiKeys]);
 
   function toggleOverviewAppScope(appId: string) {
     setSelectedAppIds((prev) => {
@@ -412,18 +429,24 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
 
   const activeScopeSummary = useMemo(() => {
     if (selectedAppIds === null) {
-      return `Combined Workspace (${applications.length} app${applications.length === 1 ? "" : "s"}${consoleRequestsCount > 0 ? " + Console" : ""
-        })`;
+      const extras: string[] = [];
+      if (unboundApiKeyRequestsCount > 0) extras.push("API Keys");
+      if (consoleRequestsCount > 0) extras.push("Console");
+      return `Combined Workspace (${applications.length} app${applications.length === 1 ? "" : "s"}${
+        extras.length > 0 ? ` + ${extras.join(" & ")}` : ""
+      })`;
     }
     const labels = selectedAppIds.map((id) =>
       id === CONSOLE_UNSCOPED_APP_ID
-        ? "Console / Direct"
-        : applications.find((a) => a.applicationId === id)?.name ?? id
+        ? "Console / Playground"
+        : id === UNSCOPED_API_KEY_SCOPE_ID
+          ? "Unbound API Keys"
+          : applications.find((a) => a.applicationId === id)?.name ?? id
     );
     if (labels.length === 1) return labels[0];
     if (labels.length <= 3) return `${labels.join(" + ")} (Combined)`;
     return `${labels.slice(0, 2).join(" + ")} +${labels.length - 2} more (Combined)`;
-  }, [selectedAppIds, applications, consoleRequestsCount]);
+  }, [selectedAppIds, applications, consoleRequestsCount, unboundApiKeyRequestsCount]);
 
   const workloadChannels = useMemo(
     () =>
@@ -930,7 +953,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         items: applications.map((app) => {
           const s = platformStatsById.get(app.applicationId);
           const proj = app.projectId ? projectById.get(app.projectId) ?? null : null;
-          const appKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
+          const appKeys = getKeysForApplication(app, apiKeys, applications);
           return {
             id: app.applicationId,
             title: app.name,
@@ -1524,26 +1547,37 @@ resp = client.chat.completions.create(
   }'`;
   })();
 
-  const effectiveEstimatedCostUsd = isFilteredScope
+  const allWorkspaceSummary = useMemo(
+    () => computeTrafficShareAnalytics(reconciledUsage),
+    [reconciledUsage]
+  );
+  const useReconciledTotals =
+    isFilteredScope || reconciledUsage.length >= (metrics?.totalRequests ?? 0);
+
+  const effectiveEstimatedCostUsd = useReconciledTotals
     ? trafficSummary.totalCostUsd
     : metrics && metrics.estimatedCostUsd > 0
       ? metrics.estimatedCostUsd
       : (trafficSummary.totalCostUsd ?? metrics?.estimatedCostUsd ?? null);
 
-  const effectiveTotalRequests = isFilteredScope
+  const effectiveTotalRequests = useReconciledTotals
     ? trafficSummary.totalRequests
     : (metrics?.totalRequests ?? trafficSummary.totalRequests);
-  const effectiveTotalTokens = isFilteredScope
+  const effectiveTotalTokens = useReconciledTotals
     ? trafficSummary.totalTokens
     : (metrics?.totalTokens ?? trafficSummary.totalTokens);
-  const effectiveAvgLatency = isFilteredScope
+  const effectiveAvgLatency = useReconciledTotals
     ? trafficSummary.avgLatencyMs
     : (metrics?.averageLatencyMs ?? trafficSummary.avgLatencyMs);
-  const effectiveSuccessRate = isFilteredScope
+  const effectiveSuccessRate = useReconciledTotals
     ? trafficSummary.totalRequests > 0
       ? trafficSummary.succeededRequests / trafficSummary.totalRequests
       : null
     : (metrics?.successRate ?? null);
+  const allWorkspaceTotalRequests = Math.max(
+    allWorkspaceSummary.totalRequests,
+    metrics?.totalRequests ?? 0
+  );
 
   const kpiCards = [
     {
@@ -1986,7 +2020,7 @@ resp = client.chat.completions.create(
                         <span>Combined Metrics (All Workspace)</span>
                       </span>
                       <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
-                        {(metrics?.totalRequests ?? usage.length).toLocaleString()} req
+                        {allWorkspaceTotalRequests.toLocaleString()} req
                       </span>
                     </button>
 
@@ -2163,6 +2197,52 @@ resp = client.chat.completions.create(
                         })
                     )}
 
+                    {unboundApiKeyRequestsCount > 0 && (
+                      <div
+                        className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${
+                          selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
+                            ? "bg-violet-50/90 dark:bg-violet-500/15"
+                            : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleOverviewAppScope(UNSCOPED_API_KEY_SCOPE_ID)}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                              selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
+                                ? "keep-white bg-violet-600 border-violet-600 text-white"
+                                : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
+                            }`}
+                          >
+                            {selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID) && (
+                              <Check className="w-3 h-3 stroke-[3]" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              Unbound / Archived API Keys
+                            </p>
+                            <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                              {unboundApiKeyRequestsCount} external API key req
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedAppIds([UNSCOPED_API_KEY_SCOPE_ID]);
+                            setAppDropdownOpen(false);
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-[10px] font-semibold text-violet-700 dark:text-violet-300 shrink-0"
+                        >
+                          Only
+                        </button>
+                      </div>
+                    )}
+
                     {consoleRequestsCount > 0 && (
                       <div
                         className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
@@ -2231,17 +2311,25 @@ resp = client.chat.completions.create(
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {selectedAppIds !== null ? (
-            <button
-              type="button"
-              onClick={() => setSelectedAppIds(null)}
-              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border border-indigo-200 dark:border-cyan-400/35 text-indigo-700 dark:text-cyan-200 font-semibold transition"
-            >
-              Reset to Combined (All)
-            </button>
+            <>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {effectiveTotalRequests.toLocaleString()} of{" "}
+                {allWorkspaceTotalRequests.toLocaleString()} workspace req
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedAppIds(null)}
+                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border border-indigo-200 dark:border-cyan-400/35 text-indigo-700 dark:text-cyan-200 font-semibold transition"
+              >
+                Reset to Combined (All)
+              </button>
+            </>
           ) : (
             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {applications.length} app{applications.length === 1 ? "" : "s"} · {projects.length}{" "}
-              project{projects.length === 1 ? "" : "s"} combined
+              {allWorkspaceTotalRequests.toLocaleString()} total req · {applications.length} app
+              {applications.length === 1 ? "" : "s"}
+              {consoleRequestsCount > 0 ? ` · ${consoleRequestsCount} console` : ""}
+              {unboundApiKeyRequestsCount > 0 ? ` · ${unboundApiKeyRequestsCount} unbound key` : ""}
             </span>
           )}
         </div>
@@ -2326,8 +2414,8 @@ resp = client.chat.completions.create(
             {applications.map((app) => {
               const s = platformStatsById.get(app.applicationId);
               const proj = app.projectId ? projectById.get(app.projectId) ?? null : null;
-              const scopedKeys = apiKeys.filter(
-                (k) => k.status === "active" && (k.applicationIds ?? []).includes(app.applicationId)
+              const scopedKeys = getKeysForApplication(app, apiKeys, applications).filter(
+                (k) => k.status === "active"
               );
               const isSelected = selectedAppIds?.includes(app.applicationId) ?? false;
               return (
@@ -2410,7 +2498,9 @@ resp = client.chat.completions.create(
                     <div className="flex items-center justify-between text-[11px] font-mono pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
                       <span className="text-slate-500 dark:text-slate-400 truncate">
                         {s && s.activeModels.length > 0
-                          ? `Models: ${s.activeModels.slice(0, 2).join(", ")}`
+                          ? `Models (${s.activeModels.length}): ${s.activeModels.slice(0, 2).join(", ")}${
+                              s.activeModels.length > 2 ? ` +${s.activeModels.length - 2} more` : ""
+                            }`
                           : "Ready for live traffic"}
                       </span>
                       <span className="text-indigo-600 dark:text-cyan-300 font-semibold inline-flex items-center gap-0.5 shrink-0">

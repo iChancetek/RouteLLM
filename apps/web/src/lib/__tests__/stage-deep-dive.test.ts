@@ -7,7 +7,12 @@ import {
 } from "../stage-deep-dive";
 import {
   CONSOLE_UNSCOPED_APP_ID,
+  UNSCOPED_API_KEY_SCOPE_ID,
+  computePlatformAnalytics,
+  enrichUsageWithTraces,
   filterRecordsByAppScope,
+  getKeysForApplication,
+  resolveRecordAppScopeId,
 } from "../live-telemetry";
 import {
   ApiKeyRecord,
@@ -409,5 +414,83 @@ describe("buildCoreStageDeepDive", () => {
     expect(singleAppDive.title).toBe("famio.us");
     expect(singleAppDive.kpis?.[0].value).toBe("1");
     expect(singleAppDive.kpis?.[1].value).toBe("1,800");
+  });
+
+  it("reconciles 100% of requests across apps, key-label matches, unbound API keys, and console with zero drift", () => {
+    const apps: ApplicationRecord[] = [
+      {
+        ...SAMPLE_APPS[0],
+        applicationId: "app_famio",
+        name: "famio.us",
+        slug: "famio-us",
+      },
+      {
+        ...SAMPLE_APPS[0],
+        applicationId: "app_ichance_new",
+        name: "ichancetek.com",
+        slug: "ichancetek-com",
+      },
+    ];
+
+    const keys: ApiKeyRecord[] = [
+      {
+        ...SAMPLE_KEYS[0],
+        keyId: "key_famio",
+        label: "famio.us Virtual Key",
+        applicationIds: ["app_famio"],
+      },
+      {
+        ...SAMPLE_KEYS[0],
+        keyId: "key_ichance_legacy",
+        label: "iChanceTEK.com",
+        // Simulates key created before app was moved/recreated under ChanceTEK Web
+        applicationIds: ["app_deleted_old"],
+      },
+      {
+        ...SAMPLE_KEYS[0],
+        keyId: "key_temp",
+        label: "Ad-hoc Script Key",
+        applicationIds: [],
+      },
+    ];
+
+    const rawUsage: UsageMeteringRecord[] = [
+      { ...SAMPLE_USAGE[0], usageId: "u_f1", requestId: "r_f1", applicationId: "app_famio", apiKeyId: "key_famio" },
+      { ...SAMPLE_USAGE[0], usageId: "u_ic1", requestId: "r_ic1", applicationId: null, apiKeyId: "key_ichance_legacy", authMode: "api_key" },
+      { ...SAMPLE_USAGE[0], usageId: "u_ic2", requestId: "r_ic2", applicationId: "app_deleted_old", apiKeyId: "key_ichance_legacy", authMode: "api_key" },
+      { ...SAMPLE_USAGE[0], usageId: "u_tmp", requestId: "r_tmp", applicationId: null, apiKeyId: "key_temp", authMode: "api_key" },
+      { ...SAMPLE_USAGE[0], usageId: "u_con", requestId: "r_con", applicationId: null, apiKeyId: null, authMode: "firebase_user" },
+    ];
+
+    const reconciled = enrichUsageWithTraces(rawUsage, []);
+    const stats = computePlatformAnalytics(apps, reconciled, [], keys);
+
+    // famio.us gets 1, ichancetek.com recovers BOTH of its iChanceTEK.com key calls (2)!
+    expect(stats.get("app_famio")?.requests).toBe(1);
+    expect(stats.get("app_ichance_new")?.requests).toBe(2);
+    expect(getKeysForApplication(apps[1], keys, apps).map((k) => k.keyId)).toEqual([
+      "key_ichance_legacy",
+    ]);
+
+    // Unbound API key & Console are strictly separated and sum to 100% of total requests
+    const unboundCount = reconciled.filter(
+      (u) => resolveRecordAppScopeId(u, apps, keys) === UNSCOPED_API_KEY_SCOPE_ID
+    ).length;
+    const consoleCount = reconciled.filter(
+      (u) => resolveRecordAppScopeId(u, apps, keys) === CONSOLE_UNSCOPED_APP_ID
+    ).length;
+    expect(unboundCount).toBe(1);
+    expect(consoleCount).toBe(1);
+    expect(
+      (stats.get("app_famio")?.requests ?? 0) +
+        (stats.get("app_ichance_new")?.requests ?? 0) +
+        unboundCount +
+        consoleCount
+    ).toBe(reconciled.length);
+
+    // Filtering by Select All Apps (famio.us + ichancetek.com) returns exactly 3 (1 + 2)
+    expect(
+      filterRecordsByAppScope(reconciled, ["app_famio", "app_ichance_new"], apps, keys)
+    ).toHaveLength(3);
   });
 });
