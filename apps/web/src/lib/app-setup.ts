@@ -184,12 +184,122 @@ export const APP_SETUP_TEMPLATES: AppSetupTemplate[] = [
   },
 ];
 
+export interface MultiAppSetupResolution {
+  selectedTemplates: AppSetupTemplate[];
+  typeLabels: string[];
+  recommendedProfile: RoutingProfile;
+  recommendedStack: IntegrationStackId;
+  recommendedRpm: number;
+  recommendedBudgetUsd: number;
+  combinedDescription: string;
+}
+
+/**
+ * Merges 1 or more selected application types into unified routing profile,
+ * primary code-snippet stack, RPM, budget, and description recommendations.
+ */
+export function resolveMultiAppSetupDefaults(
+  selectedIds: string[]
+): MultiAppSetupResolution {
+  const idSet = new Set(selectedIds);
+  const selected = APP_SETUP_TEMPLATES.filter((t) => idSet.has(t.id));
+  const effective = selected.length > 0 ? selected : [APP_SETUP_TEMPLATES[0]];
+  const effectiveIds = new Set(effective.map((t) => t.id));
+
+  let recommendedProfile: RoutingProfile;
+  if (effective.length === 1) {
+    recommendedProfile = effective[0].defaultProfile;
+  } else if (effectiveIds.has("web_nextjs") || effectiveIds.has("ai_copilot")) {
+    recommendedProfile = "balanced";
+  } else if (
+    effectiveIds.has("high_volume_api") &&
+    (effectiveIds.has("coding_assistant") || effectiveIds.has("backend_agent"))
+  ) {
+    recommendedProfile = "balanced";
+  } else if (effectiveIds.has("backend_agent")) {
+    recommendedProfile = "highest_quality";
+  } else {
+    recommendedProfile = effective[0].defaultProfile;
+  }
+
+  let recommendedStack: IntegrationStackId;
+  if (effective.length === 1) {
+    recommendedStack = effective[0].defaultStack;
+  } else if (effectiveIds.has("ai_copilot")) {
+    recommendedStack = "copilot_dual";
+  } else if (effectiveIds.has("backend_agent")) {
+    recommendedStack = "langchain";
+  } else if (effectiveIds.has("web_nextjs")) {
+    recommendedStack = "openai_ts";
+  } else {
+    recommendedStack = effective[0].defaultStack;
+  }
+
+  const recommendedRpm = Math.max(...effective.map((t) => t.suggestedRpm));
+  const recommendedBudgetUsd = Math.max(...effective.map((t) => t.suggestedBudgetUsd));
+  const typeLabels = effective.map((t) => t.label);
+  const combinedDescription =
+    effective.length === 1
+      ? effective[0].description
+      : `Combined workload (${typeLabels.join(" + ")}) routing across RouteLLM Gateway.`;
+
+  return {
+    selectedTemplates: effective,
+    typeLabels,
+    recommendedProfile,
+    recommendedStack,
+    recommendedRpm,
+    recommendedBudgetUsd,
+    combinedDescription,
+  };
+}
+
+const APP_TYPES_PREFIX_RE = /^\[Types:\s*([^\]]+)\]\s*/i;
+
+/**
+ * Persists multi-select application types cleanly inside the existing Firestore
+ * `description` string without altering backend schemas.
+ */
+export function formatAppDescriptionWithTypes(
+  selectedIds: string[],
+  customNote?: string
+): string {
+  const resolved = resolveMultiAppSetupDefaults(selectedIds);
+  const note = (customNote ?? "").trim();
+  const strippedNote = note.replace(APP_TYPES_PREFIX_RE, "").trim();
+  const prefix = `[Types: ${resolved.typeLabels.join(", ")}]`;
+  return strippedNote ? `${prefix} ${strippedNote}` : `${prefix} ${resolved.combinedDescription}`;
+}
+
+export function parseApplicationTypesFromDescription(description?: string | null): {
+  templateIds: string[];
+  labels: string[];
+  note: string;
+} {
+  const raw = (description ?? "").trim();
+  const match = raw.match(APP_TYPES_PREFIX_RE);
+  if (!match) {
+    return { templateIds: [], labels: [], note: raw };
+  }
+  const parsedLabels = match[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const labelToId = new Map(APP_SETUP_TEMPLATES.map((t) => [t.label.toLowerCase(), t.id]));
+  const templateIds = parsedLabels
+    .map((lbl) => labelToId.get(lbl.toLowerCase()))
+    .filter((id): id is string => Boolean(id));
+  const note = raw.replace(APP_TYPES_PREFIX_RE, "").trim();
+  return { templateIds, labels: parsedLabels, note };
+}
+
 export interface AppIntegrationKitInput {
   gatewayUrl: string;
   appName: string;
   applicationId?: string;
   apiKey?: string | null;
   routingProfile?: string;
+  applicationTypes?: string[];
 }
 
 export interface AppIntegrationKit {
@@ -210,9 +320,13 @@ export function buildAppIntegrationKit(
   const appIdLine = input.applicationId
     ? `ROUTELLM_APPLICATION_ID=${input.applicationId}\n`
     : "";
+  const typesComment =
+    input.applicationTypes && input.applicationTypes.length > 0
+      ? `# Application Types: ${input.applicationTypes.join(", ")}\n`
+      : "";
 
   const envSnippet = `# RouteLLM Gateway — ${input.appName}
-ROUTELLM_BASE_URL=${baseUrlV1}
+${typesComment}ROUTELLM_BASE_URL=${baseUrlV1}
 ROUTELLM_API_KEY=${keyPlaceholder}
 ${appIdLine}ROUTELLM_ROUTING_PROFILE=${profile}
 # Optional: only required if your app also uses direct OpenAI WebRTC Realtime voice / TTS / STT

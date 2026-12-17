@@ -38,13 +38,15 @@ import { gatewayApi } from "@/lib/api/gateway";
 import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
 import {
   APP_SETUP_TEMPLATES,
-  AppSetupTemplate,
   IntegrationStackId,
   buildAppIntegrationKit,
   detectProviderUrlMismatch,
+  formatAppDescriptionWithTypes,
+  parseApplicationTypesFromDescription,
+  resolveMultiAppSetupDefaults,
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
-import { computePlatformAnalytics } from "@/lib/live-telemetry";
+import { computePlatformAnalytics, formatUsdCost } from "@/lib/live-telemetry";
 import {
   ApiKeyRecord,
   ApplicationRecord,
@@ -114,10 +116,12 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Guided Setup Wizard state
+  // Guided Setup Wizard state (multi-select application types)
   const [wizardOpen, setWizardOpen] = useState(true);
   const [wizardInitialized, setWizardInitialized] = useState(false);
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(APP_SETUP_TEMPLATES[0].id);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([
+    APP_SETUP_TEMPLATES[0].id,
+  ]);
   const [appName, setAppName] = useState("");
   const [appDescription, setAppDescription] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -135,6 +139,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editTemplateIds, setEditTemplateIds] = useState<string[]>([]);
   const [editProfile, setEditProfile] = useState<RoutingProfile>("balanced");
   const [editBudget, setEditBudget] = useState("");
   const [savingEditAppId, setSavingEditAppId] = useState<string | null>(null);
@@ -265,14 +270,29 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     URL.revokeObjectURL(url);
   }
 
-  function applyTemplate(tpl: AppSetupTemplate) {
-    setSelectedTemplateId(tpl.id);
-    setRoutingProfile(tpl.defaultProfile);
-    setActiveCodeTab(tpl.defaultStack);
-    setRateLimitRpm(String(tpl.suggestedRpm));
-    setBudget(String(tpl.suggestedBudgetUsd));
-    if (!appDescription.trim()) {
-      setAppDescription(tpl.description);
+  const multiAppDefaults = useMemo(
+    () => resolveMultiAppSetupDefaults(selectedTemplateIds),
+    [selectedTemplateIds]
+  );
+
+  function applySelectedTemplates(nextIds: string[]) {
+    const safeIds = nextIds.length > 0 ? nextIds : [APP_SETUP_TEMPLATES[0].id];
+    const resolved = resolveMultiAppSetupDefaults(safeIds);
+    setSelectedTemplateIds(safeIds);
+    setRoutingProfile(resolved.recommendedProfile);
+    setActiveCodeTab(resolved.recommendedStack);
+    setRateLimitRpm(String(resolved.recommendedRpm));
+    setBudget(String(resolved.recommendedBudgetUsd));
+  }
+
+  function toggleTemplateType(templateId: string) {
+    const exists = selectedTemplateIds.includes(templateId);
+    if (exists) {
+      // Keep at least one application type selected
+      if (selectedTemplateIds.length === 1) return;
+      applySelectedTemplates(selectedTemplateIds.filter((id) => id !== templateId));
+    } else {
+      applySelectedTemplates([...selectedTemplateIds, templateId]);
     }
   }
 
@@ -362,7 +382,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
       const token = await getIdToken();
       const createdApp = await gatewayApi.createApplication(token, activeTenantId, {
         name: appName.trim(),
-        description: appDescription.trim(),
+        description: formatAppDescriptionWithTypes(selectedTemplateIds, appDescription),
         projectId: selectedProjectId || undefined,
         defaultRoutingProfile: routingProfile,
         monthlyBudgetUsd: budget ? Number(budget) : undefined,
@@ -452,9 +472,11 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   }
 
   function startEditApp(app: ApplicationRecord) {
+    const parsed = parseApplicationTypesFromDescription(app.description);
     setEditingAppId(app.applicationId);
     setEditName(app.name);
-    setEditDescription(app.description || "");
+    setEditDescription(parsed.note);
+    setEditTemplateIds(parsed.templateIds);
     setEditProfile((app.defaultRoutingProfile as RoutingProfile) || "balanced");
     setEditBudget(app.monthlyBudgetUsd != null ? String(app.monthlyBudgetUsd) : "");
   }
@@ -466,9 +488,13 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     setFeedback(null);
     try {
       const token = await getIdToken();
+      const serializedDescription =
+        editTemplateIds.length > 0
+          ? formatAppDescriptionWithTypes(editTemplateIds, editDescription)
+          : editDescription.trim();
       await gatewayApi.updateApplication(token, activeTenantId, appId, {
         name: editName.trim(),
-        description: editDescription.trim(),
+        description: serializedDescription,
         defaultRoutingProfile: editProfile,
         monthlyBudgetUsd: editBudget !== "" ? Number(editBudget) : undefined,
       });
@@ -817,40 +843,81 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                 Guided Application Setup Wizard
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                Pick a template, name your application, and we will register it + mint a scoped
-                virtual key + generate ready-to-paste code in one click.
+                Select all application types that apply to your workload, name your application, and
+                we will register it + mint a scoped virtual key + generate ready-to-paste code in
+                one click.
               </p>
             </div>
           </div>
 
-          {/* Step 1: Pick a Template */}
+          {/* Step 1: Pick All Application Types That Apply */}
           <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
-                1
-              </span>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                Choose Your Application Type
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  1
+                </span>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  Choose Your Application Types
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-cyan-500/15 border border-indigo-200 dark:border-cyan-400/30 text-[11px] font-medium text-indigo-700 dark:text-cyan-300">
+                  Select all that apply · {selectedTemplateIds.length} selected
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applySelectedTemplates(APP_SETUP_TEMPLATES.map((t) => t.id))
+                  }
+                  className="text-indigo-600 dark:text-cyan-300 hover:underline font-medium"
+                >
+                  Select All
+                </button>
+                {selectedTemplateIds.length > 1 && (
+                  <>
+                    <span className="text-slate-400">·</span>
+                    <button
+                      type="button"
+                      onClick={() => applySelectedTemplates([APP_SETUP_TEMPLATES[0].id])}
+                      className="text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white hover:underline"
+                    >
+                      Reset
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
               {APP_SETUP_TEMPLATES.map((tpl) => {
-                const selected = selectedTemplateId === tpl.id;
+                const selected = selectedTemplateIds.includes(tpl.id);
                 return (
                   <button
                     key={tpl.id}
                     type="button"
-                    onClick={() => applyTemplate(tpl)}
-                    className={`text-left p-3 rounded-xl border transition ${
+                    aria-pressed={selected}
+                    onClick={() => toggleTemplateType(tpl.id)}
+                    className={`relative text-left p-3.5 rounded-xl border transition ${
                       selected
-                        ? "bg-indigo-50 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/60 shadow-sm"
+                        ? "bg-indigo-50 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm ring-1 ring-indigo-500/30 dark:ring-cyan-400/30"
                         : "bg-white/70 dark:bg-obsidian-950/70 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-slate-600"
                     }`}
                   >
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                      {tpl.label}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white leading-snug">
+                        {tpl.label}
+                      </p>
+                      <span
+                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition ${
+                          selected
+                            ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
+                            : "border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-obsidian-900"
+                        }`}
+                      >
+                        {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                       {tpl.tagline}
                     </p>
                     <span className="inline-block mt-2 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/[0.06] text-[10px] font-mono text-indigo-700 dark:text-cyan-300">
@@ -860,6 +927,17 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                 );
               })}
             </div>
+            {selectedTemplateIds.length > 1 && (
+              <div className="px-3.5 py-2 rounded-xl bg-indigo-50/70 dark:bg-cyan-500/10 border border-indigo-200/80 dark:border-cyan-400/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-indigo-900 dark:text-cyan-200 font-medium">
+                  Multi-type workload: {multiAppDefaults.typeLabels.join(" + ")}
+                </span>
+                <span className="font-mono text-[11px] text-indigo-700 dark:text-cyan-300">
+                  Auto-sized → profile: {multiAppDefaults.recommendedProfile} ·{" "}
+                  {multiAppDefaults.recommendedRpm} RPM · ${multiAppDefaults.recommendedBudgetUsd}/mo
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Step 2: Provider Check (or inline Quick Connect if 0 providers) */}
@@ -1344,12 +1422,14 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
               const stats = platformStatsById.get(app.applicationId);
               const appTraces = tracesByAppId.get(app.applicationId) ?? [];
 
+              const parsedAppMeta = parseApplicationTypesFromDescription(app.description);
               const kit = buildAppIntegrationKit({
                 gatewayUrl: GATEWAY_URL,
                 appName: app.name,
                 applicationId: app.applicationId,
                 apiKey: mintedSecret,
                 routingProfile: app.defaultRoutingProfile,
+                applicationTypes: parsedAppMeta.labels,
               });
 
               const activeSnippet = kit.snippets[activeCodeTab];
@@ -1393,9 +1473,21 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                             </span>
                           )}
                         </div>
-                        {app.description && (
+                        {parsedAppMeta.labels.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {parsedAppMeta.labels.map((lbl) => (
+                              <span
+                                key={`${app.applicationId}-type-${lbl}`}
+                                className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-cyan-500/12 border border-indigo-200/80 dark:border-cyan-400/25 text-[11px] font-medium text-indigo-700 dark:text-cyan-300"
+                              >
+                                {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {parsedAppMeta.note && (
                           <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1">
-                            {app.description}
+                            {parsedAppMeta.note}
                           </p>
                         )}
                         <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
@@ -1525,7 +1617,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                       <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
                         <span className="block text-slate-500 dark:text-slate-400">Cost</span>
                         <span className="font-mono text-base font-bold text-slate-950 dark:text-white">
-                          {stats?.costUsd != null ? `$${stats.costUsd.toFixed(4)}` : "Not Available"}
+                          {formatUsdCost(stats?.costUsd)}
                         </span>
                       </div>
                       <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200/70 dark:border-white/[0.05]">
@@ -1623,6 +1715,38 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                               placeholder="Platform purpose or domain"
                               className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
                             />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Application Types (Select all that apply)
+                          </label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {APP_SETUP_TEMPLATES.map((tpl) => {
+                              const checked = editTemplateIds.includes(tpl.id);
+                              return (
+                                <button
+                                  key={`edit-type-${tpl.id}`}
+                                  type="button"
+                                  aria-pressed={checked}
+                                  onClick={() =>
+                                    setEditTemplateIds((prev) =>
+                                      prev.includes(tpl.id)
+                                        ? prev.filter((id) => id !== tpl.id)
+                                        : [...prev, tpl.id]
+                                    )
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${
+                                    checked
+                                      ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500"
+                                      : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400"
+                                  }`}
+                                >
+                                  {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                                  {tpl.label}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                         <div className="flex justify-end">

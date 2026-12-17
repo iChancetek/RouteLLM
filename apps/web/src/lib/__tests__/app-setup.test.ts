@@ -3,6 +3,9 @@ import {
   APP_SETUP_TEMPLATES,
   buildAppIntegrationKit,
   detectProviderUrlMismatch,
+  formatAppDescriptionWithTypes,
+  parseApplicationTypesFromDescription,
+  resolveMultiAppSetupDefaults,
   sanitizeProviderApiKey,
 } from "../app-setup";
 import { ProviderPresetDescriptor } from "../types";
@@ -81,6 +84,54 @@ describe("app-setup helpers", () => {
     expect(kit.snippets.langchain.code).toContain("ChatOpenAI");
     expect(kit.snippets.copilot_dual.code).toContain("directAudioClient");
     expect(kit.snippets.curl.code).toContain("Authorization: Bearer rllm_live_demo_secret");
+  });
+
+  it("resolves multi-select application types and round-trips them cleanly through description metadata", () => {
+    const combined = resolveMultiAppSetupDefaults([
+      "web_nextjs",
+      "ai_copilot",
+      "backend_agent",
+      "high_volume_api",
+    ]);
+
+    expect(combined.selectedTemplates).toHaveLength(4);
+    expect(combined.recommendedProfile).toBe("balanced");
+    expect(combined.recommendedStack).toBe("copilot_dual");
+    expect(combined.recommendedRpm).toBe(300);
+    expect(combined.recommendedBudgetUsd).toBe(250);
+    expect(combined.typeLabels).toEqual([
+      "Web / Next.js App",
+      "AI Copilot (Chat + Voice)",
+      "Agent / Workflow Pipeline",
+      "High-Volume / Cost-Optimized",
+    ]);
+
+    const encoded = formatAppDescriptionWithTypes(
+      ["web_nextjs", "ai_copilot"],
+      "Primary customer portal"
+    );
+    expect(encoded).toBe(
+      "[Types: Web / Next.js App, AI Copilot (Chat + Voice)] Primary customer portal"
+    );
+
+    const parsed = parseApplicationTypesFromDescription(encoded);
+    expect(parsed.templateIds).toEqual(["web_nextjs", "ai_copilot"]);
+    expect(parsed.labels).toEqual(["Web / Next.js App", "AI Copilot (Chat + Voice)"]);
+    expect(parsed.note).toBe("Primary customer portal");
+
+    const legacy = parseApplicationTypesFromDescription("Plain custom app description");
+    expect(legacy.templateIds).toEqual([]);
+    expect(legacy.labels).toEqual([]);
+    expect(legacy.note).toBe("Plain custom app description");
+
+    const kit = buildAppIntegrationKit({
+      gatewayUrl: "https://routellm-gateway-example.run.app",
+      appName: "ichancetek.com",
+      applicationTypes: parsed.labels,
+    });
+    expect(kit.envSnippet).toContain(
+      "# Application Types: Web / Next.js App, AI Copilot (Chat + Voice)"
+    );
   });
 });
 
