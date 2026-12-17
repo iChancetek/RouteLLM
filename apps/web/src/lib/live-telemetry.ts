@@ -147,6 +147,9 @@ export interface PlatformAnalyticsRow {
   applicationId: string;
   name: string;
   requests: number;
+  succeeded: number;
+  failed: number;
+  successRatePct: number | null;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
@@ -154,6 +157,26 @@ export interface PlatformAnalyticsRow {
   avgLatencyMs: number | null;
   activeModels: string[];
   lastActivityAt: string | null;
+}
+
+export const CONSOLE_UNSCOPED_APP_ID = "__console__";
+
+/**
+ * Filters usage or request trace records to the active Overview application scope.
+ * - `selectedAppIds === null` => Combined Workspace mode (returns all records).
+ * - `selectedAppIds` array => returns records belonging to any selected applicationId
+ *   (including `CONSOLE_UNSCOPED_APP_ID` for direct console / unscoped traffic).
+ */
+export function filterRecordsByAppScope<T extends { applicationId?: string | null }>(
+  records: T[],
+  selectedAppIds: string[] | null
+): T[] {
+  if (selectedAppIds === null) return records;
+  const set = new Set(selectedAppIds);
+  return records.filter((r) => {
+    const key = r.applicationId || CONSOLE_UNSCOPED_APP_ID;
+    return set.has(key);
+  });
 }
 
 export interface TrafficShareSummary {
@@ -639,6 +662,9 @@ export function computePlatformAnalytics(
       applicationId: app.applicationId,
       name: app.name,
       requests: 0,
+      succeeded: 0,
+      failed: 0,
+      successRatePct: null,
       inputTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
@@ -653,40 +679,64 @@ export function computePlatformAnalytics(
   const costSums = new Map<string, { sum: number; count: number }>();
   const modelSets = new Map<string, Set<string>>();
 
-  const source =
-    requestTraces && requestTraces.length > 0
-      ? requestTraces.map((r) => ({
-          applicationId: r.applicationId,
-          modelKey: `${r.servingProvider}/${r.resolvedModelId}`,
-          inputTokens: r.inputTokens,
-          outputTokens: r.outputTokens,
-          totalTokens: r.totalTokens,
-          estimatedCostUsd: resolveRecordCostUsd({
-            servingProvider: r.servingProvider,
-            modelId: r.resolvedModelId,
-            inputTokens: r.inputTokens,
-            outputTokens: r.outputTokens,
-            estimatedCostUsd: r.estimatedCostUsd,
-          }),
-          latencyMs: r.latencyMs,
-          createdAt: r.createdAt,
-        }))
-      : usageRecords.map((u) => ({
-          applicationId: u.applicationId,
-          modelKey: `${u.servingProvider}/${u.modelId}`,
-          inputTokens: u.inputTokens,
-          outputTokens: u.outputTokens,
-          totalTokens: u.totalTokens,
-          estimatedCostUsd: resolveRecordCostUsd(u),
-          latencyMs: u.latencyMs,
-          createdAt: u.createdAt,
-        }));
+  // Deduplicate by requestId across requestTraces + usageRecords so neither misses events
+  const seenReqIds = new Set<string>();
+  const source: Array<{
+    applicationId?: string | null;
+    modelKey: string;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number | null;
+    latencyMs: number;
+    status: string;
+    createdAt: string;
+  }> = [];
+
+  for (const r of requestTraces ?? []) {
+    if (r.requestId) seenReqIds.add(r.requestId);
+    source.push({
+      applicationId: r.applicationId,
+      modelKey: `${r.servingProvider}/${r.resolvedModelId}`,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      totalTokens: r.totalTokens,
+      estimatedCostUsd: resolveRecordCostUsd({
+        servingProvider: r.servingProvider,
+        modelId: r.resolvedModelId,
+        inputTokens: r.inputTokens,
+        outputTokens: r.outputTokens,
+        estimatedCostUsd: r.estimatedCostUsd,
+      }),
+      latencyMs: r.latencyMs,
+      status: r.status,
+      createdAt: r.createdAt,
+    });
+  }
+
+  for (const u of usageRecords) {
+    if (u.requestId && seenReqIds.has(u.requestId)) continue;
+    if (u.requestId) seenReqIds.add(u.requestId);
+    source.push({
+      applicationId: u.applicationId,
+      modelKey: `${u.servingProvider}/${u.modelId}`,
+      inputTokens: u.inputTokens,
+      outputTokens: u.outputTokens,
+      totalTokens: u.totalTokens,
+      estimatedCostUsd: resolveRecordCostUsd(u),
+      latencyMs: u.latencyMs,
+      status: u.status,
+      createdAt: u.createdAt,
+    });
+  }
 
   for (const item of source) {
     if (!item.applicationId) continue;
     const row = byApp.get(item.applicationId);
     if (!row) continue;
     row.requests += 1;
+    if (item.status === "succeeded") row.succeeded += 1;
+    else row.failed += 1;
     row.inputTokens += item.inputTokens || 0;
     row.outputTokens += item.outputTokens || 0;
     row.totalTokens += item.totalTokens || 0;
@@ -716,6 +766,7 @@ export function computePlatformAnalytics(
     row.avgLatencyMs = l && l.count > 0 ? Math.round(l.sum / l.count) : null;
     row.costUsd = c && c.count > 0 ? c.sum : null;
     row.activeModels = Array.from(modelSets.get(appId) ?? []);
+    row.successRatePct = row.requests > 0 ? (row.succeeded / row.requests) * 100 : null;
   }
   return byApp;
 }

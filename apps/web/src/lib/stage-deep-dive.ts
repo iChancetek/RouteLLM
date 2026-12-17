@@ -13,12 +13,15 @@ import {
   ApiKeyRecord,
   ApplicationRecord,
   ModelRegistryEntry,
+  ProjectRecord,
   ProviderConnectionRecord,
   ProviderModelTelemetrySummary,
   RequestTraceRecord,
   RoutingPolicyRecord,
   UsageMeteringRecord,
 } from "@/lib/types";
+import { parseApplicationTypesFromDescription } from "@/lib/app-setup";
+import { computePlatformAnalytics } from "@/lib/live-telemetry";
 
 export interface StageDeepDiveContext {
   stageId: string;
@@ -1705,5 +1708,405 @@ export function buildModelDeepDive(ctx: ModelDeepDiveContext): DeepDiveContent {
     items: matchedUsage.slice(0, 20).map(toModelExecItem),
     actionLabel: "Browse Model Marketplace",
     actionSection: "model-marketplace",
+  };
+}
+
+export interface ApplicationDeepDiveContext {
+  app: ApplicationRecord;
+  project?: ProjectRecord | null;
+  usage: UsageMeteringRecord[];
+  requestTraces: RequestTraceRecord[];
+  apiKeys: ApiKeyRecord[];
+  models?: ModelRegistryEntry[];
+  onInspectUsage?: (u: UsageMeteringRecord) => void;
+  onInspectRequestId?: (requestId: string) => void;
+  onSelectAppScope?: (applicationId: string) => void;
+  onNavigate?: (sectionId: string) => void;
+}
+
+/**
+ * Produces a comprehensive per-application DeepDiveContent displaying all individual metrics
+ * for one application (requests, ok/fail, input/output/total tokens, verified cost, avg latency,
+ * active models donut, scoped virtual keys, and clickable live executions).
+ */
+export function buildApplicationDeepDive(ctx: ApplicationDeepDiveContext): DeepDiveContent {
+  const {
+    app,
+    project,
+    usage,
+    requestTraces,
+    apiKeys,
+    models = [],
+    onInspectUsage,
+    onInspectRequestId,
+    onSelectAppScope,
+    onNavigate,
+  } = ctx;
+
+  const appUsage = usage.filter((u) => u.applicationId === app.applicationId);
+  const appTraces = requestTraces.filter((r) => r.applicationId === app.applicationId);
+  const boundKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
+  const activeBoundKeys = boundKeys.filter((k) => k.status === "active");
+  const stats = computePlatformAnalytics([app], appUsage, appTraces).get(app.applicationId);
+  const appAnalytics = computeTrafficShareAnalytics(appUsage);
+  const parsedTypes = parseApplicationTypesFromDescription(app.description);
+
+  const totalReqs = stats?.requests ?? appAnalytics.totalRequests;
+  const totalTokens = stats?.totalTokens ?? appAnalytics.totalTokens;
+  const totalIn = stats?.inputTokens ?? appAnalytics.totalInputTokens;
+  const totalOut = stats?.outputTokens ?? appAnalytics.totalOutputTokens;
+  const totalCost = stats?.costUsd ?? appAnalytics.totalCostUsd;
+  const avgLatency = stats?.avgLatencyMs ?? appAnalytics.avgLatencyMs;
+  const succeeded = stats?.succeeded ?? appAnalytics.succeededRequests;
+  const failed = stats?.failed ?? appAnalytics.failedRequests;
+
+  const handleTrace = (reqId: string) => {
+    if (onInspectRequestId) {
+      onInspectRequestId(reqId);
+      return;
+    }
+    const foundUsage = appUsage.find((u) => u.requestId === reqId);
+    if (foundUsage && onInspectUsage) {
+      onInspectUsage(foundUsage);
+    }
+  };
+
+  const toExecItem = (u: UsageMeteringRecord): DeepDiveItem => ({
+    id: `app-dd-u-${u.usageId}`,
+    title: `${u.servingProvider}/${u.modelId}`,
+    subtitle: `${u.inputTokens.toLocaleString()} in / ${u.outputTokens.toLocaleString()} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+    badge: u.status,
+    badgeTone: u.status === "succeeded" ? "emerald" : "rose",
+    metric: `${Math.round(u.latencyMs)} ms`,
+    onClick: onInspectUsage ? () => onInspectUsage(u) : () => handleTrace(u.requestId),
+  });
+
+  const modelDetailById: Record<string, DeepDiveContent> = {};
+  const modelDonut = appAnalytics.models.slice(0, 6).map((m, idx) => {
+    const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+    modelDetailById[m.key] = buildModelDeepDive({
+      modelKey: m.key,
+      models,
+      usage: appUsage,
+      applications: [app],
+      onInspectUsage,
+      onInspectRequestId,
+    });
+    return {
+      id: m.key,
+      label: m.modelId,
+      sublabel: `${m.provider} · ${formatUsdCost(m.costUsd)}`,
+      value: m.requests,
+      requests: m.requests,
+      totalTokens: m.totalTokens,
+      costUsd: m.costUsd,
+      avgLatencyMs: m.avgLatencyMs,
+      color: pal.hex,
+      gradientTo: pal.to,
+      depthColor: pal.depth,
+    };
+  });
+
+  const items: DeepDiveItem[] = [
+    ...(onSelectAppScope
+      ? [
+          {
+            id: `app-dd-scope-${app.applicationId}`,
+            title: `Focus Overview Dashboard on ${app.name}`,
+            subtitle: `Filter all Overview KPIs, 3D charts, workloads & traffic streams exclusively to ${app.name}.`,
+            badge: "filter scope",
+            badgeTone: "indigo" as const,
+            onClick: () => onSelectAppScope(app.applicationId),
+          },
+        ]
+      : []),
+    ...boundKeys.map((k) => ({
+      id: `app-dd-key-${k.keyId}`,
+      title: `Virtual Key · ${k.label} (${k.keyPrefix}_••••)`,
+      subtitle: `Scopes: ${k.scopes.join(", ")} · Last used: ${
+        k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "Never"
+      }`,
+      badge: k.status,
+      badgeTone: (k.status === "active" ? "emerald" : "rose") as "emerald" | "rose",
+      metric: `${k.requestCount ?? 0} req`,
+      tags: [
+        ...(k.rateLimitRpm ? [{ label: `${k.rateLimitRpm} RPM`, tone: "cyan" as const }] : []),
+        ...(k.budgetLimitUsd != null
+          ? [{ label: `$${k.budgetLimitUsd} cap`, tone: "amber" as const }]
+          : []),
+      ],
+      onClick: onNavigate ? () => onNavigate("api-management") : undefined,
+    })),
+    ...(appUsage.length > 0
+      ? appUsage.slice(0, 15).map(toExecItem)
+      : appTraces.slice(0, 15).map((tr) => ({
+          id: `app-dd-tr-${tr.requestId}`,
+          title: `${tr.servingProvider}/${tr.resolvedModelId}`,
+          subtitle: `${tr.inputTokens.toLocaleString()} in / ${tr.outputTokens.toLocaleString()} out · ${new Date(tr.createdAt).toLocaleTimeString()}`,
+          badge: tr.status,
+          badgeTone: (tr.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
+          metric: `${Math.round(tr.latencyMs)} ms`,
+          onClick: () => handleTrace(tr.requestId),
+        }))),
+  ];
+
+  const subtitleParts = [
+    `ID: ${app.applicationId}`,
+    `Profile: ${app.defaultRoutingProfile}`,
+    ...(project ? [`Project: ${project.name} (${project.environment})`] : []),
+    ...(parsedTypes.labels.length > 0 ? [`Types: ${parsedTypes.labels.join(", ")}`] : []),
+  ];
+
+  return {
+    eyebrow: `Individual Application Metrics · ${app.status === "active" ? "Connected" : "Paused"}`,
+    title: app.name,
+    subtitle: subtitleParts.join(" · "),
+    accentColor: "#2563eb",
+    kpis: [
+      {
+        label: "Routed Requests",
+        value: totalReqs.toLocaleString(),
+        hint: `${succeeded} ok · ${failed} failed`,
+        detail: {
+          eyebrow: `${app.name} · Execution History`,
+          title: `All Requests for ${app.name} (${totalReqs})`,
+          subtitle: `${succeeded} succeeded · ${failed} failed`,
+          accentColor: "#2563eb",
+          itemsTitle: `Live Executions (${appUsage.length})`,
+          items: appUsage.slice(0, 25).map(toExecItem),
+          actionLabel: "Open Applications Studio",
+          actionSection: "applications",
+        },
+      },
+      {
+        label: "Tokens & Est. Cost",
+        value: totalTokens.toLocaleString(),
+        hint: `${formatUsdCost(totalCost)} (${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out)`,
+        detail: {
+          eyebrow: `${app.name} · Token & Spend Breakdown`,
+          title: `${app.name} Spend: ${formatUsdCost(totalCost)}`,
+          subtitle: `${totalIn.toLocaleString()} prompt tokens · ${totalOut.toLocaleString()} completion tokens`,
+          accentColor: "#eab308",
+          itemsTitle: "Highest Token Calls",
+          items: [...appUsage]
+            .sort((a, b) => b.totalTokens - a.totalTokens)
+            .slice(0, 25)
+            .map(toExecItem),
+          actionLabel: "Open Cost Intelligence",
+          actionSection: "cost-intelligence",
+        },
+      },
+      {
+        label: "Avg Latency & Keys",
+        value: avgLatency != null ? `${avgLatency} ms` : "Ready",
+        hint: `${activeBoundKeys.length} active key(s) · ${stats?.activeModels.length ?? 0} model(s)`,
+        detail: {
+          eyebrow: `${app.name} · Latency Ranking`,
+          title: `${app.name} Latency (${avgLatency != null ? `${avgLatency} ms avg` : "Standby"})`,
+          subtitle: `${activeBoundKeys.length} active virtual key(s) bound to ${app.name}.`,
+          accentColor: "#dc2626",
+          itemsTitle: "Slowest Requests First",
+          items: [...appUsage]
+            .sort((a, b) => b.latencyMs - a.latencyMs)
+            .slice(0, 25)
+            .map(toExecItem),
+          actionLabel: "Open Observability",
+          actionSection: "observability",
+        },
+      },
+    ],
+    donut:
+      modelDonut.length > 0
+        ? {
+            title: `Active Models Serving ${app.name}`,
+            centerLabel: "Calls",
+            data: modelDonut,
+            detailById: modelDetailById,
+          }
+        : undefined,
+    itemsTitle: `Scoped Keys & Recent Executions for ${app.name}`,
+    items,
+    actionLabel: "Open Connected Platforms Studio",
+    actionSection: "applications",
+  };
+}
+
+export interface ProjectDeepDiveContext {
+  project: ProjectRecord;
+  applications: ApplicationRecord[];
+  usage: UsageMeteringRecord[];
+  requestTraces: RequestTraceRecord[];
+  apiKeys: ApiKeyRecord[];
+  models?: ModelRegistryEntry[];
+  onInspectUsage?: (u: UsageMeteringRecord) => void;
+  onInspectRequestId?: (requestId: string) => void;
+  onSelectAppScope?: (applicationId: string) => void;
+  onSelectProjectApps?: (applicationIds: string[]) => void;
+  onNavigate?: (sectionId: string) => void;
+}
+
+/**
+ * Produces a Project DeepDiveContent (e.g. "ChanceTEK Web" with `famio.us` and `elitebooks`)
+ * showing combined project KPIs AND every individual linked application with its live metrics.
+ * Clicking any linked app drills directly into `buildApplicationDeepDive`.
+ */
+export function buildProjectDeepDive(ctx: ProjectDeepDiveContext): DeepDiveContent {
+  const {
+    project,
+    applications,
+    usage,
+    requestTraces,
+    apiKeys,
+    models = [],
+    onInspectUsage,
+    onInspectRequestId,
+    onSelectAppScope,
+    onSelectProjectApps,
+    onNavigate,
+  } = ctx;
+
+  const linkedApps = applications.filter((a) => a.projectId === project.projectId);
+  const linkedAppIds = new Set(linkedApps.map((a) => a.applicationId));
+  const statsByApp = computePlatformAnalytics(linkedApps, usage, requestTraces);
+
+  const projectUsage = usage.filter(
+    (u) => u.projectId === project.projectId || (u.applicationId ? linkedAppIds.has(u.applicationId) : false)
+  );
+  const projectAnalytics = computeTrafficShareAnalytics(projectUsage);
+
+  const appDetailById: Record<string, DeepDiveContent> = {};
+  const appItems: DeepDiveItem[] = linkedApps.map((app) => {
+    const s = statsByApp.get(app.applicationId);
+    const boundKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
+    const parsedTypes = parseApplicationTypesFromDescription(app.description);
+    const appDetail = buildApplicationDeepDive({
+      app,
+      project,
+      usage,
+      requestTraces,
+      apiKeys,
+      models,
+      onInspectUsage,
+      onInspectRequestId,
+      onSelectAppScope,
+      onNavigate,
+    });
+    appDetailById[app.applicationId] = appDetail;
+
+    const tags: DeepDiveTag[] = [
+      { label: `Profile: ${app.defaultRoutingProfile}`, tone: "indigo" },
+      { label: `${boundKeys.filter((k) => k.status === "active").length} active key(s)`, tone: "cyan" },
+      ...(app.monthlyBudgetUsd != null
+        ? [{ label: `Budget: $${app.monthlyBudgetUsd}/mo`, tone: "amber" as const }]
+        : []),
+      ...parsedTypes.labels.slice(0, 2).map((lbl) => ({ label: lbl, tone: "slate" as const })),
+      ...(s && s.activeModels.length > 0
+        ? [{ label: `Models: ${s.activeModels.slice(0, 2).join(", ")}`, tone: "emerald" as const }]
+        : []),
+    ];
+
+    return {
+      id: `proj-app-${app.applicationId}`,
+      title: app.name,
+      subtitle: `ID: ${app.applicationId} · ${
+        s?.requests ?? 0
+      } req (${s?.succeeded ?? 0} ok / ${s?.failed ?? 0} failed) · ${(
+        s?.totalTokens ?? 0
+      ).toLocaleString()} tok · Est. ${formatUsdCost(s?.costUsd)}`,
+      badge: app.status === "active" ? "connected" : "paused",
+      badgeTone: app.status === "active" ? "emerald" : "amber",
+      metric:
+        s?.avgLatencyMs != null
+          ? `${s.avgLatencyMs} ms · ${s.requests} req`
+          : `${s?.requests ?? 0} req`,
+      detailLines: [
+        `Input / Output Tokens: ${(s?.inputTokens ?? 0).toLocaleString()} in · ${(
+          s?.outputTokens ?? 0
+        ).toLocaleString()} out · Last Activity: ${
+          s?.lastActivityAt ? new Date(s.lastActivityAt).toLocaleString() : "No traffic yet"
+        }`,
+      ],
+      tags,
+      detail: appDetail,
+    };
+  });
+
+  const appTrafficDonut = linkedApps
+    .map((app, idx) => {
+      const s = statsByApp.get(app.applicationId);
+      const pal = PRIMARY_RBY_PALETTE[idx % PRIMARY_RBY_PALETTE.length];
+      return {
+        id: app.applicationId,
+        label: app.name,
+        sublabel: `${(s?.totalTokens ?? 0).toLocaleString()} tok · ${formatUsdCost(s?.costUsd)}`,
+        value: s?.requests ?? 0,
+        requests: s?.requests ?? 0,
+        totalTokens: s?.totalTokens ?? 0,
+        costUsd: s?.costUsd ?? null,
+        avgLatencyMs: s?.avgLatencyMs ?? null,
+        color: pal.hex,
+        gradientTo: pal.to,
+        depthColor: pal.depth,
+      };
+    })
+    .filter((d) => d.value > 0);
+
+  return {
+    eyebrow: `Project Portfolio · ${project.environment.toUpperCase()}`,
+    title: project.name,
+    subtitle: `Project ID: ${project.projectId} · ${linkedApps.length} linked app${
+      linkedApps.length === 1 ? "" : "s"
+    }${linkedApps.length > 0 ? ` (${linkedApps.map((a) => a.name).join(", ")})` : ""}. Click any application below for its individual metrics & traces.`,
+    accentColor: "#4f46e5",
+    kpis: [
+      {
+        label: "Linked Apps",
+        value: String(linkedApps.length),
+        hint: linkedApps.map((a) => a.name).join(", ") || "No apps assigned",
+        onClick:
+          onSelectProjectApps && linkedApps.length > 0
+            ? () => onSelectProjectApps(linkedApps.map((a) => a.applicationId))
+            : onNavigate
+              ? () => onNavigate("applications")
+              : undefined,
+      },
+      {
+        label: "Combined Requests",
+        value: projectAnalytics.totalRequests.toLocaleString(),
+        hint: `${projectAnalytics.succeededRequests} ok · ${projectAnalytics.failedRequests} failed`,
+      },
+      {
+        label: "Tokens & Est. Cost",
+        value: projectAnalytics.totalTokens.toLocaleString(),
+        hint: `Est. ${formatUsdCost(projectAnalytics.totalCostUsd)}`,
+      },
+    ],
+    donut:
+      appTrafficDonut.length > 0
+        ? {
+            title: `Request Share Across Apps in ${project.name}`,
+            centerLabel: "Calls",
+            data: appTrafficDonut,
+            detailById: appDetailById,
+          }
+        : undefined,
+    itemsTitle: `Applications in ${project.name} — Click Any App for Individual Deep Dive`,
+    items: [
+      ...(onSelectProjectApps && linkedApps.length > 0
+        ? [
+            {
+              id: `proj-focus-${project.projectId}`,
+              title: `Filter Overview to ${project.name} (${linkedApps.length} apps combined)`,
+              subtitle: `View combined metrics exclusively for ${linkedApps.map((a) => a.name).join(" + ")}.`,
+              badge: "filter scope",
+              badgeTone: "indigo" as const,
+              onClick: () => onSelectProjectApps(linkedApps.map((a) => a.applicationId)),
+            },
+          ]
+        : []),
+      ...appItems,
+    ],
+    actionLabel: "Manage Projects & Apps",
+    actionSection: "applications",
   };
 }

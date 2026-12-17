@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   Box,
   Check,
   CheckCircle2,
@@ -47,6 +48,8 @@ import {
   sanitizeProviderApiKey,
 } from "@/lib/app-setup";
 import { computePlatformAnalytics, formatUsdCost } from "@/lib/live-telemetry";
+import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
+import { buildProjectDeepDive } from "@/lib/stage-deep-dive";
 import {
   ApiKeyRecord,
   ApplicationRecord,
@@ -136,6 +139,8 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   // Connected Platform Management state (Edit / Pause-Connect / Delete Guard / Filter)
   const [platformSearch, setPlatformSearch] = useState("");
   const [platformStatusFilter, setPlatformStatusFilter] = useState<"all" | "active" | "paused">("all");
+  const [filterProjectId, setFilterProjectId] = useState<string>("");
+  const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -243,6 +248,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
       onUsage: (items) => setUsageRecords(items),
       onRequests: (items) => setRequestTraces(items),
       onApplications: (items) => setApps(items),
+      onProjects: (items) => setProjects(items),
       onApiKeys: (items) => setApiKeys(items),
       onProviders: (items) => setProviders(items),
     });
@@ -669,6 +675,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const filteredApps = useMemo(() => {
     const q = platformSearch.trim().toLowerCase();
     return apps.filter((a) => {
+      if (filterProjectId && a.projectId !== filterProjectId) return false;
       if (platformStatusFilter !== "all" && a.status !== platformStatusFilter) return false;
       if (!q) return true;
       return (
@@ -678,7 +685,32 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         a.defaultRoutingProfile.toLowerCase().includes(q)
       );
     });
-  }, [apps, platformSearch, platformStatusFilter]);
+  }, [apps, platformSearch, platformStatusFilter, filterProjectId]);
+
+  function openProjectInspector(project: ProjectRecord) {
+    setDeepDive(
+      buildProjectDeepDive({
+        project,
+        applications: apps,
+        usage: usageRecords,
+        requestTraces,
+        apiKeys,
+        onSelectAppScope: (appId) => {
+          setExpandedAppId(appId);
+          setFilterProjectId(project.projectId);
+          setDeepDive(null);
+        },
+        onSelectProjectApps: () => {
+          setFilterProjectId(project.projectId);
+          setDeepDive(null);
+        },
+        onNavigate: (sec) => {
+          onNavigate?.(sec);
+          setDeepDive(null);
+        },
+      })
+    );
+  }
 
   const activeKeysCount = apiKeys.filter((k) => k.status === "active").length;
   const connectedPlatformsCount = apps.filter((a) => a.status === "active").length;
@@ -1356,6 +1388,17 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {filterProjectId && (
+              <button
+                type="button"
+                onClick={() => setFilterProjectId("")}
+                className="px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/35 text-xs font-medium text-indigo-700 dark:text-indigo-200 inline-flex items-center gap-1.5"
+              >
+                <FolderKanban className="w-3.5 h-3.5" />
+                Project: {projects.find((p) => p.projectId === filterProjectId)?.name ?? filterProjectId}
+                <span className="font-bold">×</span>
+              </button>
+            )}
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -2187,27 +2230,83 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
             production applications cleanly.
           </p>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {projects.map((p) => {
-              const linkedCount = apps.filter((a) => a.projectId === p.projectId).length;
+              const linkedApps = apps.filter((a) => a.projectId === p.projectId);
+              const projReqs = linkedApps.reduce(
+                (acc, a) => acc + (platformStatsById.get(a.applicationId)?.requests ?? 0),
+                0
+              );
+              const projTokens = linkedApps.reduce(
+                (acc, a) => acc + (platformStatsById.get(a.applicationId)?.totalTokens ?? 0),
+                0
+              );
+              const projCost = linkedApps.reduce((acc, a) => {
+                const c = platformStatsById.get(a.applicationId)?.costUsd;
+                return c != null ? acc + c : acc;
+              }, 0);
+              const isFiltered = filterProjectId === p.projectId;
               return (
-                <div
+                <button
                   key={p.projectId}
-                  className="p-3 rounded-xl bg-slate-50 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs"
+                  type="button"
+                  onClick={() => openProjectInspector(p)}
+                  className={`text-left p-4 rounded-xl border transition space-y-2.5 group cursor-pointer ${
+                    isFiltered
+                      ? "bg-indigo-50/70 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm"
+                      : "bg-slate-50 hover:bg-indigo-50/50 dark:bg-obsidian-950 dark:hover:bg-white/[0.04] border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-cyan-400/50"
+                  }`}
                 >
-                  <div>
-                    <p className="text-slate-900 dark:text-white font-medium">{p.name}</p>
-                    <p className="text-[11px] font-mono text-slate-500">
-                      {p.environment} · {linkedCount} app{linkedCount === 1 ? "" : "s"}
-                    </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm text-slate-950 dark:text-white font-semibold group-hover:text-indigo-600 dark:group-hover:text-cyan-300 transition">
+                        {p.name}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                        {p.environment} · {linkedApps.length} app{linkedApps.length === 1 ? "" : "s"} ·{" "}
+                        {projReqs.toLocaleString()} req · {projTokens.toLocaleString()} tok
+                        {projCost > 0 ? ` · ${formatUsdCost(projCost)}` : ""}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-mono text-indigo-600 dark:text-cyan-300 inline-flex items-center gap-0.5 shrink-0 font-semibold">
+                      Inspect <ArrowUpRight className="w-3 h-3" />
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono text-slate-400">{p.projectId}</span>
-                </div>
+
+                  {linkedApps.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {linkedApps.map((la) => {
+                        const laStats = platformStatsById.get(la.applicationId);
+                        return (
+                          <span
+                            key={`pchip-${la.applicationId}`}
+                            className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.1] text-[11px] font-medium text-slate-800 dark:text-slate-200"
+                          >
+                            {la.name}{" "}
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              ({laStats?.requests ?? 0} req)
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">No applications assigned yet</p>
+                  )}
+
+                  <p className="text-[10px] font-mono text-slate-400">{p.projectId}</p>
+                </button>
               );
             })}
           </div>
         )}
       </div>
+
+      <DeepDiveDrawer
+        content={deepDive}
+        onClose={() => setDeepDive(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

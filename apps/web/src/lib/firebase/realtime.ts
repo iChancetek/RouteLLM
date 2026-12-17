@@ -11,6 +11,7 @@ import { getFirebaseDb, isFirebaseClientConfigured } from "@/lib/firebase/client
 import {
   ApiKeyRecord,
   ApplicationRecord,
+  ProjectRecord,
   ProviderConnectionRecord,
   RequestTraceRecord,
   UsageMeteringRecord,
@@ -95,6 +96,7 @@ export interface TenantRealtimeCallbacks {
   onRequests?: (records: RequestTraceRecord[]) => void;
   onProviders?: (records: ProviderConnectionRecord[]) => void;
   onApplications?: (records: ApplicationRecord[]) => void;
+  onProjects?: (records: ProjectRecord[]) => void;
   onApiKeys?: (records: ApiKeyRecord[]) => void;
   onStatusChange?: (status: "live_push" | "fallback") => void;
   onLiveEvent?: (source: string) => void;
@@ -239,6 +241,29 @@ export function subscribeTenantRealtimeTelemetry(
           );
           callbacks.onApplications?.(items);
           markConnected("applications");
+        },
+        () => {
+          // fallback silently
+        }
+      )
+    );
+  }
+
+  if (callbacks.onProjects) {
+    const projQ = query(
+      collection(db, "tenants", tenantId, "projects"),
+      orderBy("createdAt", "desc"),
+      limit(100)
+    );
+    unsubs.push(
+      onSnapshot(
+        projQ,
+        (snap) => {
+          const items = snap.docs.map((d) =>
+            normalizeFirestoreData<ProjectRecord>(d.data())
+          );
+          callbacks.onProjects?.(items);
+          markConnected("projects");
         },
         () => {
           // fallback silently

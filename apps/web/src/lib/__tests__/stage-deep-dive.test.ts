@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { buildCoreStageDeepDive, buildModelDeepDive } from "../stage-deep-dive";
+import {
+  buildApplicationDeepDive,
+  buildCoreStageDeepDive,
+  buildModelDeepDive,
+  buildProjectDeepDive,
+} from "../stage-deep-dive";
+import {
+  CONSOLE_UNSCOPED_APP_ID,
+  filterRecordsByAppScope,
+} from "../live-telemetry";
 import {
   ApiKeyRecord,
   ApplicationRecord,
   ModelRegistryEntry,
+  ProjectRecord,
   ProviderConnectionRecord,
   RequestTraceRecord,
   RoutingPolicyRecord,
@@ -314,5 +324,90 @@ describe("buildCoreStageDeepDive", () => {
     for (const kpi of dive.kpis ?? []) {
       expect(kpi.detail).toBeDefined();
     }
+  });
+
+  it("filters records by individual app, multi-app subset, console, or combined workspace scope", () => {
+    const records = [
+      { ...SAMPLE_USAGE[0], applicationId: "app_famio" },
+      { ...SAMPLE_USAGE[1], applicationId: "app_elitebooks" },
+      { ...SAMPLE_USAGE[1], usageId: "u3", requestId: "req_3", applicationId: null },
+    ];
+
+    expect(filterRecordsByAppScope(records, null)).toHaveLength(3);
+    expect(filterRecordsByAppScope(records, ["app_famio"])).toHaveLength(1);
+    expect(filterRecordsByAppScope(records, ["app_famio", "app_elitebooks"])).toHaveLength(2);
+    expect(filterRecordsByAppScope(records, [CONSOLE_UNSCOPED_APP_ID])).toHaveLength(1);
+  });
+
+  it("builds a Project Deep Dive listing every linked app (famio.us & elitebooks) with individual metrics and nested app drill-downs", () => {
+    const project: ProjectRecord = {
+      projectId: "proj_431d81115b3a42",
+      tenantId: "t1",
+      name: "ChanceTEK Web",
+      description: "Production web portfolio",
+      environment: "production",
+      createdBy: "u1",
+      createdAt: "2026-12-16T00:00:00Z",
+    };
+
+    const projectApps: ApplicationRecord[] = [
+      {
+        ...SAMPLE_APPS[0],
+        applicationId: "app_famio",
+        projectId: project.projectId,
+        name: "famio.us",
+        slug: "famio-us",
+      },
+      {
+        ...SAMPLE_APPS[0],
+        applicationId: "app_elitebooks",
+        projectId: project.projectId,
+        name: "elitebooks",
+        slug: "elitebooks",
+      },
+    ];
+
+    const appUsage: UsageMeteringRecord[] = [
+      {
+        ...SAMPLE_USAGE[0],
+        applicationId: "app_famio",
+        projectId: project.projectId,
+      },
+    ];
+
+    const projDive = buildProjectDeepDive({
+      project,
+      applications: projectApps,
+      usage: appUsage,
+      requestTraces: [],
+      apiKeys: SAMPLE_KEYS,
+      models: SAMPLE_MODELS,
+    });
+
+    expect(projDive.title).toBe("ChanceTEK Web");
+    expect(projDive.kpis?.[0].value).toBe("2");
+    expect(projDive.items?.some((i) => i.title === "famio.us")).toBe(true);
+    expect(projDive.items?.some((i) => i.title === "elitebooks")).toBe(true);
+
+    const famioItem = projDive.items?.find((i) => i.title === "famio.us");
+    expect(famioItem?.subtitle).toContain("1 req");
+    expect(famioItem?.detail?.title).toBe("famio.us");
+    expect(famioItem?.detail?.kpis?.every((k) => Boolean(k.detail))).toBe(true);
+
+    const eliteItem = projDive.items?.find((i) => i.title === "elitebooks");
+    expect(eliteItem?.subtitle).toContain("0 req");
+    expect(eliteItem?.detail?.title).toBe("elitebooks");
+
+    const singleAppDive = buildApplicationDeepDive({
+      app: projectApps[0],
+      project,
+      usage: appUsage,
+      requestTraces: [],
+      apiKeys: SAMPLE_KEYS,
+      models: SAMPLE_MODELS,
+    });
+    expect(singleAppDive.title).toBe("famio.us");
+    expect(singleAppDive.kpis?.[0].value).toBe("1");
+    expect(singleAppDive.kpis?.[1].value).toBe("1,800");
   });
 });

@@ -64,6 +64,7 @@ import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
+  CONSOLE_UNSCOPED_APP_ID,
   CopilotCapabilitiesSnapshot,
   WorkloadChannelId,
   WorkloadChannelSummary,
@@ -72,12 +73,19 @@ import {
   buildProviderDistribution,
   buildWorkloadChannels,
   classifyUsageRecordToWorkload,
+  computePlatformAnalytics,
   computeTrafficShareAnalytics,
+  filterRecordsByAppScope,
   formatUsdCost,
   getProviderPalette,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
-import { buildCoreStageDeepDive, buildModelDeepDive } from "@/lib/stage-deep-dive";
+import {
+  buildApplicationDeepDive,
+  buildCoreStageDeepDive,
+  buildModelDeepDive,
+  buildProjectDeepDive,
+} from "@/lib/stage-deep-dive";
 
 const GATEWAY_URL =
   process.env.NEXT_PUBLIC_GATEWAY_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
@@ -129,6 +137,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [codeTab, setCodeTab] = useState<"curl" | "python" | "ts" | "openai">("ts");
   const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
+  // Application telemetry scope: null = Combined All Workspace; string[] = 1+ selected individual apps
+  const [selectedAppIds, setSelectedAppIds] = useState<string[] | null>(null);
 
   const load = useCallback(
     async (silent = false) => {
@@ -265,6 +275,17 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             : prev
         );
       },
+      onProjects: (items) => {
+        setProjects(items);
+        setMetrics((prev) =>
+          prev
+            ? {
+              ...prev,
+              projectsCount: items.length,
+            }
+            : prev
+        );
+      },
       onApiKeys: (items) => {
         setApiKeys(items);
         setMetrics((prev) =>
@@ -310,14 +331,84 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     }
   }
 
+  const isFilteredScope = selectedAppIds !== null;
+
+  const scopedUsage = useMemo(
+    () => filterRecordsByAppScope(usage, selectedAppIds),
+    [usage, selectedAppIds]
+  );
+
+  const scopedTraces = useMemo(
+    () => filterRecordsByAppScope(requestTraces, selectedAppIds),
+    [requestTraces, selectedAppIds]
+  );
+
+  const scopedApplications = useMemo(() => {
+    if (selectedAppIds === null) return applications;
+    const set = new Set(selectedAppIds);
+    return applications.filter((a) => set.has(a.applicationId));
+  }, [applications, selectedAppIds]);
+
+  const platformStatsById = useMemo(
+    () => computePlatformAnalytics(applications, usage, requestTraces),
+    [applications, usage, requestTraces]
+  );
+
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.projectId, p])),
+    [projects]
+  );
+
+  const consoleRequestsCount = useMemo(
+    () => usage.filter((u) => !u.applicationId).length,
+    [usage]
+  );
+
+  function toggleOverviewAppScope(appId: string) {
+    setSelectedAppIds((prev) => {
+      if (prev === null) {
+        return [appId];
+      }
+      if (prev.includes(appId)) {
+        const next = prev.filter((id) => id !== appId);
+        return next.length === 0 ? null : next;
+      }
+      return [...prev, appId];
+    });
+  }
+
+  function selectAllIndividualApps() {
+    if (applications.length === 0) {
+      setSelectedAppIds(null);
+      return;
+    }
+    setSelectedAppIds(applications.map((a) => a.applicationId));
+  }
+
+  const activeScopeSummary = useMemo(() => {
+    if (selectedAppIds === null) {
+      return `Combined Workspace (${applications.length} app${applications.length === 1 ? "" : "s"}${
+        consoleRequestsCount > 0 ? " + Console" : ""
+      })`;
+    }
+    const labels = selectedAppIds.map((id) =>
+      id === CONSOLE_UNSCOPED_APP_ID
+        ? "Console / Direct"
+        : applications.find((a) => a.applicationId === id)?.name ?? id
+    );
+    if (labels.length === 1) return labels[0];
+    if (labels.length <= 3) return `${labels.join(" + ")} (Combined)`;
+    return `${labels.slice(0, 2).join(" + ")} +${labels.length - 2} more (Combined)`;
+  }, [selectedAppIds, applications, consoleRequestsCount]);
+
   const workloadChannels = useMemo(
     () =>
       buildWorkloadChannels({
         providers,
         models,
-        usage,
+        usage: scopedUsage,
         telemetry,
-        applications,
+        applications: scopedApplications,
         agents,
         pipelines,
         pipelineExecutions,
@@ -327,9 +418,9 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     [
       providers,
       models,
-      usage,
+      scopedUsage,
       telemetry,
-      applications,
+      scopedApplications,
       agents,
       pipelines,
       pipelineExecutions,
@@ -338,16 +429,16 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     ]
   );
 
-  const trafficSummary = useMemo(() => computeTrafficShareAnalytics(usage), [usage]);
-  const providerDist = useMemo(() => buildProviderDistribution(usage, models), [usage, models]);
+  const trafficSummary = useMemo(() => computeTrafficShareAnalytics(scopedUsage), [scopedUsage]);
+  const providerDist = useMemo(() => buildProviderDistribution(scopedUsage, models), [scopedUsage, models]);
 
   const providerRequestCounts = useMemo(() => {
     const out: Record<string, number> = {};
-    for (const u of usage) {
+    for (const u of scopedUsage) {
       out[u.servingProvider] = (out[u.servingProvider] ?? 0) + 1;
     }
     return out;
-  }, [usage]);
+  }, [scopedUsage]);
 
   const appNameById = useMemo(
     () => new Map(applications.map((a) => [a.applicationId, a.name])),
@@ -597,9 +688,57 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       buildModelDeepDive({
         modelKey,
         models,
-        usage,
+        usage: scopedUsage,
         applications,
         onInspectUsage: (u) => void openRequestTrace(u),
+      })
+    );
+  }
+
+  function openApplicationDeepDive(app: ApplicationRecord) {
+    setDeepDive(
+      buildApplicationDeepDive({
+        app,
+        project: app.projectId ? projectById.get(app.projectId) ?? null : null,
+        usage,
+        requestTraces,
+        apiKeys,
+        models,
+        onInspectUsage: (u) => void openRequestTrace(u),
+        onSelectAppScope: (appId) => {
+          setSelectedAppIds([appId]);
+          setDeepDive(null);
+        },
+        onNavigate: (sec) => {
+          onNavigate?.(sec);
+          setDeepDive(null);
+        },
+      })
+    );
+  }
+
+  function openProjectDeepDive(project: ProjectRecord) {
+    setDeepDive(
+      buildProjectDeepDive({
+        project,
+        applications,
+        usage,
+        requestTraces,
+        apiKeys,
+        models,
+        onInspectUsage: (u) => void openRequestTrace(u),
+        onSelectAppScope: (appId) => {
+          setSelectedAppIds([appId]);
+          setDeepDive(null);
+        },
+        onSelectProjectApps: (appIds) => {
+          setSelectedAppIds(appIds);
+          setDeepDive(null);
+        },
+        onNavigate: (sec) => {
+          onNavigate?.(sec);
+          setDeepDive(null);
+        },
       })
     );
   }
@@ -612,7 +751,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         eyebrow: "Tenant Workspace Resource",
         title: `Projects (${projects.length})`,
         subtitle:
-          "Isolated tenant projects grouping connected applications, budgets, and environment policies.",
+          "Click any project below to inspect all linked applications (e.g. famio.us, elitebooks) and their individual live metrics.",
         accentColor: "#4f46e5",
         kpis: [
           {
@@ -631,18 +770,44 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             detail: {
               eyebrow: "Workspace Resource · Production Filter",
               title: `Production Projects (${projects.filter((p) => p.environment === "production").length})`,
-              subtitle: "Projects configured for production workloads.",
+              subtitle: "Click any production project to inspect its linked applications.",
               accentColor: "#10b981",
               itemsTitle: "Production Projects",
               items: projects
                 .filter((p) => p.environment === "production")
-                .map((p) => ({
-                  id: `prod-${p.projectId}`,
-                  title: p.name,
-                  subtitle: p.description || p.projectId,
-                  badge: p.environment,
-                  badgeTone: "emerald" as const,
-                })),
+                .map((p) => {
+                  const linked = applications.filter((a) => a.projectId === p.projectId);
+                  return {
+                    id: `prod-${p.projectId}`,
+                    title: p.name,
+                    subtitle: `${linked.length} linked app(s): ${
+                      linked.map((a) => a.name).join(", ") || "None"
+                    }`,
+                    badge: p.environment,
+                    badgeTone: "emerald" as const,
+                    detail: buildProjectDeepDive({
+                      project: p,
+                      applications,
+                      usage,
+                      requestTraces,
+                      apiKeys,
+                      models,
+                      onInspectUsage: (u) => void openRequestTrace(u),
+                      onSelectAppScope: (appId) => {
+                        setSelectedAppIds([appId]);
+                        setDeepDive(null);
+                      },
+                      onSelectProjectApps: (appIds) => {
+                        setSelectedAppIds(appIds);
+                        setDeepDive(null);
+                      },
+                      onNavigate: (sec) => {
+                        onNavigate?.(sec);
+                        setDeepDive(null);
+                      },
+                    }),
+                  };
+                }),
               actionLabel: "Manage Projects",
               actionSection: "applications",
             },
@@ -650,23 +815,58 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           {
             label: "Connected Apps",
             value: String(applications.length),
-            hint: "Drill into apps",
+            hint: "Inspect every app",
             onClick: () => openResourceDeepDive("applications"),
           },
         ],
-        itemsTitle: "Registered Projects",
-        items: projects.map((p) => ({
-          id: p.projectId,
-          title: p.name,
-          subtitle: p.description || `Project ID: ${p.projectId}`,
-          badge: p.environment,
-          badgeTone: p.environment === "production" ? "emerald" : "indigo",
-          metric: new Date(p.createdAt).toLocaleDateString(),
-          onClick: () => {
-            onNavigate?.("applications");
-            setDeepDive(null);
-          },
-        })),
+        itemsTitle: "Registered Projects (Click Any Project for Individual App Metrics)",
+        items: projects.map((p) => {
+          const linked = applications.filter((a) => a.projectId === p.projectId);
+          const projReqs = linked.reduce(
+            (acc, a) => acc + (platformStatsById.get(a.applicationId)?.requests ?? 0),
+            0
+          );
+          const projTokens = linked.reduce(
+            (acc, a) => acc + (platformStatsById.get(a.applicationId)?.totalTokens ?? 0),
+            0
+          );
+          return {
+            id: p.projectId,
+            title: p.name,
+            subtitle: `${p.environment} · ${linked.length} app${linked.length === 1 ? "" : "s"} · ${projReqs.toLocaleString()} req · ${projTokens.toLocaleString()} tok · ${p.projectId}`,
+            badge: p.environment,
+            badgeTone: p.environment === "production" ? "emerald" : "indigo",
+            metric: `${linked.length} app${linked.length === 1 ? "" : "s"}`,
+            tags:
+              linked.length > 0
+                ? linked.map((a) => ({
+                    label: `${a.name} (${platformStatsById.get(a.applicationId)?.requests ?? 0} req)`,
+                    tone: "indigo" as const,
+                  }))
+                : [{ label: "No linked apps yet", tone: "slate" as const }],
+            detail: buildProjectDeepDive({
+              project: p,
+              applications,
+              usage,
+              requestTraces,
+              apiKeys,
+              models,
+              onInspectUsage: (u) => void openRequestTrace(u),
+              onSelectAppScope: (appId) => {
+                setSelectedAppIds([appId]);
+                setDeepDive(null);
+              },
+              onSelectProjectApps: (appIds) => {
+                setSelectedAppIds(appIds);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            }),
+          };
+        }),
         actionLabel: "Manage Projects & Apps",
         actionSection: "applications",
       });
@@ -678,7 +878,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         eyebrow: "Connected Platforms & Applications",
         title: `Applications (${applications.length})`,
         subtitle:
-          "External platforms, web apps, and copilots registered to route traffic through this tenant gateway.",
+          "Every registered platform with its individual live metrics. Click any app for a complete deep dive or to filter Overview to that app.",
         accentColor: "#06b6d4",
         kpis: [
           {
@@ -703,24 +903,52 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             onClick: () => openKpiDeepDive("requests"),
           },
         ],
-        itemsTitle: "Registered Platforms",
+        itemsTitle: "Registered Applications — Individual Metrics (Click Any App to Drill In)",
         items: applications.map((app) => {
-          const appReqs = usage.filter((u) => u.applicationId === app.applicationId).length;
+          const s = platformStatsById.get(app.applicationId);
+          const proj = app.projectId ? projectById.get(app.projectId) ?? null : null;
+          const appKeys = apiKeys.filter((k) => (k.applicationIds ?? []).includes(app.applicationId));
           return {
             id: app.applicationId,
             title: app.name,
-            subtitle: `${app.description || app.applicationId} · Default profile: ${app.defaultRoutingProfile}`,
-            badge: app.status,
+            subtitle: `${s?.requests ?? 0} req · ${(s?.totalTokens ?? 0).toLocaleString()} tok · Est. ${formatUsdCost(s?.costUsd)}${
+              s?.avgLatencyMs != null ? ` · ${s.avgLatencyMs} ms avg` : ""
+            }`,
+            badge: app.status === "active" ? "connected" : "paused",
             badgeTone: app.status === "active" ? "emerald" : "amber",
-            metric: `${appReqs} req`,
-            tags:
-              app.monthlyBudgetUsd != null
-                ? [{ label: `Budget $${app.monthlyBudgetUsd}/mo`, tone: "amber" }]
-                : [{ label: "No monthly cap", tone: "slate" }],
-            onClick: () => {
-              onNavigate?.("applications");
-              setDeepDive(null);
-            },
+            metric: `${s?.requests ?? 0} req`,
+            detailLines: [
+              `ID: ${app.applicationId} · Profile: ${app.defaultRoutingProfile}${
+                proj ? ` · Project: ${proj.name} (${proj.environment})` : ""
+              }`,
+            ],
+            tags: [
+              ...(proj ? [{ label: `Project: ${proj.name}`, tone: "indigo" as const }] : []),
+              {
+                label: `${appKeys.filter((k) => k.status === "active").length} active key(s)`,
+                tone: "cyan" as const,
+              },
+              ...(app.monthlyBudgetUsd != null
+                ? [{ label: `Budget $${app.monthlyBudgetUsd}/mo`, tone: "amber" as const }]
+                : [{ label: "No monthly cap", tone: "slate" as const }]),
+            ],
+            detail: buildApplicationDeepDive({
+              app,
+              project: proj,
+              usage,
+              requestTraces,
+              apiKeys,
+              models,
+              onInspectUsage: (u) => void openRequestTrace(u),
+              onSelectAppScope: (appId) => {
+                setSelectedAppIds([appId]);
+                setDeepDive(null);
+              },
+              onNavigate: (sec) => {
+                onNavigate?.(sec);
+                setDeepDive(null);
+              },
+            }),
           };
         }),
         actionLabel: "Open Applications & Setup Wizard",
@@ -1023,33 +1251,50 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     }
 
     if (kpiId === "requests" || kpiId === "latency" || kpiId === "tokens" || kpiId === "cost") {
-      const displayCost =
-        metrics && metrics.estimatedCostUsd > 0
+      const scopedReqTotal = isFilteredScope
+        ? trafficSummary.totalRequests
+        : (metrics?.totalRequests ?? trafficSummary.totalRequests);
+      const scopedTokTotal = isFilteredScope
+        ? trafficSummary.totalTokens
+        : (metrics?.totalTokens ?? trafficSummary.totalTokens);
+      const scopedLat = isFilteredScope
+        ? trafficSummary.avgLatencyMs
+        : (metrics?.averageLatencyMs ?? trafficSummary.avgLatencyMs);
+      const scopedSuccPct = isFilteredScope
+        ? trafficSummary.totalRequests > 0
+          ? (trafficSummary.succeededRequests / trafficSummary.totalRequests) * 100
+          : null
+        : metrics?.successRate != null
+          ? metrics.successRate * 100
+          : null;
+      const displayCost = isFilteredScope
+        ? trafficSummary.totalCostUsd
+        : metrics && metrics.estimatedCostUsd > 0
           ? metrics.estimatedCostUsd
           : (trafficSummary.totalCostUsd ?? metrics?.estimatedCostUsd ?? null);
       setDeepDive({
-        eyebrow: "Real-Time Gateway Telemetry",
+        eyebrow: `Real-Time Gateway Telemetry · ${activeScopeSummary}`,
         title:
           kpiId === "requests"
-            ? `Total Routed Requests (${(metrics?.totalRequests ?? 0).toLocaleString()})`
+            ? `Total Routed Requests (${scopedReqTotal.toLocaleString()})`
             : kpiId === "latency"
-              ? `Latency & Reliability (${metrics?.averageLatencyMs != null ? `${Math.round(metrics.averageLatencyMs)} ms` : "Ready"})`
+              ? `Latency & Reliability (${scopedLat != null ? `${Math.round(scopedLat)} ms` : "Ready"})`
               : kpiId === "tokens"
-                ? `Metered Token Volume (${(metrics?.totalTokens ?? 0).toLocaleString()})`
+                ? `Metered Token Volume (${scopedTokTotal.toLocaleString()})`
                 : `Estimated Spend (${formatUsdCost(displayCost)})`,
         subtitle: "Click any execution row below to inspect its persisted 4-stage routing trace.",
         accentColor: kpiId === "cost" ? "#10b981" : kpiId === "latency" ? "#f59e0b" : "#06b6d4",
         kpis: [
           {
             label: "Total Requests",
-            value: (metrics?.totalRequests ?? 0).toLocaleString(),
+            value: scopedReqTotal.toLocaleString(),
             hint: "Inspect Stage 1 ingress",
             onClick: () =>
               handleTopologyNodeSelect({ kind: "stage", id: "stage-1", label: "Stage 1" }),
           },
           {
             label: "Total Tokens",
-            value: (metrics?.totalTokens ?? 0).toLocaleString(),
+            value: scopedTokTotal.toLocaleString(),
             hint: "Inspect Stage 2 tokens",
             onClick: () =>
               handleTopologyNodeSelect({ kind: "stage", id: "stage-2", label: "Stage 2" }),
@@ -1059,8 +1304,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             value:
               kpiId === "cost"
                 ? formatUsdCost(displayCost)
-                : metrics?.successRate != null
-                  ? `${(metrics.successRate * 100).toFixed(1)}%`
+                : scopedSuccPct != null
+                  ? `${scopedSuccPct.toFixed(1)}%`
                   : "100%",
             hint: "Inspect Stage 4 outcomes",
             onClick: () =>
@@ -1074,14 +1319,14 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
               : "Average Latency by Model (ms)",
           unit: kpiId === "tokens" ? "tok" : "ms",
           data: buildModelPerformanceBars(
-            usage,
-            telemetry,
+            scopedUsage,
+            isFilteredScope ? [] : telemetry,
             kpiId === "tokens" ? "tokens" : "latency"
           ),
           onBarClick: (b) => openModelDeepDive(b.id),
         },
-        itemsTitle: "Recent Live Gateway Executions",
-        items: usage.slice(0, 20).map((u) => ({
+        itemsTitle: `Recent Live Gateway Executions (${scopedUsage.length})`,
+        items: scopedUsage.slice(0, 20).map((u) => ({
           id: u.usageId,
           title: `${u.servingProvider}/${u.modelId}`,
           subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · req ${u.requestId}`,
@@ -1192,13 +1437,13 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
           stageId: node.id,
           providers,
           models,
-          usage,
-          requestTraces,
-          applications,
+          usage: scopedUsage,
+          requestTraces: scopedTraces,
+          applications: scopedApplications,
           apiKeys,
           agents,
           routingPolicies,
-          telemetry,
+          telemetry: isFilteredScope ? [] : telemetry,
           onInspectUsage: (u) => void openRequestTrace(u),
           onNavigate: (sec) => {
             onNavigate?.(sec);
@@ -1259,17 +1504,35 @@ resp = client.chat.completions.create(
   }'`;
   })();
 
-  const effectiveEstimatedCostUsd =
-    metrics && metrics.estimatedCostUsd > 0
+  const effectiveEstimatedCostUsd = isFilteredScope
+    ? trafficSummary.totalCostUsd
+    : metrics && metrics.estimatedCostUsd > 0
       ? metrics.estimatedCostUsd
       : (trafficSummary.totalCostUsd ?? metrics?.estimatedCostUsd ?? null);
+
+  const effectiveTotalRequests = isFilteredScope
+    ? trafficSummary.totalRequests
+    : (metrics?.totalRequests ?? trafficSummary.totalRequests);
+  const effectiveTotalTokens = isFilteredScope
+    ? trafficSummary.totalTokens
+    : (metrics?.totalTokens ?? trafficSummary.totalTokens);
+  const effectiveAvgLatency = isFilteredScope
+    ? trafficSummary.avgLatencyMs
+    : (metrics?.averageLatencyMs ?? trafficSummary.avgLatencyMs);
+  const effectiveSuccessRate = isFilteredScope
+    ? trafficSummary.totalRequests > 0
+      ? trafficSummary.succeededRequests / trafficSummary.totalRequests
+      : null
+    : (metrics?.successRate ?? null);
 
   const kpiCards = [
     {
       id: "requests",
       label: "Total Requests",
-      value: metrics ? metrics.totalRequests.toLocaleString() : "—",
-      sub: "Firestore authoritative",
+      value: metrics || isFilteredScope ? effectiveTotalRequests.toLocaleString() : "—",
+      sub: isFilteredScope
+        ? `${trafficSummary.succeededRequests} ok · ${trafficSummary.failedRequests} failed`
+        : "Firestore authoritative",
       icon: Activity,
       barGradient: "from-sky-500 to-cyan-400",
       accent:
@@ -1278,8 +1541,12 @@ resp = client.chat.completions.create(
     {
       id: "providers",
       label: "Active Providers",
-      value: metrics ? String(metrics.activeProviders) : "—",
-      sub: "Connected inference hubs",
+      value: isFilteredScope
+        ? String(trafficSummary.providers.length || (metrics?.activeProviders ?? 0))
+        : metrics
+          ? String(metrics.activeProviders)
+          : "—",
+      sub: isFilteredScope ? "Serving selected scope" : "Connected inference hubs",
       icon: Layers,
       barGradient: "from-indigo-500 to-violet-500",
       accent:
@@ -1287,9 +1554,15 @@ resp = client.chat.completions.create(
     },
     {
       id: "models",
-      label: "Available Models",
-      value: metrics ? String(metrics.availableModels) : "—",
-      sub: "Enabled route candidates",
+      label: isFilteredScope ? "Active Models" : "Available Models",
+      value: isFilteredScope
+        ? String(trafficSummary.models.length)
+        : metrics
+          ? String(metrics.availableModels)
+          : "—",
+      sub: isFilteredScope
+        ? `${metrics?.availableModels ?? models.length} tenant enabled`
+        : "Enabled route candidates",
       icon: Cpu,
       barGradient: "from-violet-500 to-fuchsia-500",
       accent:
@@ -1298,8 +1571,10 @@ resp = client.chat.completions.create(
     {
       id: "tokens",
       label: "Total Tokens",
-      value: metrics ? metrics.totalTokens.toLocaleString() : "—",
-      sub: "Prompt + completion",
+      value: metrics || isFilteredScope ? effectiveTotalTokens.toLocaleString() : "—",
+      sub: isFilteredScope
+        ? `${trafficSummary.totalInputTokens.toLocaleString()} in · ${trafficSummary.totalOutputTokens.toLocaleString()} out`
+        : "Prompt + completion",
       icon: Database,
       barGradient: "from-cyan-500 to-teal-400",
       accent:
@@ -1308,9 +1583,9 @@ resp = client.chat.completions.create(
     {
       id: "cost",
       label: "Estimated Cost",
-      value: metrics ? formatUsdCost(effectiveEstimatedCostUsd) : "—",
+      value: metrics || isFilteredScope ? formatUsdCost(effectiveEstimatedCostUsd) : "—",
       sub:
-        metrics?.actualCostUsd != null
+        !isFilteredScope && metrics?.actualCostUsd != null
           ? `Actual: ${formatUsdCost(metrics.actualCostUsd)}`
           : (effectiveEstimatedCostUsd ?? 0) > 0
             ? "Provider-documented est."
@@ -1323,11 +1598,10 @@ resp = client.chat.completions.create(
     {
       id: "latency",
       label: "Average Latency",
-      value:
-        metrics?.averageLatencyMs != null ? `${metrics.averageLatencyMs.toFixed(0)} ms` : "No data",
+      value: effectiveAvgLatency != null ? `${effectiveAvgLatency.toFixed(0)} ms` : "No data",
       sub:
-        metrics?.successRate != null
-          ? `Success ${(metrics.successRate * 100).toFixed(1)}%`
+        effectiveSuccessRate != null
+          ? `Success ${(effectiveSuccessRate * 100).toFixed(1)}%`
           : "Awaiting live traffic",
       icon: ShieldCheck,
       barGradient: "from-amber-500 to-orange-500",
@@ -1597,6 +1871,123 @@ resp = client.chat.completions.create(
         </div>
       )}
 
+      {/* Application Scope & Combined Metrics Switcher */}
+      <div className="future-glass rounded-2xl p-4 sm:p-5 border border-indigo-200/70 dark:border-white/[0.08] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Box className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
+            <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-800 dark:text-slate-100">
+              Application Metrics Scope
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-cyan-500/15 border border-indigo-200 dark:border-cyan-400/30 text-[11px] font-mono font-semibold text-indigo-700 dark:text-cyan-300">
+              Showing: {activeScopeSummary}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setSelectedAppIds(null)}
+              className={`px-3 py-1.5 rounded-xl font-semibold border transition ${
+                selectedAppIds === null
+                  ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500 shadow-sm"
+                  : "bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/[0.1] hover:border-indigo-400"
+              }`}
+            >
+              Combined Metrics (All)
+            </button>
+            {applications.length > 0 && (
+              <button
+                type="button"
+                onClick={selectAllIndividualApps}
+                className={`px-3 py-1.5 rounded-xl font-semibold border transition ${
+                  selectedAppIds !== null &&
+                  applications.every((a) => selectedAppIds.includes(a.applicationId)) &&
+                  selectedAppIds.length === applications.length
+                    ? "keep-white bg-blue-600 text-white border-blue-600 shadow-sm"
+                    : "bg-white dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/[0.1] hover:border-blue-400"
+                }`}
+              >
+                Select All Apps ({applications.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {applications.length === 0 ? (
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              No individual applications registered yet — showing combined workspace metrics.
+            </span>
+          ) : (
+            applications.map((app) => {
+              const isSelected = selectedAppIds?.includes(app.applicationId) ?? false;
+              const stats = platformStatsById.get(app.applicationId);
+              const proj = app.projectId ? projectById.get(app.projectId) : null;
+              return (
+                <button
+                  key={app.applicationId}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => toggleOverviewAppScope(app.applicationId)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-2 transition ${
+                    isSelected
+                      ? "bg-indigo-50 dark:bg-cyan-500/20 border-indigo-500 dark:border-cyan-400/70 text-indigo-800 dark:text-cyan-200 shadow-sm"
+                      : "bg-white/80 dark:bg-obsidian-950/70 border-slate-200 dark:border-white/[0.09] text-slate-700 dark:text-slate-300 hover:border-indigo-400 dark:hover:border-cyan-400/50"
+                  }`}
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                      isSelected
+                        ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
+                        : "border-slate-300 dark:border-slate-600"
+                    }`}
+                  >
+                    {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                  <span className="font-semibold">{app.name}</span>
+                  {proj && (
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 hidden sm:inline">
+                      ({proj.name})
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.08] font-mono text-[10.5px] text-slate-700 dark:text-slate-200">
+                    {(stats?.requests ?? 0).toLocaleString()} req
+                  </span>
+                </button>
+              );
+            })
+          )}
+          {consoleRequestsCount > 0 && (
+            <button
+              type="button"
+              aria-pressed={selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID) ?? false}
+              onClick={() => toggleOverviewAppScope(CONSOLE_UNSCOPED_APP_ID)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-2 transition ${
+                selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
+                  ? "bg-amber-50 dark:bg-amber-500/20 border-amber-500 dark:border-amber-400/70 text-amber-900 dark:text-amber-200 shadow-sm"
+                  : "bg-white/80 dark:bg-obsidian-950/70 border-slate-200 dark:border-white/[0.09] text-slate-600 dark:text-slate-300 hover:border-amber-400"
+              }`}
+            >
+              <span
+                className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                  selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
+                    ? "keep-white bg-amber-500 border-amber-500 text-white"
+                    : "border-slate-300 dark:border-slate-600"
+                }`}
+              >
+                {selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID) && (
+                  <Check className="w-2.5 h-2.5 stroke-[3]" />
+                )}
+              </span>
+              <span>Console / Playground</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.08] font-mono text-[10.5px]">
+                {consoleRequestsCount} req
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Clickable Live Firestore Telemetry KPI Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
         {kpiCards.map((card) => {
@@ -1636,6 +2027,147 @@ resp = client.chat.completions.create(
           );
         })}
       </div>
+
+      {/* Individual Applications Live Metrics Cards (Every Registered App Always Visible & Clickable) */}
+      {applications.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                <Box className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+                Individual Application Metrics ({applications.length})
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Live Firestore metrics per registered application. Click any app card for a full
+                deep dive or toggle its scope pill above to filter or combine metrics.
+              </p>
+            </div>
+            {projects.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {projects.map((proj) => {
+                  const linked = applications.filter((a) => a.projectId === proj.projectId);
+                  return (
+                    <button
+                      key={`ov-proj-${proj.projectId}`}
+                      type="button"
+                      onClick={() => openProjectDeepDive(proj)}
+                      className="px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 border border-indigo-200 dark:border-indigo-400/30 text-[11px] font-mono text-indigo-700 dark:text-indigo-200 inline-flex items-center gap-1.5 transition"
+                    >
+                      <FolderKanban className="w-3 h-3" />
+                      {proj.name} ({linked.length} app{linked.length === 1 ? "" : "s"})
+                      <ArrowUpRight className="w-3 h-3" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {applications.map((app) => {
+              const s = platformStatsById.get(app.applicationId);
+              const proj = app.projectId ? projectById.get(app.projectId) ?? null : null;
+              const scopedKeys = apiKeys.filter(
+                (k) => k.status === "active" && (k.applicationIds ?? []).includes(app.applicationId)
+              );
+              const isSelected = selectedAppIds?.includes(app.applicationId) ?? false;
+              return (
+                <div
+                  key={`ov-app-card-${app.applicationId}`}
+                  className={`future-card rounded-2xl p-4 space-y-3 border transition ${
+                    isSelected
+                      ? "border-indigo-500 dark:border-cyan-400/70 ring-1 ring-indigo-500/25 dark:ring-cyan-400/25"
+                      : "border-slate-200 dark:border-white/[0.08]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openApplicationDeepDive(app)}
+                      className="text-left min-w-0 flex-1 group"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-display text-base font-semibold text-slate-950 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-cyan-300 transition truncate">
+                          {app.name}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase font-semibold ${
+                            app.status === "active"
+                              ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                          }`}
+                        >
+                          {app.status === "active" ? "connected" : "paused"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {proj ? `${proj.name} · ` : ""}profile: {app.defaultRoutingProfile} ·{" "}
+                        {scopedKeys.length} key{scopedKeys.length === 1 ? "" : "s"}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleOverviewAppScope(app.applicationId)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold shrink-0 transition ${
+                        isSelected
+                          ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500"
+                          : "bg-slate-100 hover:bg-indigo-50 dark:bg-white/[0.06] dark:hover:bg-cyan-500/15 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/[0.1]"
+                      }`}
+                    >
+                      {isSelected ? "Selected ✓" : "Filter"}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openApplicationDeepDive(app)}
+                    className="w-full text-left space-y-2.5 group"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/[0.06]">
+                        <span className="block text-[10px] text-slate-500">Requests</span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">
+                          {(s?.requests ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/[0.06]">
+                        <span className="block text-[10px] text-slate-500">Tokens</span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">
+                          {(s?.totalTokens ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/[0.06]">
+                        <span className="block text-[10px] text-slate-500">Est. Cost</span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">
+                          {formatUsdCost(s?.costUsd)}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/[0.06]">
+                        <span className="block text-[10px] text-slate-500">Latency</span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">
+                          {s?.avgLatencyMs != null ? `${s.avgLatencyMs} ms` : "—"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] font-mono pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                        {s && s.activeModels.length > 0
+                          ? `Models: ${s.activeModels.slice(0, 2).join(", ")}`
+                          : "Ready for live traffic"}
+                      </span>
+                      <span className="text-indigo-600 dark:text-cyan-300 font-semibold inline-flex items-center gap-0.5 shrink-0">
+                        Inspect <ArrowUpRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Hero Split: Interactive Real-Time Pipeline Diagram + Unified Gateway Code Dock */}
       <div className="grid xl:grid-cols-12 gap-5 items-stretch">
@@ -1822,7 +2354,7 @@ resp = client.chat.completions.create(
 
       {/* Reconciled Gateway Traffic Share, 3D Red/Blue/Yellow Charts & Active Providers/Models */}
       <TrafficShareSection
-        usageRecords={usage}
+        usageRecords={scopedUsage}
         onInspectProvider={(prov) =>
           handleTopologyNodeSelect({ kind: "provider", id: prov, label: prov })
         }
@@ -1836,11 +2368,11 @@ resp = client.chat.completions.create(
           <div>
             <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
               <Radio className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              Real-Time Routed Traffic Stream ({usage.length})
+              Real-Time Routed Traffic Stream ({scopedUsage.length})
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Live Firestore executions across all models, apps, copilots &amp; agents. Click any
-              bar or row to inspect its full 4-stage routing trace.
+              Live Firestore executions scoped to {activeScopeSummary}. Click any bar or row to
+              inspect its full 4-stage routing trace.
             </p>
           </div>
           <button
@@ -1852,11 +2384,11 @@ resp = client.chat.completions.create(
           </button>
         </div>
 
-        <RealtimeLatencySparkBars records={usage} onSelectRequest={(r) => void openRequestTrace(r)} />
+        <RealtimeLatencySparkBars records={scopedUsage} onSelectRequest={(r) => void openRequestTrace(r)} />
 
-        {usage.length > 0 && (
+        {scopedUsage.length > 0 && (
           <div className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
-            {usage.slice(0, 8).map((u) => {
+            {scopedUsage.slice(0, 8).map((u) => {
               const chId = classifyUsageRecordToWorkload(u, appNameById);
               const ch = workloadChannels.find((c) => c.id === chId);
               const pal = getProviderPalette(u.servingProvider);
