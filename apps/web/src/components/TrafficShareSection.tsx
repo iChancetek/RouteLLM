@@ -85,9 +85,8 @@ export function TrafficShareSection({
         return {
           id: m.key,
           label: m.modelId,
-          sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok · ${
-            m.costUsd != null ? `${formatUsdCost(m.costUsd)} est.` : "Cost N/A"
-          }`,
+          sublabel: `${m.provider} · ${m.totalTokens.toLocaleString()} tok · ${m.costUsd != null ? `${formatUsdCost(m.costUsd)} est.` : "Cost N/A"
+            }`,
           value: m.requests,
           requests: m.requests,
           inputTokens: m.inputTokens,
@@ -106,9 +105,8 @@ export function TrafficShareSection({
       return {
         id: p.provider,
         label: p.displayName,
-        sublabel: `${p.totalTokens.toLocaleString()} tok · ${
-          p.costUsd != null ? `${formatUsdCost(p.costUsd)} est.` : "Cost N/A"
-        }`,
+        sublabel: `${p.totalTokens.toLocaleString()} tok · ${p.costUsd != null ? `${formatUsdCost(p.costUsd)} est.` : "Cost N/A"
+          }`,
         value: p.requests,
         requests: p.requests,
         inputTokens: p.inputTokens,
@@ -198,8 +196,8 @@ export function TrafficShareSection({
                 type="button"
                 onClick={() => setInterval(ti.id)}
                 className={`px-2.5 py-1.5 rounded-lg transition font-semibold ${interval === ti.id
-                    ? "keep-white bg-blue-600 text-white shadow-sm"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
+                  ? "keep-white bg-blue-600 text-white shadow-sm"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
                   }`}
               >
                 {ti.label}
@@ -362,8 +360,8 @@ export function TrafficShareSection({
                   type="button"
                   onClick={() => setDonutMode(t.id)}
                   className={`px-2.5 py-1 rounded-lg font-semibold transition ${donutMode === t.id
-                      ? "keep-white bg-blue-600 text-white shadow-sm"
-                      : "text-slate-600 dark:text-slate-300"
+                    ? "keep-white bg-blue-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
                     }`}
                 >
                   {t.label}
@@ -403,8 +401,8 @@ export function TrafficShareSection({
                   type="button"
                   onClick={() => setBarMetric(m.id)}
                   className={`px-2.5 py-1 rounded-lg font-semibold transition ${barMetric === m.id
-                      ? "keep-white bg-red-600 text-white shadow-sm"
-                      : "text-slate-600 dark:text-slate-300"
+                    ? "keep-white bg-red-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
                     }`}
                 >
                   {m.label}

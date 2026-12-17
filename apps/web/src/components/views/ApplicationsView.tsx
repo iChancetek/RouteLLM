@@ -737,11 +737,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         <div className="future-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${
-                healthyProviders.length > 0
+              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${healthyProviders.length > 0
                   ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
                   : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-600 dark:text-amber-300"
-              }`}
+                }`}
             >
               <Plug className="w-4 h-4" />
             </div>
@@ -752,9 +751,9 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {healthyProviders.length > 0
                   ? `${healthyProviders.length} ready (${healthyProviders
-                      .map((p) => p.name)
-                      .slice(0, 2)
-                      .join(", ")})`
+                    .map((p) => p.name)
+                    .slice(0, 2)
+                    .join(", ")})`
                   : "Connect OpenAI, Claude, or Gemini"}
               </p>
             </div>
@@ -775,11 +774,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         <div className="future-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${
-                apps.length > 0
+              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${apps.length > 0
                   ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
                   : "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-600 dark:text-indigo-300"
-              }`}
+                }`}
             >
               <Box className="w-4 h-4" />
             </div>
@@ -799,11 +797,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         <div className="future-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${
-                activeKeysCount > 0
+              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${activeKeysCount > 0
                   ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
                   : "bg-cyan-50 dark:bg-cyan-500/15 border-cyan-200 dark:border-cyan-400/30 text-cyan-600 dark:text-cyan-300"
-              }`}
+                }`}
             >
               <KeyRound className="w-4 h-4" />
             </div>
@@ -897,22 +894,20 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                     type="button"
                     aria-pressed={selected}
                     onClick={() => toggleTemplateType(tpl.id)}
-                    className={`relative text-left p-3.5 rounded-xl border transition ${
-                      selected
+                    className={`relative text-left p-3.5 rounded-xl border transition ${selected
                         ? "bg-indigo-50 dark:bg-cyan-500/15 border-indigo-500 dark:border-cyan-400/70 shadow-sm ring-1 ring-indigo-500/30 dark:ring-cyan-400/30"
                         : "bg-white/70 dark:bg-obsidian-950/70 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-slate-600"
-                    }`}
+                      }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <p className="text-xs font-semibold text-slate-900 dark:text-white leading-snug">
                         {tpl.label}
                       </p>
                       <span
-                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition ${
-                          selected
+                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition ${selected
                             ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
                             : "border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-obsidian-900"
-                        }`}
+                          }`}
                       >
                         {selected && <Check className="w-3 h-3 stroke-[3]" />}
                       </span>
@@ -981,11 +976,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                   <button
                     type="button"
                     onClick={() => setAllowedProviders([])}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
-                      allowedProviders.length === 0
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${allowedProviders.length === 0
                         ? "bg-emerald-600 text-white border-emerald-600"
                         : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                    }`}
+                      }`}
                   >
                     All Connected Providers (Auto-Route)
                   </button>
@@ -1002,11 +996,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                               : [...prev, prov.servingProvider]
                           )
                         }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
-                          active
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${active
                             ? "bg-indigo-600 text-white border-indigo-600"
                             : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                        }`}
+                          }`}
                       >
                         {prov.name} ({prov.healthStatus})
                       </button>
@@ -1045,19 +1038,19 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                       {(providerPresets.length > 0
                         ? providerPresets
                         : [
-                            {
-                              servingProvider: "openai" as ServingProvider,
-                              displayName: "OpenAI",
-                            },
-                            {
-                              servingProvider: "anthropic" as ServingProvider,
-                              displayName: "Anthropic Claude",
-                            },
-                            {
-                              servingProvider: "gemini" as ServingProvider,
-                              displayName: "Google Gemini",
-                            },
-                          ]
+                          {
+                            servingProvider: "openai" as ServingProvider,
+                            displayName: "OpenAI",
+                          },
+                          {
+                            servingProvider: "anthropic" as ServingProvider,
+                            displayName: "Anthropic Claude",
+                          },
+                          {
+                            servingProvider: "gemini" as ServingProvider,
+                            displayName: "Google Gemini",
+                          },
+                        ]
                       ).map((p) => (
                         <option key={p.servingProvider} value={p.servingProvider}>
                           {p.displayName}
@@ -1378,11 +1371,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                 key={st}
                 type="button"
                 onClick={() => setPlatformStatusFilter(st)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition ${
-                  platformStatusFilter === st
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition ${platformStatusFilter === st
                     ? "bg-blue-600 text-white border-blue-600"
                     : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                }`}
+                  }`}
               >
                 {st === "active" ? "Connected" : st === "paused" ? "Paused" : "All"}
               </button>
@@ -1437,11 +1429,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
               return (
                 <div
                   key={app.applicationId}
-                  className={`future-card rounded-2xl overflow-hidden border transition ${
-                    isExpanded
+                  className={`future-card rounded-2xl overflow-hidden border transition ${isExpanded
                       ? "border-blue-500/70 dark:border-cyan-400/40"
                       : "border-slate-200 dark:border-white/[0.08]"
-                  }`}
+                    }`}
                 >
                   {/* Card Summary Header */}
                   <div className="p-4 sm:p-5 space-y-3">
@@ -1456,11 +1447,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                             {app.name}
                           </span>
                           <span
-                            className={`px-2.5 py-0.5 rounded-full border text-xs font-mono font-semibold uppercase ${
-                              app.status === "active"
+                            className={`px-2.5 py-0.5 rounded-full border text-xs font-mono font-semibold uppercase ${app.status === "active"
                                 ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300"
                                 : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-700 dark:text-amber-300"
-                            }`}
+                              }`}
                           >
                             {app.status === "active" ? "connected" : "paused"}
                           </span>
@@ -1514,11 +1504,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                               type="button"
                               disabled={togglingStatusAppId === app.applicationId}
                               onClick={() => void handleToggleAppStatus(app)}
-                              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
-                                app.status === "active"
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${app.status === "active"
                                   ? "bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300"
                                   : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
-                              }`}
+                                }`}
                             >
                               {app.status === "active" ? (
                                 <>
@@ -1637,11 +1626,11 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                         <span className="font-mono text-xs font-medium text-slate-800 dark:text-slate-200">
                           {stats?.lastActivityAt
                             ? new Date(stats.lastActivityAt).toLocaleString(undefined, {
-                                month: "short",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
                             : "No traffic yet"}
                         </span>
                       </div>
@@ -1736,11 +1725,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                         : [...prev, tpl.id]
                                     )
                                   }
-                                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${
-                                    checked
+                                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${checked
                                       ? "keep-white bg-indigo-600 dark:bg-cyan-600 text-white border-indigo-600 dark:border-cyan-500"
                                       : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400"
-                                  }`}
+                                    }`}
                                 >
                                   {checked && <Check className="w-3 h-3 stroke-[3]" />}
                                   {tpl.label}
@@ -1896,11 +1884,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
 
                             {verify && (
                               <div
-                                className={`p-3 rounded-lg text-[11px] space-y-1 border ${
-                                  verify.error
+                                className={`p-3 rounded-lg text-[11px] space-y-1 border ${verify.error
                                     ? "bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300"
                                     : "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200"
-                                }`}
+                                  }`}
                               >
                                 {verify.error ? (
                                   <div className="space-y-2">
@@ -1989,11 +1976,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                 key={tabId}
                                 type="button"
                                 onClick={() => setActiveCodeTab(tabId)}
-                                className={`px-2.5 py-1 rounded-lg transition ${
-                                  activeCodeTab === tabId
+                                className={`px-2.5 py-1 rounded-lg transition ${activeCodeTab === tabId
                                     ? "bg-white dark:bg-cyan-400/20 text-indigo-700 dark:text-cyan-200 shadow-sm dark:shadow-none border border-slate-200 dark:border-cyan-400/30 font-semibold"
                                     : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                                }`}
+                                  }`}
                               >
                                 {kit.snippets[tabId].label}
                               </button>
@@ -2041,11 +2027,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                   <p className="font-medium text-slate-900 dark:text-white truncate flex items-center gap-1.5">
                                     {k.label}
                                     <span
-                                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${
-                                        k.status === "active"
+                                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase ${k.status === "active"
                                           ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                           : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                                      }`}
+                                        }`}
                                     >
                                       {k.status}
                                     </span>
@@ -2130,11 +2115,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                     </td>
                                     <td className="py-2 px-3 text-right">
                                       <span
-                                        className={`px-2 py-0.5 rounded-full font-mono uppercase text-[11px] ${
-                                          tr.status === "succeeded"
+                                        className={`px-2 py-0.5 rounded-full font-mono uppercase text-[11px] ${tr.status === "succeeded"
                                             ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                             : "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                                        }`}
+                                          }`}
                                       >
                                         {tr.status}
                                       </span>
