@@ -619,7 +619,7 @@ export function computeYearlyMetricsBreakdown(
       inputTokens: b.inputTokens,
       outputTokens: b.outputTokens,
       totalTokens: b.totalTokens,
-      costUsd: b.costCount > 0 ? Number(b.costSum.toFixed(8)) : null,
+      costUsd: b.costCount > 0 ? Number(b.costSum.toFixed(8)) : b.requests === 0 ? 0 : null,
       avgLatencyMs: b.latCount > 0 ? Math.round(b.latSum / b.latCount) : null,
       activeModelsCount: b.modelCounts.size,
       activeProvidersCount: b.providers.size,
@@ -673,29 +673,71 @@ export interface DocumentedRate {
 
 const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>> = {
   openai: [
+    ["gpt-6-pro", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 180.0 }],
+    ["gpt-6-mini", { inputPerMillionUsd: 0.75, outputPerMillionUsd: 4.5 }],
+    ["gpt-6-nano", { inputPerMillionUsd: 0.2, outputPerMillionUsd: 1.25 }],
+    ["gpt-6.1-terra", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-6", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-5.6-terra", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-5.6", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-5.5", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
     ["gpt-5.4-pro", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 180.0 }],
     ["gpt-5.4-mini", { inputPerMillionUsd: 0.75, outputPerMillionUsd: 4.5 }],
     ["gpt-5.4-nano", { inputPerMillionUsd: 0.2, outputPerMillionUsd: 1.25 }],
+    ["gpt-5.4-codex", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
     ["gpt-5.4", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 }],
+    ["gpt-5.3", { inputPerMillionUsd: 1.75, outputPerMillionUsd: 14.0 }],
+    ["gpt-5.2-pro", { inputPerMillionUsd: 21.0, outputPerMillionUsd: 168.0 }],
+    ["gpt-5.2-mini", { inputPerMillionUsd: 0.4, outputPerMillionUsd: 2.5 }],
+    ["gpt-5.2-nano", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.6 }],
+    ["gpt-5.2-codex", { inputPerMillionUsd: 1.75, outputPerMillionUsd: 14.0 }],
+    ["gpt-5.2", { inputPerMillionUsd: 1.75, outputPerMillionUsd: 14.0 }],
+    ["gpt-5.1-codex-mini", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 }],
+    ["gpt-5.1-codex", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["gpt-5.1-mini", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 }],
+    ["gpt-5.1", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
     ["gpt-5-pro", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 120.0 }],
+    ["gpt-5-codex", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
     ["gpt-5-mini", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 }],
     ["gpt-5-nano", { inputPerMillionUsd: 0.05, outputPerMillionUsd: 0.4 }],
     ["gpt-5-chat-latest", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
-    ["gpt-5.2", { inputPerMillionUsd: 1.75, outputPerMillionUsd: 14.0 }],
-    ["gpt-5.1", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
     ["gpt-5", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
     ["gpt-4.1-nano", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
     ["gpt-4.1-mini", { inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6 }],
     ["gpt-4.1", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0 }],
+    ["gpt-4o-mini-realtime", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.4 }],
+    ["gpt-4o-mini-audio", { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 }],
+    ["gpt-4o-mini-transcribe", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 5.0 }],
+    ["gpt-4o-mini-tts", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 12.0 }],
+    ["gpt-4o-mini-search", { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 }],
     ["gpt-4o-mini", { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 }],
+    ["gpt-4o-realtime", { inputPerMillionUsd: 5.0, outputPerMillionUsd: 20.0 }],
+    ["gpt-4o-audio", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
+    ["gpt-4o-transcribe", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
+    ["gpt-4o-search", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
     ["gpt-4o", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
+    ["gpt-realtime-2.1-mini", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.4 }],
+    ["gpt-realtime-2.1", { inputPerMillionUsd: 4.0, outputPerMillionUsd: 16.0 }],
+    ["gpt-realtime-mini", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.4 }],
+    ["gpt-realtime", { inputPerMillionUsd: 4.0, outputPerMillionUsd: 16.0 }],
+    ["gpt-live-1.1", { inputPerMillionUsd: 4.0, outputPerMillionUsd: 16.0 }],
+    ["gpt-live", { inputPerMillionUsd: 4.0, outputPerMillionUsd: 16.0 }],
+    ["gpt-audio-mini", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.4 }],
+    ["gpt-audio", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
+    ["gpt-transcribe", { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 }],
     ["chatgpt-4o-latest", { inputPerMillionUsd: 5.0, outputPerMillionUsd: 15.0 }],
     ["chat-latest", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
+    ["codex-mini", { inputPerMillionUsd: 1.5, outputPerMillionUsd: 6.0 }],
+    ["computer-use-preview", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 12.0 }],
+    ["o4-mini-deep-research", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0 }],
     ["o4-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
+    ["o3-deep-research", { inputPerMillionUsd: 10.0, outputPerMillionUsd: 40.0 }],
     ["o3-pro", { inputPerMillionUsd: 20.0, outputPerMillionUsd: 80.0 }],
     ["o3-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
     ["o3", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 8.0 }],
+    ["o1-pro", { inputPerMillionUsd: 150.0, outputPerMillionUsd: 600.0 }],
     ["o1-mini", { inputPerMillionUsd: 1.1, outputPerMillionUsd: 4.4 }],
+    ["o1-preview", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 60.0 }],
     ["o1", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 60.0 }],
     ["gpt-4-turbo", { inputPerMillionUsd: 10.0, outputPerMillionUsd: 30.0 }],
     ["gpt-4", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 60.0 }],
@@ -703,17 +745,35 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
     ["text-embedding-3-large", { inputPerMillionUsd: 0.13, outputPerMillionUsd: 0.0 }],
     ["text-embedding-3-small", { inputPerMillionUsd: 0.02, outputPerMillionUsd: 0.0 }],
     ["text-embedding-ada-002", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.0 }],
+    ["tts-1-hd", { inputPerMillionUsd: 30.0, outputPerMillionUsd: 0.0 }],
+    ["tts-1", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 0.0 }],
+    ["whisper-1", { inputPerMillionUsd: 6.0, outputPerMillionUsd: 0.0 }],
+    ["babbage-002", { inputPerMillionUsd: 0.4, outputPerMillionUsd: 0.4 }],
+    ["davinci-002", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 2.0 }],
   ],
   anthropic: [
+    ["claude-opus-4-5", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-opus-4.5", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-opus-4", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-4-opus", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-sonnet-4-5", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-sonnet-4.5", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-sonnet-4", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-4-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-haiku-4-5", { inputPerMillionUsd: 1.0, outputPerMillionUsd: 5.0 }],
+    ["claude-haiku-4.5", { inputPerMillionUsd: 1.0, outputPerMillionUsd: 5.0 }],
     ["claude-3-7-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-3.7-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-3-5-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-3.5-sonnet", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-3-5-haiku", { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0 }],
+    ["claude-3.5-haiku", { inputPerMillionUsd: 0.8, outputPerMillionUsd: 4.0 }],
     ["claude-3-opus", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-3-haiku", { inputPerMillionUsd: 0.25, outputPerMillionUsd: 1.25 }],
   ],
   gemini: [
+    ["gemini-3-pro", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 12.0 }],
+    ["gemini-3-flash", { inputPerMillionUsd: 0.5, outputPerMillionUsd: 3.0 }],
     ["gemini-2.5-pro", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 }],
     ["gemini-2.5-flash-lite", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
     ["gemini-2.5-flash", { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 }],
@@ -721,6 +781,8 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
     ["gemini-2.0-flash", { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 }],
     ["gemini-1.5-pro", { inputPerMillionUsd: 1.25, outputPerMillionUsd: 5.0 }],
     ["gemini-1.5-flash", { inputPerMillionUsd: 0.075, outputPerMillionUsd: 0.3 }],
+    ["gemini-embedding-001", { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.0 }],
+    ["text-embedding-004", { inputPerMillionUsd: 0.0, outputPerMillionUsd: 0.0 }],
   ],
   deepseek: [
     ["deepseek-reasoner", { inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19 }],
@@ -729,17 +791,28 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
     ["deepseek-v3", { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 }],
   ],
   moonshot: [
+    ["kimi-k2.5", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
     ["kimi-k2", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
+    ["kimi-latest", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
     ["moonshot-v1-128k", { inputPerMillionUsd: 0.84, outputPerMillionUsd: 0.84 }],
     ["moonshot-v1-32k", { inputPerMillionUsd: 0.34, outputPerMillionUsd: 0.34 }],
     ["moonshot-v1-8k", { inputPerMillionUsd: 0.17, outputPerMillionUsd: 0.17 }],
   ],
   zhipu: [
+    ["glm-4.6", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.2 }],
+    ["glm-4.5-flash", { inputPerMillionUsd: 0.01, outputPerMillionUsd: 0.01 }],
+    ["glm-4.5-air", { inputPerMillionUsd: 0.2, outputPerMillionUsd: 1.1 }],
     ["glm-4.5", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.2 }],
     ["glm-4-plus", { inputPerMillionUsd: 0.7, outputPerMillionUsd: 0.7 }],
     ["glm-4-air", { inputPerMillionUsd: 0.14, outputPerMillionUsd: 0.14 }],
     ["glm-4-flash", { inputPerMillionUsd: 0.01, outputPerMillionUsd: 0.01 }],
   ],
+};
+
+const PROVIDER_RATE_ALIASES: Record<string, string> = {
+  google: "gemini",
+  "z.ai": "zhipu",
+  zai: "zhipu",
 };
 
 /**
@@ -750,14 +823,19 @@ export function getDocumentedModelRates(
   servingProvider: string,
   modelId: string
 ): DocumentedRate | null {
-  const prov = servingProvider.trim().toLowerCase();
+  const rawProv = servingProvider.trim().toLowerCase();
+  const prov = PROVIDER_RATE_ALIASES[rawProv] ?? rawProv;
   const table = DOCUMENTED_PROVIDER_RATES[prov];
   if (!table) return null;
 
   let norm = modelId.trim().toLowerCase();
   if (norm.includes("/")) {
     const [prefix, rest] = norm.split("/", 2);
-    if (DOCUMENTED_PROVIDER_RATES[prefix]) norm = rest;
+    if (DOCUMENTED_PROVIDER_RATES[prefix] || PROVIDER_RATE_ALIASES[prefix]) norm = rest;
+  }
+  if (norm.startsWith("ft:")) {
+    const parts = norm.split(":");
+    if (parts.length >= 2 && parts[1].trim()) norm = parts[1].trim();
   }
   const stripped = norm.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6}|\d{4})$/, "");
 
@@ -810,6 +888,9 @@ export function resolveRecordCostUsd(record: {
 }): number | null {
   if (record.estimatedCostUsd != null && Number.isFinite(record.estimatedCostUsd)) {
     return record.estimatedCostUsd;
+  }
+  if ((record.inputTokens || 0) <= 0 && (record.outputTokens || 0) <= 0) {
+    return 0;
   }
   return estimateDocumentedCostUsd(
     record.servingProvider,
@@ -1142,7 +1223,8 @@ export function computeTrafficShareAnalytics(
       };
     });
 
-  const totalCostUsd = verifiedCostCount > 0 ? verifiedCostSum : null;
+  const totalCostUsd =
+    verifiedCostCount > 0 ? verifiedCostSum : totalRequests === 0 ? 0 : null;
 
   return {
     totalRequests,
@@ -1231,7 +1313,7 @@ export function computePlatformAnalytics(
     const l = latSums.get(appId);
     const c = costSums.get(appId);
     row.avgLatencyMs = l && l.count > 0 ? Math.round(l.sum / l.count) : null;
-    row.costUsd = c && c.count > 0 ? c.sum : null;
+    row.costUsd = c && c.count > 0 ? c.sum : row.requests === 0 ? 0 : null;
     row.activeModels = Array.from(modelSets.get(appId) ?? []);
     row.successRatePct = row.requests > 0 ? (row.succeeded / row.requests) * 100 : null;
   }

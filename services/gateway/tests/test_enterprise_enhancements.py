@@ -435,5 +435,57 @@ def test_documented_pricing_and_historical_cost_reconciliation():
     assert reconciled_usage[0].estimated_cost_usd > 0
     assert reconciled_usage[0].pricing_provenance == MetadataProvenance.PROVIDER_DOCUMENTED
 
+    # Extended commercial models (gpt-6.1-terra, realtime, claude-sonnet-4.5) & zero-token failed call -> 0.0
+    cost_gpt6, prov_gpt6 = compute_documented_cost_usd(
+        ServingProvider.OPENAI,
+        "gpt-6.1-terra",
+        CanonicalUsage(input_tokens=1000, output_tokens=500, total_tokens=1500),
+    )
+    assert prov_gpt6 == MetadataProvenance.PROVIDER_DOCUMENTED
+    assert cost_gpt6 == round((1000 / 1_000_000) * 2.50 + (500 / 1_000_000) * 15.00, 8)
+
+    cost_rt, prov_rt = compute_documented_cost_usd(
+        ServingProvider.OPENAI,
+        "gpt-realtime-2.1-mini",
+        CanonicalUsage(input_tokens=1000, output_tokens=1000, total_tokens=2000),
+    )
+    assert prov_rt == MetadataProvenance.PROVIDER_DOCUMENTED
+    assert cost_rt is not None and cost_rt > 0
+
+    zero_req = RequestExecutionRecord(
+        requestId="req_zero_1",
+        tenantId="t_hist",
+        endpoint="/v1/chat/completions",
+        authMode="api_key",
+        requestedModel="openai/gpt-4o",
+        resolvedModelId="gpt-4o",
+        connectionId="conn_1",
+        servingProvider=ServingProvider.OPENAI,
+        modelFamily=ModelFamily.OPENAI,
+        inputTokens=0,
+        outputTokens=0,
+        totalTokens=0,
+        estimatedCostUsd=None,
+        status="failed",
+    )
+    zero_usage = UsageMeteringRecord(
+        usageId="req_zero_1",
+        requestId="req_zero_1",
+        tenantId="t_hist",
+        connectionId="conn_1",
+        servingProvider=ServingProvider.OPENAI,
+        modelId="gpt-4o",
+        modelFamily=ModelFamily.OPENAI,
+        inputTokens=0,
+        outputTokens=0,
+        totalTokens=0,
+        estimatedCostUsd=None,
+        status="failed",
+    )
+    repo.record_gateway_execution("t_hist", zero_req, zero_usage)
+    zero_reconciled = next(u for u in repo.list_usage_records("t_hist") if u.request_id == "req_zero_1")
+    assert zero_reconciled.estimated_cost_usd == 0.0
+
+
 
 

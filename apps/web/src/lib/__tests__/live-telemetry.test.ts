@@ -15,7 +15,9 @@ import {
   formatDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
+  getDocumentedModelRates,
   getTelemetryTimeSpan,
+  resolveRecordCostUsd,
 } from "../live-telemetry";
 import {
   ApiKeyRecord,
@@ -300,7 +302,7 @@ describe("live-telemetry analytics", () => {
     ]);
     expect(ichance.lastActivityAt).toBe("2026-12-16T00:01:00Z");
     expect(elite.requests).toBe(0);
-    expect(elite.costUsd).toBeNull();
+    expect(elite.costUsd).toBe(0);
   });
 
   it("maps each provider connection to its live platforms, ready apps, virtual keys, and unhealthy state", () => {
@@ -466,6 +468,59 @@ describe("live-telemetry analytics", () => {
     expect(span.lastAt).toBe("2026-12-17T11:30:00Z");
     expect(span.spanLabel).toContain("→");
     expect(yearly.find((r) => r.year === 2026)?.lastActivityAt).toBe("2026-12-17T11:30:00Z");
+  });
+
+  it("resolves documented pricing for gpt-6/5.6/realtime/audio/claude-4.5/gemini-3 and returns $0.0000 for 0-token & idle apps", () => {
+    // Extended commercial models discovered on live accounts
+    expect(getDocumentedModelRates("openai", "gpt-6.1-terra")).not.toBeNull();
+    expect(getDocumentedModelRates("openai", "gpt-5.6-terra")).not.toBeNull();
+    expect(getDocumentedModelRates("openai", "gpt-realtime-2.1-mini")).not.toBeNull();
+    expect(getDocumentedModelRates("openai", "gpt-4o-mini-tts")).not.toBeNull();
+    expect(getDocumentedModelRates("openai", "whisper-1")).not.toBeNull();
+    expect(getDocumentedModelRates("anthropic", "claude-sonnet-4.5")).not.toBeNull();
+    expect(getDocumentedModelRates("google", "gemini-3-flash")).not.toBeNull();
+
+    // Real token cost resolved for gpt-6.1-terra when stored cost was null
+    const gpt6Cost = resolveRecordCostUsd({
+      servingProvider: "openai",
+      modelId: "gpt-6.1-terra",
+      inputTokens: 1000,
+      outputTokens: 500,
+      estimatedCostUsd: null,
+    });
+    expect(gpt6Cost).toBeCloseTo(0.01, 6);
+
+    // Zero-token failed/blocked call resolves to 0 ($0.0000), never "Not Available"
+    const zeroTokenCost = resolveRecordCostUsd({
+      servingProvider: "openai",
+      modelId: "gpt-4o",
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: null,
+    });
+    expect(zeroTokenCost).toBe(0);
+    expect(formatUsdCost(zeroTokenCost)).toBe("$0.0000");
+
+    // Idle application with 0 requests resolves to costUsd = 0 ($0.0000), never "Not Available"
+    const idleApps: ApplicationRecord[] = [
+      {
+        applicationId: "app_idle",
+        tenantId: "t1",
+        projectId: "proj_1",
+        name: "ichancetek.com",
+        slug: "ichancetek-com",
+        description: "Primary web platform",
+        defaultRoutingProfile: "balanced",
+        allowedModels: [],
+        status: "active",
+        createdBy: "uid_1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+      },
+    ];
+    const platMap = computePlatformAnalytics(idleApps, [], [], []);
+    expect(platMap.get("app_idle")?.costUsd).toBe(0);
+    expect(formatUsdCost(platMap.get("app_idle")?.costUsd)).toBe("$0.0000");
   });
 });
 

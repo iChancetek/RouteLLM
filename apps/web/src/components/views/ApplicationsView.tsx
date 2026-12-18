@@ -53,6 +53,7 @@ import {
   formatUsdCost,
   getKeysForApplication,
   resolveRecordAppScopeId,
+  resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
 import { buildProjectDeepDive } from "@/lib/stage-deep-dive";
@@ -2163,9 +2164,15 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                       {Math.round(tr.latencyMs)} ms
                                     </td>
                                     <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
-                                      {tr.estimatedCostUsd != null
-                                        ? `$${tr.estimatedCostUsd.toFixed(5)}`
-                                        : "Not Available"}
+                                      {formatUsdCost(
+                                        resolveRecordCostUsd({
+                                          servingProvider: tr.servingProvider,
+                                          modelId: tr.resolvedModelId,
+                                          inputTokens: tr.inputTokens,
+                                          outputTokens: tr.outputTokens,
+                                          estimatedCostUsd: tr.estimatedCostUsd,
+                                        })
+                                      )}
                                     </td>
                                     <td className="py-2 px-3 text-right">
                                       <span

@@ -949,7 +949,9 @@ export function GatewayOperationsPanel({
                   <div>
                     <span className="block text-[10px] text-slate-500">Baseline Cost</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {formatUsdCost(activeDecision.baselineCostUsd)}
+                      {activeDecision.baselineCostUsd != null
+                        ? formatUsdCost(activeDecision.baselineCostUsd)
+                        : "—"}
                     </span>
                   </div>
                   <div>
@@ -1353,7 +1355,9 @@ export function GatewayOperationsPanel({
                                 : "—"}
                             </td>
                             <td className="px-3 py-2.5 font-bold text-slate-950 dark:text-white whitespace-nowrap">
-                              {formatUsdCost(cand.estimatedCostForRequestUsd)}
+                              {cand.estimatedCostForRequestUsd != null
+                                ? formatUsdCost(cand.estimatedCostForRequestUsd)
+                                : "—"}
                             </td>
                             <td className="px-3 py-2.5 whitespace-nowrap">
                               {cand.isBaseline ? (

@@ -824,7 +824,7 @@ export function computeGatewayOperationsSnapshot(
               ? Math.round(p.lastLatencyMs)
               : null,
         totalTokens: st?.tokens ?? 0,
-        costUsd: st && st.costCount > 0 ? st.costSum : null,
+        costUsd: st && st.costCount > 0 ? st.costSum : reqs === 0 ? 0 : null,
         discoveredModelsCount: p.discoveredModelsCount,
         activeModels: Array.from(st?.models ?? []),
         activeModelStats: Array.from(st?.modelCounts.values() ?? [])
@@ -1476,7 +1476,9 @@ export function computeGatewayOperationsSnapshot(
           estimatedCostForRequestUsd:
             roleLabel === "selected"
               ? selectedCostUsd
-              : estimateDocumentedCostUsd(cProv, cModelId, u.inputTokens, u.outputTokens),
+              : (u.inputTokens || 0) <= 0 && (u.outputTokens || 0) <= 0
+                ? 0
+                : estimateDocumentedCostUsd(cProv, cModelId, u.inputTokens, u.outputTokens),
           avgObservedLatencyMs:
             roleLabel === "selected"
               ? Math.round(u.latencyMs)
@@ -1664,7 +1666,7 @@ export function computeGatewayOperationsSnapshot(
     const b = modeBuckets.get(meta.modeKey);
     const reqs = b?.requests ?? 0;
     const pal = getVibrantGatewayColor(meta.paletteIndex);
-    const costUsd = b && b.costCount > 0 ? Number(b.costSum.toFixed(8)) : null;
+    const costUsd = b && b.costCount > 0 ? Number(b.costSum.toFixed(8)) : reqs === 0 ? 0 : null;
     const baselineCostUsd =
       b && b.baselineCostCount > 0 ? Number(b.baselineCostSum.toFixed(8)) : null;
     const savedUsd = b && b.savedCount > 0 ? Number(b.savedSum.toFixed(8)) : null;

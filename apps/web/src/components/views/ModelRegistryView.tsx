@@ -4,7 +4,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Activity, CheckCircle2, Cpu, Layers, Plus, RefreshCw } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
-import { computeTrafficShareAnalytics } from "@/lib/live-telemetry";
+import {
+  computeTrafficShareAnalytics,
+  formatUsdCost,
+  getDocumentedModelRates,
+} from "@/lib/live-telemetry";
 import {
   ModelFamily,
   ModelRegistryEntry,
@@ -289,7 +293,7 @@ export function ModelRegistryView() {
                       </td>
                       <td className="pr-4 font-semibold">{m.totalTokens.toLocaleString()}</td>
                       <td className="pr-4">
-                        {m.costUsd != null ? `$${m.costUsd.toFixed(5)}` : "Not Available"}
+                        {formatUsdCost(m.costUsd)}
                       </td>
                       <td className="pr-4">
                         {m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : "—"}
@@ -448,14 +452,24 @@ export function ModelRegistryView() {
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Modalities: {m.modalities.join(", ")} · Context:{" "}
-                          {m.contextWindow ? m.contextWindow.toLocaleString() : "Unknown"} ·
-                          Pricing:{" "}
-                          {m.inputPricePerMillionUsd != null
-                            ? `$${m.inputPricePerMillionUsd}/1M in · $${m.outputPricePerMillionUsd ?? "?"}/1M out`
-                            : "Unverified"}
-                        </p>
+                        {(() => {
+                          const docRate =
+                            m.inputPricePerMillionUsd == null
+                              ? getDocumentedModelRates(m.servingProvider, m.modelId)
+                              : null;
+                          const inRate = m.inputPricePerMillionUsd ?? docRate?.inputPerMillionUsd ?? null;
+                          const outRate = m.outputPricePerMillionUsd ?? docRate?.outputPerMillionUsd ?? null;
+                          return (
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              Modalities: {m.modalities.join(", ")} · Context:{" "}
+                              {m.contextWindow ? m.contextWindow.toLocaleString() : "Unknown"} ·
+                              Pricing:{" "}
+                              {inRate != null
+                                ? `$${inRate}/1M in · $${outRate ?? "?"}/1M out`
+                                : "Unverified"}
+                            </p>
+                          );
+                        })()}
                       </div>
 
                       {canWrite && (

@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { RequestTraceRecord } from "@/lib/types";
+import { formatUsdCost, resolveRecordCostUsd } from "@/lib/live-telemetry";
 
 export type LifecycleStageState =
   | "pending"
@@ -157,9 +158,18 @@ export function RequestLifecyclePanel({
       Boolean(rd?.pipelineStages?.some((s) => s.summary.includes("retry")));
 
     const piiDetected = (analysis?.detectedPiiCategories ?? []).length > 0;
+    const resolvedCostUsd = trace
+      ? resolveRecordCostUsd({
+          servingProvider: trace.servingProvider,
+          modelId: trace.resolvedModelId,
+          inputTokens: trace.inputTokens,
+          outputTokens: trace.outputTokens,
+          estimatedCostUsd: trace.estimatedCostUsd,
+        })
+      : null;
     const estCostText =
-      trace?.estimatedCostUsd != null
-        ? `$${trace.estimatedCostUsd.toFixed(6)} (Estimated from verified pricing)`
+      resolvedCostUsd != null
+        ? `${formatUsdCost(resolvedCostUsd)} (Estimated from verified pricing)`
         : "Not Available (Provider pricing unconfigured)";
 
     const selectionRationale = rd

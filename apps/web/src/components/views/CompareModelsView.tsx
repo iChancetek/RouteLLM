@@ -34,7 +34,12 @@ import { gatewayApi } from "@/lib/api/gateway";
 import { ComparisonSessionRecord, CompareModelOutput, ModelRegistryEntry } from "@/lib/types";
 import { InteractiveBarChart } from "@/components/charts/TelemetryCharts";
 import { CopilotMarkdown } from "@/components/copilot/CopilotMarkdown";
-import { ChartDatum, PRIMARY_RBY_PALETTE } from "@/lib/live-telemetry";
+import {
+  ChartDatum,
+  PRIMARY_RBY_PALETTE,
+  formatUsdCost,
+  resolveRecordCostUsd,
+} from "@/lib/live-telemetry";
 
 const CONTENDER_ACCENTS = [
   {
@@ -427,10 +432,16 @@ export function CompareModelsView() {
       `## Benchmark Summary`,
       `| Model | Status | Latency | Tokens (In / Out) | Cost |`,
       `|---|---|---|---|---|`,
-      ...session.results.map(
-        (r) =>
-          `| \`${r.requestedModel}\` | ${r.status} | ${Math.round(r.latencyMs)} ms | ${r.inputTokens} / ${r.outputTokens} (${r.totalTokens}) | ${r.estimatedCostUsd != null ? `$${r.estimatedCostUsd.toFixed(6)}` : "Not Available"} |`
-      ),
+      ...session.results.map((r) => {
+        const c = resolveRecordCostUsd({
+          servingProvider: r.servingProvider ?? r.requestedModel.split("/")[0] ?? "",
+          modelId: r.resolvedModelId || r.requestedModel,
+          inputTokens: r.inputTokens,
+          outputTokens: r.outputTokens,
+          estimatedCostUsd: r.estimatedCostUsd,
+        });
+        return `| \`${r.requestedModel}\` | ${r.status} | ${Math.round(r.latencyMs)} ms | ${r.inputTokens} / ${r.outputTokens} (${r.totalTokens}) | ${formatUsdCost(c)} |`;
+      }),
       ``,
       ...session.results.flatMap((r) => [
         `## ${r.requestedModel}`,
@@ -460,10 +471,31 @@ export function CompareModelsView() {
       succeeded.length > 0
         ? [...succeeded].sort((a, b) => a.totalTokens - b.totalTokens)[0]
         : null;
-    const priced = succeeded.filter((r) => r.estimatedCostUsd != null);
+    const resolvedCostMap = new Map<string, number | null>();
+    let totalResolvedCost = 0;
+    let resolvedCostCount = 0;
+    for (const r of activeSession.results) {
+      const c = resolveRecordCostUsd({
+        servingProvider: r.servingProvider ?? r.requestedModel.split("/")[0] ?? "",
+        modelId: r.resolvedModelId || r.requestedModel,
+        inputTokens: r.inputTokens,
+        outputTokens: r.outputTokens,
+        estimatedCostUsd: r.estimatedCostUsd,
+      });
+      resolvedCostMap.set(r.requestedModel, c);
+      if (c != null && Number.isFinite(c)) {
+        totalResolvedCost += c;
+        resolvedCostCount += 1;
+      }
+    }
+    const priced = succeeded.filter((r) => resolvedCostMap.get(r.requestedModel) != null);
     const cheapest =
       priced.length > 0
-        ? [...priced].sort((a, b) => (a.estimatedCostUsd ?? 0) - (b.estimatedCostUsd ?? 0))[0]
+        ? [...priced].sort(
+          (a, b) =>
+            (resolvedCostMap.get(a.requestedModel) ?? 0) -
+            (resolvedCostMap.get(b.requestedModel) ?? 0)
+        )[0]
         : null;
     const totalTokens = activeSession.results.reduce((acc, r) => acc + (r.totalTokens || 0), 0);
 
@@ -478,7 +510,7 @@ export function CompareModelsView() {
         inputTokens: r.inputTokens,
         outputTokens: r.outputTokens,
         totalTokens: r.totalTokens,
-        costUsd: r.estimatedCostUsd ?? null,
+        costUsd: resolvedCostMap.get(r.requestedModel) ?? null,
         avgLatencyMs: Math.round(r.latencyMs),
         color: pal.hex,
         gradientTo: pal.to,
@@ -493,7 +525,9 @@ export function CompareModelsView() {
       mostEfficient,
       cheapest,
       totalTokens,
-      hasVerifiedCost: priced.length > 0,
+      resolvedCostMap,
+      totalResolvedCostUsd: resolvedCostCount > 0 ? totalResolvedCost : null,
+      hasVerifiedCost: resolvedCostCount > 0,
       chartData,
     };
   }, [activeSession, chartMetric]);
@@ -526,11 +560,10 @@ export function CompareModelsView() {
           <button
             type="button"
             onClick={() => setShowHistory((v) => !v)}
-            className={`px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition ${
-              showHistory
+            className={`px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition ${showHistory
                 ? "bg-blue-600 text-white border-blue-600 keep-white"
                 : "bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border-slate-200 dark:border-white/[0.1] text-slate-800 dark:text-slate-200"
-            }`}
+              }`}
           >
             <History className="w-4 h-4" />
             Saved Sessions ({history.length})
@@ -576,11 +609,10 @@ export function CompareModelsView() {
               {history.map((h) => (
                 <div
                   key={h.comparisonId}
-                  className={`p-3.5 rounded-xl border transition flex flex-col justify-between gap-2 ${
-                    activeSession?.comparisonId === h.comparisonId
+                  className={`p-3.5 rounded-xl border transition flex flex-col justify-between gap-2 ${activeSession?.comparisonId === h.comparisonId
                       ? "bg-blue-50/70 dark:bg-blue-500/10 border-blue-400 dark:border-cyan-400/50"
                       : "bg-slate-50/70 dark:bg-obsidian-950 border-slate-200 dark:border-slate-800 hover:border-blue-300"
-                  }`}
+                    }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
@@ -668,11 +700,10 @@ export function CompareModelsView() {
               <button
                 type="button"
                 onClick={() => setPickerOpen((v) => !v)}
-                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition ${
-                  pickerOpen
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition ${pickerOpen
                     ? "bg-blue-600 text-white border-blue-600 keep-white"
                     : "bg-white dark:bg-obsidian-950 hover:border-blue-400 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
-                }`}
+                  }`}
               >
                 <Plus className="w-3.5 h-3.5" />
                 {pickerOpen ? "Done Choosing" : "Choose Models"}
@@ -744,11 +775,10 @@ export function CompareModelsView() {
                   <button
                     type="button"
                     onClick={() => setProviderFilter("all")}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                      providerFilter === "all"
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${providerFilter === "all"
                         ? "bg-blue-600 text-white border-blue-600 keep-white"
                         : "bg-white dark:bg-obsidian-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                    }`}
+                      }`}
                   >
                     All ({chatEligibleModels.length})
                   </button>
@@ -757,11 +787,10 @@ export function CompareModelsView() {
                       key={prov}
                       type="button"
                       onClick={() => setProviderFilter(prov)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold uppercase border transition ${
-                        providerFilter === prov
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold uppercase border transition ${providerFilter === prov
                           ? "bg-blue-600 text-white border-blue-600 keep-white"
                           : "bg-white dark:bg-obsidian-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                      }`}
+                        }`}
                     >
                       {prov}
                     </button>
@@ -795,11 +824,10 @@ export function CompareModelsView() {
                         type="button"
                         disabled={disabled}
                         onClick={() => toggleModel(spec)}
-                        className={`text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 disabled:opacity-40 ${
-                          active
+                        className={`text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 disabled:opacity-40 ${active
                             ? "bg-blue-50 dark:bg-blue-500/15 border-blue-500 dark:border-cyan-400 text-slate-950 dark:text-white shadow-sm"
                             : "bg-white dark:bg-obsidian-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-300 dark:hover:border-slate-600"
-                        }`}
+                          }`}
                       >
                         <div className="min-w-0">
                           <p className="font-mono text-xs font-semibold truncate">{m.modelId}</p>
@@ -1053,11 +1081,10 @@ export function CompareModelsView() {
                   <button
                     type="button"
                     onClick={() => setLayoutMode("grid")}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition ${
-                      layoutMode === "grid"
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition ${layoutMode === "grid"
                         ? "bg-white dark:bg-obsidian-900 text-blue-600 dark:text-cyan-300 shadow-sm"
                         : "text-slate-600 dark:text-slate-400"
-                    }`}
+                      }`}
                   >
                     <LayoutGrid className="w-3.5 h-3.5" />
                     Side-by-Side
@@ -1065,11 +1092,10 @@ export function CompareModelsView() {
                   <button
                     type="button"
                     onClick={() => setLayoutMode("stack")}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition ${
-                      layoutMode === "stack"
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition ${layoutMode === "stack"
                         ? "bg-white dark:bg-obsidian-900 text-blue-600 dark:text-cyan-300 shadow-sm"
                         : "text-slate-600 dark:text-slate-400"
-                    }`}
+                      }`}
                   >
                     <Rows3 className="w-3.5 h-3.5" />
                     Stacked
@@ -1120,7 +1146,7 @@ export function CompareModelsView() {
                 <p className="font-mono text-sm font-bold text-slate-950 dark:text-white mt-1 truncate">
                   {scoreboard.mostEfficient
                     ? scoreboard.mostEfficient.resolvedModelId ||
-                      scoreboard.mostEfficient.requestedModel
+                    scoreboard.mostEfficient.requestedModel
                     : "—"}
                 </p>
                 <p className="text-xs font-mono text-blue-600 dark:text-cyan-400 mt-0.5">
@@ -1152,7 +1178,9 @@ export function CompareModelsView() {
                   {winnerModel
                     ? winnerModel
                     : scoreboard.hasVerifiedCost
-                      ? `$${activeSession.totalEstimatedCostUsd.toFixed(6)}`
+                      ? formatUsdCost(
+                        scoreboard.totalResolvedCostUsd ?? activeSession.totalEstimatedCostUsd
+                      )
                       : "Not Available"}
                 </p>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -1175,22 +1203,20 @@ export function CompareModelsView() {
                   <button
                     type="button"
                     onClick={() => setChartMetric("latency")}
-                    className={`px-3 py-1 rounded-lg font-semibold transition ${
-                      chartMetric === "latency"
+                    className={`px-3 py-1 rounded-lg font-semibold transition ${chartMetric === "latency"
                         ? "keep-white bg-blue-600 text-white"
                         : "text-slate-600 dark:text-slate-300"
-                    }`}
+                      }`}
                   >
                     Latency (ms)
                   </button>
                   <button
                     type="button"
                     onClick={() => setChartMetric("tokens")}
-                    className={`px-3 py-1 rounded-lg font-semibold transition ${
-                      chartMetric === "tokens"
+                    className={`px-3 py-1 rounded-lg font-semibold transition ${chartMetric === "tokens"
                         ? "keep-white bg-red-600 text-white"
                         : "text-slate-600 dark:text-slate-300"
-                    }`}
+                      }`}
                   >
                     Total Tokens
                   </button>
@@ -1216,11 +1242,10 @@ export function CompareModelsView() {
               return (
                 <div
                   key={r.requestedModel}
-                  className={`future-card rounded-2xl overflow-hidden flex flex-col border transition ${
-                    isWinner
+                  className={`future-card rounded-2xl overflow-hidden flex flex-col border transition ${isWinner
                       ? "border-amber-400 ring-2 ring-amber-400/25"
                       : "border-slate-200 dark:border-white/[0.08]"
-                  }`}
+                    }`}
                 >
                   {/* Colored Top Chromatic Bar */}
                   <div
@@ -1273,11 +1298,10 @@ export function CompareModelsView() {
                               setWinnerModel(isWinner ? null : r.requestedModel)
                             }
                             title="Mark as best response"
-                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition ${
-                              isWinner
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition ${isWinner
                                 ? "bg-amber-500 text-slate-950 border-amber-500"
                                 : "bg-white dark:bg-white/[0.04] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400"
-                            }`}
+                              }`}
                           >
                             <Trophy className="w-3.5 h-3.5" />
                             {isWinner ? "Winner" : "Vote"}
@@ -1317,9 +1341,7 @@ export function CompareModelsView() {
                       <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/[0.06]">
                         <span className="block text-[10px] uppercase text-slate-500">Cost</span>
                         <span className="font-semibold text-slate-900 dark:text-white">
-                          {r.estimatedCostUsd != null
-                            ? `$${r.estimatedCostUsd.toFixed(5)}`
-                            : "N/A"}
+                          {formatUsdCost(scoreboard.resolvedCostMap.get(r.requestedModel))}
                         </span>
                       </div>
                     </div>

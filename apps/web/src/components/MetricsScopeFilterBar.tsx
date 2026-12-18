@@ -450,7 +450,7 @@ export function MetricsScopeFilterBar({
                                     <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
                                       {proj ? `${proj.name} · ` : ""}
                                       {(stats?.requests ?? 0).toLocaleString()} req ·{" "}
-                                      {formatUsdCost(stats?.costUsd)}
+                                      {formatUsdCost(stats?.costUsd ?? 0)}
                                     </p>
                                   </div>
                                 </button>

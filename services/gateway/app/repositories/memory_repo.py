@@ -95,7 +95,10 @@ from app.domain.routing import (
     RoutingPolicyUpdateRequest,
 )
 from app.providers.presets import infer_model_family
-from app.providers.pricing import estimate_cost_from_token_counts
+from app.providers.pricing import (
+    estimate_cost_from_token_counts,
+    lookup_documented_pricing,
+)
 from app.rag.embeddings import cosine_similarity
 from app.rag.processor import extract_prompt_variables
 from app.repositories.base import RouteLLMRepository
@@ -886,6 +889,22 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         )
         return entries
 
+    def _enrich_model_pricing(self, entry: ModelRegistryEntry) -> ModelRegistryEntry:
+        if (
+            entry.input_price_per_million_usd is None
+            and entry.output_price_per_million_usd is None
+        ):
+            rate = lookup_documented_pricing(entry.serving_provider, entry.model_id)
+            if rate is not None:
+                return entry.model_copy(
+                    update={
+                        "input_price_per_million_usd": rate.input_per_million_usd,
+                        "output_price_per_million_usd": rate.output_per_million_usd,
+                        "pricing_provenance": MetadataProvenance.PROVIDER_DOCUMENTED,
+                    }
+                )
+        return entry
+
     def list_models(
         self,
         tenant_id: str,
@@ -897,7 +916,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         enabled_only: bool = False,
         limit: int = 100,
     ) -> List[ModelRegistryEntry]:
-        items = list(self.models.get(tenant_id, {}).values())
+        items = [self._enrich_model_pricing(m) for m in self.models.get(tenant_id, {}).values()]
         if serving_provider is not None:
             items = [m for m in items if m.serving_provider == serving_provider]
         if model_family is not None:
@@ -1003,7 +1022,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         usage_bucket[usage_record.usage_id] = usage_record
 
     def _enrich_request_cost(self, rec: RequestExecutionRecord) -> RequestExecutionRecord:
-        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+        if rec.estimated_cost_usd is None:
             est = estimate_cost_from_token_counts(
                 rec.serving_provider,
                 rec.resolved_model_id,
@@ -1015,7 +1034,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         return rec
 
     def _enrich_usage_cost(self, rec: UsageMeteringRecord) -> UsageMeteringRecord:
-        if rec.estimated_cost_usd is None and rec.total_tokens > 0:
+        if rec.estimated_cost_usd is None:
             est = estimate_cost_from_token_counts(
                 rec.serving_provider,
                 rec.model_id,
@@ -1027,7 +1046,11 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
                 return rec.model_copy(
                     update={
                         "estimated_cost_usd": est,
-                        "pricing_provenance": MetadataProvenance.PROVIDER_DOCUMENTED,
+                        "pricing_provenance": (
+                            MetadataProvenance.PROVIDER_DOCUMENTED
+                            if rec.total_tokens > 0
+                            else rec.pricing_provenance
+                        ),
                     }
                 )
         return rec

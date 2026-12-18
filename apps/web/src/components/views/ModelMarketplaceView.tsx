@@ -5,6 +5,7 @@ import { Cpu, Search, Sparkles } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import { MarketplaceModelDetail, ModelFamily, ModelRegistryEntry } from "@/lib/types";
+import { getDocumentedModelRates } from "@/lib/live-telemetry";
 
 const FAMILIES: Array<ModelFamily | ""> = [
   "",
@@ -106,11 +107,10 @@ export function ModelMarketplaceView() {
               key={f || "all"}
               type="button"
               onClick={() => setFamily(f)}
-              className={`px-2.5 py-1 rounded-full font-mono text-[11px] uppercase border transition ${
-                family === f
+              className={`px-2.5 py-1 rounded-full font-mono text-[11px] uppercase border transition ${family === f
                   ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
                   : "bg-obsidian-950 border-slate-800 text-slate-400 hover:text-white"
-              }`}
+                }`}
             >
               {f || "All Families"}
             </button>
@@ -143,11 +143,10 @@ export function ModelMarketplaceView() {
                 key={m.entryId}
                 type="button"
                 onClick={() => void openDetail(m.entryId)}
-                className={`text-left p-4 rounded-2xl border transition space-y-2 ${
-                  detail?.model.entryId === m.entryId
+                className={`text-left p-4 rounded-2xl border transition space-y-2 ${detail?.model.entryId === m.entryId
                     ? "bg-indigo-500/10 border-indigo-400/50"
                     : "bg-obsidian-900 border-slate-800 hover:border-slate-700"
-                }`}
+                  }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="text-xs font-mono font-semibold text-white break-all">{m.modelId}</p>
@@ -208,22 +207,34 @@ export function ModelMarketplaceView() {
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 space-y-1">
-                <p className="text-[10px] uppercase font-mono text-slate-500">Pricing & Limits</p>
-                <p className="text-slate-200">
-                  Input:{" "}
-                  {detail.model.inputPricePerMillionUsd != null
-                    ? `$${detail.model.inputPricePerMillionUsd}/1M`
-                    : "Unknown"}
-                  {" · "}Output:{" "}
-                  {detail.model.outputPricePerMillionUsd != null
-                    ? `$${detail.model.outputPricePerMillionUsd}/1M`
-                    : "Unknown"}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Provenance: {detail.model.pricingProvenance}
-                </p>
-              </div>
+              {(() => {
+                const docRate =
+                  detail.model.inputPricePerMillionUsd == null
+                    ? getDocumentedModelRates(detail.model.servingProvider, detail.model.modelId)
+                    : null;
+                const inRate =
+                  detail.model.inputPricePerMillionUsd ?? docRate?.inputPerMillionUsd ?? null;
+                const outRate =
+                  detail.model.outputPricePerMillionUsd ?? docRate?.outputPerMillionUsd ?? null;
+                const provLabel =
+                  detail.model.pricingProvenance !== "unknown"
+                    ? detail.model.pricingProvenance
+                    : docRate
+                      ? "provider_documented"
+                      : "unknown";
+                return (
+                  <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 space-y-1">
+                    <p className="text-[10px] uppercase font-mono text-slate-500">Pricing & Limits</p>
+                    <p className="text-slate-200">
+                      Input: {inRate != null ? `$${inRate}/1M` : "Unknown"}
+                      {" · "}Output: {outRate != null ? `$${outRate}/1M` : "Unknown"}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Provenance: {provLabel}
+                    </p>
+                  </div>
+                );
+              })()}
 
               <div className="p-3 rounded-xl bg-obsidian-950 border border-slate-800 space-y-1">
                 <p className="text-[10px] uppercase font-mono text-slate-500">
