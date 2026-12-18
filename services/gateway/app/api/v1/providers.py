@@ -90,36 +90,162 @@ def list_provider_health(
     return repo.list_provider_connections(ctx.tenant_id, limit=100)
 
 
+_PLACEHOLDER_KEY_MARKERS = (
+    "your_api_key",
+    "your-api-key",
+    "your_key",
+    "replace_me",
+    "placeholder",
+    "sk-xxxx",
+    "sk-...",
+    "rllm_live_",
+)
+
+
+def _validate_api_key_format(raw_key: str) -> str:
+    """Reject empty, env-assignment, or placeholder keys before saving to Secret Store."""
+    cleaned = raw_key.strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API key cannot be empty.",
+        )
+    if "=" in cleaned[:40] and cleaned.split("=", 1)[0].strip().replace("_", "").isupper():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Paste only the API key value, not the full KEY=value assignment.",
+        )
+    lower = cleaned.lower()
+    if any(marker in lower for marker in _PLACEHOLDER_KEY_MARKERS) or "..." in cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Placeholder or truncated API key detected. Paste a valid provider API key.",
+        )
+    return cleaned
+
+
+@router.post("/verify", response_model=ProviderHealthCheckResult)
+async def verify_provider_credentials(
+    req: ProviderConnectionCreateRequest,
+    ctx: TenantContext = Depends(require_permission(Permission.PROVIDERS_WRITE)),
+    adapter_factory: ProviderAdapterFactory = Depends(get_adapter_factory),
+) -> ProviderHealthCheckResult:
+    """Pre-flight verification ping for provider credentials without saving to Firestore."""
+    preset = get_provider_preset(req.serving_provider)
+    base_url = _resolve_base_url(req)
+    raw_key: Optional[str] = None
+    if req.api_key and req.api_key.strip():
+        raw_key = _validate_api_key_format(req.api_key)
+    elif preset.requires_api_key and req.auth_type != "none":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"An API key is required to verify '{preset.display_name}'.",
+        )
+
+    probe_conn = ProviderConnectionRecord(
+        connectionId="preflight_probe",
+        tenantId=ctx.tenant_id,
+        name=req.name.strip() or preset.display_name,
+        servingProvider=req.serving_provider,
+        protocol=preset.protocol,
+        baseUrl=base_url,
+        region=req.region,
+        authType=req.auth_type,
+        customAuthHeader=req.custom_auth_header,
+        secretRef=None,
+        maskedKey=mask_secret(raw_key) if raw_key else "none",
+        enabled=True,
+        priority=req.priority,
+        notes="",
+        healthStatus=ProviderHealthStatus.UNVERIFIED,
+        createdBy=ctx.user.uid,
+    )
+    adapter = adapter_factory.get_adapter(probe_conn)
+    return await adapter.health_check(probe_conn, raw_key)
+
+
 @router.post("", response_model=ProviderConnectionRecord, status_code=status.HTTP_201_CREATED)
-def create_provider_connection(
+async def create_provider_connection(
     req: ProviderConnectionCreateRequest,
     ctx: TenantContext = Depends(require_permission(Permission.PROVIDERS_WRITE)),
     repo: RouteLLMRepository = Depends(get_repository),
     secret_store: SecretStore = Depends(get_secret_store),
+    adapter_factory: ProviderAdapterFactory = Depends(get_adapter_factory),
 ) -> ProviderConnectionRecord:
-    """Create a tenant-scoped provider connection; store secret exclusively in Secret Store."""
+    """Create a tenant-scoped provider connection; store secret exclusively in Secret Store.
+
+    When `verifyOnCreate` is enabled, runs a live pre-flight ping against the upstream provider
+    and blocks invalid/401 keys BEFORE saving to Secret Store or entering the load balancer pool.
+    """
     preset = get_provider_preset(req.serving_provider)
     base_url = _resolve_base_url(req)
     connection_id = f"prov_{uuid.uuid4().hex[:14]}"
 
+    cleaned_api_key: Optional[str] = None
+    if req.api_key and req.api_key.strip():
+        cleaned_api_key = _validate_api_key_format(req.api_key)
+    elif not (req.env_secret_name and req.env_secret_name.strip()):
+        if preset.requires_api_key and req.auth_type != "none":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"An API key is required to connect '{preset.display_name}'.",
+            )
+
+    now = utc_now()
+    initial_health = ProviderHealthStatus.UNVERIFIED
+    initial_latency_ms: Optional[float] = None
+    initial_checked_at = None
+    preflight_discovered = None
+
+    if req.verify_on_create:
+        probe_conn = ProviderConnectionRecord(
+            connectionId=connection_id,
+            tenantId=ctx.tenant_id,
+            name=req.name.strip(),
+            servingProvider=req.serving_provider,
+            protocol=preset.protocol,
+            baseUrl=base_url,
+            region=req.region,
+            authType=req.auth_type,
+            customAuthHeader=req.custom_auth_header,
+            secretRef=None,
+            maskedKey=mask_secret(cleaned_api_key) if cleaned_api_key else "none",
+            enabled=req.enabled,
+            priority=req.priority,
+            notes=req.notes.strip(),
+            healthStatus=ProviderHealthStatus.UNVERIFIED,
+            createdBy=ctx.user.uid,
+            createdAt=now,
+            updatedAt=now,
+        )
+        adapter = adapter_factory.get_adapter(probe_conn)
+        check = await adapter.health_check(probe_conn, cleaned_api_key)
+        if check.status == ProviderHealthStatus.UNHEALTHY:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Pre-flight key verification failed for {preset.display_name}: "
+                    f"{check.error_message or 'Upstream rejected the credentials (check API key & endpoint URL).'}"
+                ),
+            )
+        initial_health = check.status
+        initial_latency_ms = check.latency_ms
+        initial_checked_at = check.checked_at
+        try:
+            preflight_discovered = await adapter.discover_models(probe_conn, cleaned_api_key)
+        except Exception:
+            preflight_discovered = None
+
     secret_ref: Optional[str] = None
     masked = "none"
 
-    if req.api_key and req.api_key.strip():
-        secret_ref = secret_store.store_secret(
-            ctx.tenant_id, connection_id, req.api_key.strip()
-        )
-        masked = mask_secret(req.api_key.strip())
+    if cleaned_api_key:
+        secret_ref = secret_store.store_secret(ctx.tenant_id, connection_id, cleaned_api_key)
+        masked = mask_secret(cleaned_api_key)
     elif req.env_secret_name and req.env_secret_name.strip():
         secret_ref = f"env://{req.env_secret_name.strip()}"
         masked = f"env:{req.env_secret_name.strip()}"
-    elif preset.requires_api_key and req.auth_type != "none":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"An API key is required to connect '{preset.display_name}'.",
-        )
 
-    now = utc_now()
     record = ProviderConnectionRecord(
         connectionId=connection_id,
         tenantId=ctx.tenant_id,
@@ -135,12 +261,20 @@ def create_provider_connection(
         enabled=req.enabled,
         priority=req.priority,
         notes=req.notes.strip(),
-        healthStatus=ProviderHealthStatus.UNVERIFIED,
+        healthStatus=initial_health,
+        lastHealthCheckAt=initial_checked_at,
+        lastLatencyMs=initial_latency_ms,
         createdBy=ctx.user.uid,
         createdAt=now,
         updatedAt=now,
     )
-    return repo.create_provider_connection(ctx.tenant_id, ctx.user.uid, record)
+    created = repo.create_provider_connection(ctx.tenant_id, ctx.user.uid, record)
+    if preflight_discovered:
+        entries = repo.upsert_discovered_models(
+            ctx.tenant_id, ctx.user.uid, created, preflight_discovered
+        )
+        created = created.model_copy(update={"discovered_models_count": len(entries)})
+    return created
 
 
 @router.patch("/{connection_id}", response_model=ProviderConnectionRecord)
@@ -169,10 +303,11 @@ def rotate_provider_secret(
     if conn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found.")
 
+    cleaned_key = _validate_api_key_format(req.api_key)
     if conn.secret_ref and not conn.secret_ref.startswith("env://"):
-        new_ref = secret_store.rotate_secret(conn.secret_ref, req.api_key.strip())
+        new_ref = secret_store.rotate_secret(conn.secret_ref, cleaned_key)
     else:
-        new_ref = secret_store.store_secret(ctx.tenant_id, connection_id, req.api_key.strip())
+        new_ref = secret_store.store_secret(ctx.tenant_id, connection_id, cleaned_key)
 
     updated = repo.update_provider_connection(
         ctx.tenant_id,
@@ -180,7 +315,7 @@ def rotate_provider_secret(
         connection_id,
         {
             "secret_ref": new_ref,
-            "masked_key": mask_secret(req.api_key.strip()),
+            "masked_key": mask_secret(cleaned_key),
             "health_status": ProviderHealthStatus.UNVERIFIED,
         },
     )

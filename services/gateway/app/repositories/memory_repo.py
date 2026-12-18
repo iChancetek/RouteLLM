@@ -1357,6 +1357,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
     ) -> BudgetRecord:
         bid = f"bud_{uuid.uuid4().hex[:14]}"
         now = utc_now()
+        reset_delta = timedelta(days=1 if req.period == "daily" else 30)
         rec = BudgetRecord(
             budgetId=bid,
             tenantId=tenant_id,
@@ -1367,6 +1368,8 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             limitUsd=req.limit_usd,
             softAlertThresholdPct=req.soft_alert_threshold_pct,
             hardStop=req.hard_stop,
+            webhookUrl=req.webhook_url.strip() if req.webhook_url else None,
+            resetAt=now + reset_delta,
             createdBy=actor_uid,
             createdAt=now,
             updatedAt=now,

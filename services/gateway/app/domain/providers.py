@@ -18,6 +18,7 @@ class ModelFamily(str, Enum):
     DEEPSEEK = "deepseek"
     KIMI = "kimi"
     GLM = "glm"
+    GROK = "grok"
     LLAMA = "llama"
     OTHER = "other"
 
@@ -27,6 +28,7 @@ class ServingProvider(str, Enum):
     ANTHROPIC = "anthropic"
     GEMINI = "gemini"
     DEEPSEEK = "deepseek"
+    XAI = "xai"
     MOONSHOT = "moonshot"
     ZHIPU = "zhipu"
     GROQ = "groq"
@@ -229,6 +231,7 @@ class ProviderConnectionCreateRequest(BaseModel):
     env_secret_name: Optional[str] = Field(default=None, alias="envSecretName")
     priority: int = Field(default=100, ge=1, le=1000)
     enabled: bool = True
+    verify_on_create: bool = Field(default=False, alias="verifyOnCreate")
     notes: str = Field(default="", max_length=500)
 
 

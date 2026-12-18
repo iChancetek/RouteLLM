@@ -143,6 +143,9 @@ _CONTEXT_SPECS: Tuple[Tuple[str, ModelContextSpec], ...] = (
     ("deepseek-r1", ModelContextSpec(128_000, 64_000)),
     ("deepseek-chat", ModelContextSpec(128_000, 8_192)),
     ("deepseek-v3", ModelContextSpec(128_000, 8_192)),
+    # xAI Grok
+    ("grok-3", ModelContextSpec(131_072, 16_384)),
+    ("grok-2", ModelContextSpec(131_072, 16_384)),
     # Moonshot Kimi
     ("kimi-k2", ModelContextSpec(131_072, 16_384)),
     ("kimi-latest", ModelContextSpec(131_072, 16_384)),
@@ -172,6 +175,8 @@ def _strip_provider_prefix(model_id: str) -> str:
             "gemini",
             "google",
             "deepseek",
+            "xai",
+            "x-ai",
             "moonshot",
             "zhipu",
             "z.ai",
@@ -503,6 +508,7 @@ def enrich_model_registry_entry(entry: ModelRegistryEntry) -> ModelRegistryEntry
             ServingProvider.ANTHROPIC,
             ServingProvider.GEMINI,
             ServingProvider.DEEPSEEK,
+            ServingProvider.XAI,
             ServingProvider.MOONSHOT,
             ServingProvider.ZHIPU,
         ):

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
+from datetime import timedelta
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
@@ -29,6 +31,7 @@ from app.domain.gateway import (
     UsageMeteringRecord,
 )
 from app.domain.intelligence import TelemetryEventRecord
+from app.domain.platform import SemanticCacheEntry
 from app.domain.providers import (
     CanonicalContentPart,
     CanonicalMessage,
@@ -63,11 +66,32 @@ from app.providers.openai_compat import classify_non_chat_model_modality
 from app.providers.presets import infer_model_family
 from app.providers.pricing import compute_documented_cost_usd
 from app.providers.registry import ProviderAdapterFactory
+from app.rag.embeddings import deterministic_local_vector
 from app.repositories.base import RouteLLMRepository
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.engine import IntelligentRoutingEngine, RoutingPlan
 
 _SERVING_PROVIDER_VALUES = {p.value for p in ServingProvider}
+
+_PROVIDER_SLUG_ALIASES: Dict[str, ServingProvider] = {
+    "google": ServingProvider.GEMINI,
+    "x-ai": ServingProvider.XAI,
+    "xai": ServingProvider.XAI,
+    "z.ai": ServingProvider.ZHIPU,
+    "zai": ServingProvider.ZHIPU,
+}
+
+# OpenRouter-compatible routing suffixes mapped cleanly to RouteLLM routing profiles.
+_ROUTING_SUFFIX_PROFILES: Dict[str, RoutingProfile] = {
+    ":floor": RoutingProfile.LOWEST_COST,
+    ":nitro": RoutingProfile.LOWEST_LATENCY,
+    ":quality": RoutingProfile.HIGHEST_QUALITY,
+    ":exacto": RoutingProfile.HIGHEST_QUALITY,
+    ":reasoning": RoutingProfile.REASONING,
+    ":thinking": RoutingProfile.REASONING,
+    ":coding": RoutingProfile.CODING,
+    ":balanced": RoutingProfile.BALANCED,
+}
 
 # Verified baseline chat models used ONLY when a tenant has enabled a provider
 # connection and invokes `model="auto"` before running model discovery (`models: 0`).
@@ -77,25 +101,58 @@ _AUTO_BOOTSTRAP_CHAT_MODELS: Dict[ServingProvider, List[str]] = {
     ServingProvider.ANTHROPIC: ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
     ServingProvider.GEMINI: ["gemini-2.5-flash", "gemini-2.5-pro"],
     ServingProvider.DEEPSEEK: ["deepseek-chat"],
+    ServingProvider.XAI: ["grok-3-mini", "grok-3"],
     ServingProvider.MOONSHOT: ["moonshot-v1-8k"],
     ServingProvider.ZHIPU: ["glm-4-plus"],
     ServingProvider.GROQ: ["llama-3.3-70b-versatile"],
 }
 
 
+def parse_model_selector_with_suffix(
+    raw_model: str, explicit_serving_provider: Optional[ServingProvider] = None
+) -> Tuple[Optional[ServingProvider], str, Optional[RoutingProfile]]:
+    """Parse canonical provider-prefixed slugs (`google/gemini-2.5-pro`, `anthropic/claude-sonnet-4-6`,
+    `xai/grok-3`) plus OpenRouter-style routing suffixes (`:floor`, `:nitro`, `:reasoning`, `:coding`).
+
+    Preserves HuggingFace model IDs (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) verbatim.
+    """
+    cleaned = raw_model.strip()
+    suffix_profile: Optional[RoutingProfile] = None
+
+    lower_cleaned = cleaned.lower()
+    for suffix, profile in _ROUTING_SUFFIX_PROFILES.items():
+        if lower_cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            cleaned = cleaned[: -len(suffix)].strip()
+            suffix_profile = profile
+            break
+
+    if explicit_serving_provider is not None:
+        return explicit_serving_provider, cleaned, suffix_profile
+
+    # Provider-only routing shorthand (e.g. `openai:floor`, `anthropic:nitro`, `google:floor`)
+    low = cleaned.lower()
+    if low in _SERVING_PROVIDER_VALUES:
+        return ServingProvider(low), "auto", suffix_profile
+    if low in _PROVIDER_SLUG_ALIASES:
+        return _PROVIDER_SLUG_ALIASES[low], "auto", suffix_profile
+
+    if "/" in cleaned:
+        prefix, rest = cleaned.split("/", 1)
+        pref_low = prefix.lower()
+        if pref_low in _SERVING_PROVIDER_VALUES and rest.strip():
+            return ServingProvider(pref_low), rest.strip(), suffix_profile
+        if pref_low in _PROVIDER_SLUG_ALIASES and rest.strip():
+            return _PROVIDER_SLUG_ALIASES[pref_low], rest.strip(), suffix_profile
+
+    return None, cleaned, suffix_profile
+
+
 def parse_model_selector(
     raw_model: str, explicit_serving_provider: Optional[ServingProvider] = None
 ) -> Tuple[Optional[ServingProvider], str]:
     """Parse optional `serving_provider/model_id` syntax without mangling HF model paths."""
-    if explicit_serving_provider is not None:
-        return explicit_serving_provider, raw_model.strip()
-
-    cleaned = raw_model.strip()
-    if "/" in cleaned:
-        prefix, rest = cleaned.split("/", 1)
-        if prefix.lower() in _SERVING_PROVIDER_VALUES and rest.strip():
-            return ServingProvider(prefix.lower()), rest.strip()
-    return None, cleaned
+    prov, model_id, _ = parse_model_selector_with_suffix(raw_model, explicit_serving_provider)
+    return prov, model_id
 
 
 def calculate_verified_cost(
@@ -439,14 +496,32 @@ class UnifiedGatewayService:
         )
         spent_usd = self._repo.get_tenant_spent_usd(principal.tenant_id)
 
-        auto_mode = (
-            is_routing_alias(effective_model)
-            or effective_profile is not None
-            or routing_strategy is not None
-        )
-        parsed_provider, model_id = parse_model_selector(
+        parsed_provider, model_id, suffix_profile = parse_model_selector_with_suffix(
             effective_model, explicit_serving_provider
         )
+        # If caller supplied an OpenRouter-style suffix like `:floor` or `:nitro`,
+        # apply that routing profile while still respecting explicit `routing_profile`.
+        if suffix_profile is not None and effective_profile is None:
+            effective_profile = suffix_profile
+
+        # If a specific model was suffixed (e.g. `anthropic/claude-sonnet-4-6:nitro`),
+        # route directly to that model unless the stripped base is itself a routing alias.
+        is_explicit_model_with_suffix = (
+            suffix_profile is not None
+            and not is_routing_alias(model_id)
+            and routing_profile is None
+            and routing_strategy is None
+        )
+        auto_mode = (
+            not is_explicit_model_with_suffix
+            and (
+                is_routing_alias(model_id)
+                or effective_profile is not None
+                or routing_strategy is not None
+            )
+        )
+        if is_routing_alias(model_id):
+            effective_model = model_id
 
         # In Auto Mode, if an enabled commercial provider has zero chat models discovered yet
         # (e.g. a customer just connected OpenAI and immediately ran `Verify Live` before clicking
@@ -463,7 +538,7 @@ class UnifiedGatewayService:
                     continue
                 if provider_connection_id and conn.connection_id != provider_connection_id:
                     continue
-                if explicit_serving_provider and conn.serving_provider != explicit_serving_provider:
+                if parsed_provider and conn.serving_provider != parsed_provider:
                     continue
                 for boot_model in _AUTO_BOOTSTRAP_CHAT_MODELS.get(conn.serving_provider, []):
                     synthesized_auto.append(
@@ -511,6 +586,7 @@ class UnifiedGatewayService:
                         "claude": ServingProvider.ANTHROPIC,
                         "gemini": ServingProvider.GEMINI,
                         "deepseek": ServingProvider.DEEPSEEK,
+                        "grok": ServingProvider.XAI,
                         "kimi": ServingProvider.MOONSHOT,
                         "glm": ServingProvider.ZHIPU,
                     }
@@ -1015,7 +1091,108 @@ class UnifiedGatewayService:
             agent_id=req.agent_id,
         )
 
+        # Active Tenant-Isolated Semantic Cache for /v1/chat/completions
+        settings = get_settings()
+        cache_enabled = (
+            req.cache is True
+            if req.cache is not None
+            else (settings.semantic_cache_enabled and settings.environment != "test")
+        )
+        cacheable_request = (
+            cache_enabled
+            and not req.tools
+            and not req.response_format
+            and (req.temperature is None or req.temperature <= 0.3)
+        )
+        primary_conn, primary_entry = plan.ordered_candidates[0]
+        cache_app_scope = (
+            req.application_id
+            or (principal.application_ids[0] if len(principal.application_ids) == 1 else "default")
+        )
+        cache_model_key = f"{primary_conn.serving_provider.value}/{primary_entry.model_id}"
+        cache_query_text = "\n".join(
+            f"{m.role}: {m.content if isinstance(m.content, str) else json.dumps([p.model_dump() for p in m.content])}"
+            for m in canonical_preview.messages
+        ).strip()
+        cache_exact_hash = (
+            hashlib.sha256(
+                f"{cache_app_scope}::{cache_model_key}::none::{cache_query_text}".encode("utf-8")
+            ).hexdigest()
+            if cacheable_request and cache_query_text
+            else None
+        )
+        cache_query_vec = (
+            deterministic_local_vector(cache_query_text, 64)
+            if cache_exact_hash
+            else None
+        )
+
         started = time.perf_counter()
+        if cache_exact_hash and cache_query_vec is not None:
+            try:
+                cached_hit = self._repo.lookup_cache_entry(
+                    principal.tenant_id,
+                    application_id=cache_app_scope,
+                    model_id=cache_model_key,
+                    prompt_version="none",
+                    exact_hash=cache_exact_hash,
+                    query_embedding=cache_query_vec,
+                    similarity_threshold=settings.semantic_cache_min_similarity,
+                )
+            except Exception:
+                cached_hit = None
+            if cached_hit is not None:
+                cached_entry, match_type, _sim = cached_hit
+                hit_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                self._persist_execution(
+                    request_id=request_id,
+                    principal=principal,
+                    endpoint="/v1/chat/completions",
+                    requested_model=req.model,
+                    resolved_model_id=primary_entry.model_id,
+                    connection=primary_conn,
+                    model_entry=primary_entry,
+                    stream=False,
+                    status_value="succeeded",
+                    latency_ms=hit_latency_ms,
+                    usage=CanonicalUsage(input_tokens=0, output_tokens=0, total_tokens=0),
+                    routing_decision=plan.decision,
+                    application_id=req.application_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                )
+                return ChatCompletionResponse(
+                    id=f"chatcmpl-{request_id}",
+                    created=int(time.time()),
+                    model=primary_entry.model_id,
+                    choices=[
+                        ChatCompletionChoice(
+                            index=0,
+                            message=ChatCompletionChoiceMessage(content=cached_entry.response_text),
+                            finish_reason="stop",
+                        )
+                    ],
+                    usage=ChatCompletionUsage(
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        total_tokens=0,
+                    ),
+                    routellm=RouteLLMMetadataEnvelope(
+                        request_id=request_id,
+                        tenant_id=principal.tenant_id,
+                        connection_id=primary_conn.connection_id,
+                        serving_provider=primary_conn.serving_provider,
+                        model_family=primary_entry.model_family,
+                        endpoint_url=primary_conn.base_url,
+                        latency_ms=hit_latency_ms,
+                        estimated_cost_usd=0.0,
+                        pricing_provenance=MetadataProvenance.PROVIDER_DOCUMENTED,
+                        routing_decision=plan.decision,
+                        cache_hit=True,
+                        cache_match_type=match_type,
+                    ),
+                )
+
         try:
             resp, conn, entry, decision = await self._invoke_with_failover(
                 principal=principal,
@@ -1073,6 +1250,40 @@ class UnifiedGatewayService:
             project_id=req.project_id,
             agent_id=req.agent_id,
         )
+
+        # Store succeeded cacheable text completions in tenant-isolated Semantic Cache
+        if (
+            cache_exact_hash
+            and cache_query_vec is not None
+            and resp.content
+            and not resp.tool_calls
+        ):
+            try:
+                from app.domain.models import utc_now as _utc_now
+
+                created_now = _utc_now()
+                actual_model_key = f"{conn.serving_provider.value}/{entry.model_id}"
+                actual_hash = hashlib.sha256(
+                    f"{cache_app_scope}::{actual_model_key}::none::{cache_query_text}".encode("utf-8")
+                ).hexdigest()
+                self._repo.store_cache_entry(
+                    principal.tenant_id,
+                    SemanticCacheEntry(
+                        cacheId=f"cch_{uuid.uuid4().hex[:14]}",
+                        tenantId=principal.tenant_id,
+                        applicationId=cache_app_scope,
+                        modelId=actual_model_key,
+                        promptVersion="none",
+                        exactHash=actual_hash,
+                        queryText=cache_query_text[:4000],
+                        responseText=resp.content,
+                        embedding=cache_query_vec,
+                        createdAt=created_now,
+                        expiresAt=created_now + timedelta(seconds=settings.semantic_cache_ttl_seconds),
+                    ),
+                )
+            except Exception:
+                pass
 
         formatted_tool_calls = (
             [
@@ -1296,7 +1507,106 @@ class UnifiedGatewayService:
             agent_id=req.agent_id,
         )
 
+        # Active Tenant-Isolated Semantic Cache for /v1/responses
+        settings = get_settings()
+        cache_enabled = (
+            req.cache is True
+            if req.cache is not None
+            else (settings.semantic_cache_enabled and settings.environment != "test")
+        )
+        cacheable_request = (
+            cache_enabled
+            and not req.tools
+            and not req.text
+            and (req.temperature is None or req.temperature <= 0.3)
+        )
+        primary_conn, primary_entry = plan.ordered_candidates[0]
+        cache_app_scope = (
+            req.application_id
+            or (principal.application_ids[0] if len(principal.application_ids) == 1 else "default")
+        )
+        cache_model_key = f"{primary_conn.serving_provider.value}/{primary_entry.model_id}"
+        cache_query_text = "\n".join(
+            f"{m.role}: {m.content if isinstance(m.content, str) else json.dumps([p.model_dump() for p in m.content])}"
+            for m in canonical_preview.messages
+        ).strip()
+        cache_exact_hash = (
+            hashlib.sha256(
+                f"{cache_app_scope}::{cache_model_key}::responses::{cache_query_text}".encode("utf-8")
+            ).hexdigest()
+            if cacheable_request and cache_query_text
+            else None
+        )
+        cache_query_vec = (
+            deterministic_local_vector(cache_query_text, 64)
+            if cache_exact_hash
+            else None
+        )
+
         started = time.perf_counter()
+        if cache_exact_hash and cache_query_vec is not None:
+            try:
+                cached_hit = self._repo.lookup_cache_entry(
+                    principal.tenant_id,
+                    application_id=cache_app_scope,
+                    model_id=cache_model_key,
+                    prompt_version="responses",
+                    exact_hash=cache_exact_hash,
+                    query_embedding=cache_query_vec,
+                    similarity_threshold=settings.semantic_cache_min_similarity,
+                )
+            except Exception:
+                cached_hit = None
+            if cached_hit is not None:
+                cached_entry, match_type, _sim = cached_hit
+                hit_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                self._persist_execution(
+                    request_id=request_id,
+                    principal=principal,
+                    endpoint="/v1/responses",
+                    requested_model=req.model,
+                    resolved_model_id=primary_entry.model_id,
+                    connection=primary_conn,
+                    model_entry=primary_entry,
+                    stream=False,
+                    status_value="succeeded",
+                    latency_ms=hit_latency_ms,
+                    usage=CanonicalUsage(input_tokens=0, output_tokens=0, total_tokens=0),
+                    routing_decision=plan.decision,
+                    application_id=req.application_id,
+                    project_id=req.project_id,
+                    agent_id=req.agent_id,
+                )
+                return ResponsesCreateResponse(
+                    id=f"resp_{request_id}",
+                    created_at=int(time.time()),
+                    status="completed",
+                    model=primary_entry.model_id,
+                    output=[
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": cached_entry.response_text}],
+                        }
+                    ],
+                    output_text=cached_entry.response_text,
+                    usage={"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                    routellm=RouteLLMMetadataEnvelope(
+                        request_id=request_id,
+                        tenant_id=principal.tenant_id,
+                        connection_id=primary_conn.connection_id,
+                        serving_provider=primary_conn.serving_provider,
+                        model_family=primary_entry.model_family,
+                        endpoint_url=primary_conn.base_url,
+                        latency_ms=hit_latency_ms,
+                        estimated_cost_usd=0.0,
+                        pricing_provenance=MetadataProvenance.PROVIDER_DOCUMENTED,
+                        routing_decision=plan.decision,
+                        cache_hit=True,
+                        cache_match_type=match_type,
+                    ),
+                )
+
         try:
             resp, conn, entry, decision = await self._invoke_with_failover(
                 principal=principal,
@@ -1346,6 +1656,39 @@ class UnifiedGatewayService:
             project_id=req.project_id,
             agent_id=req.agent_id,
         )
+
+        if (
+            cache_exact_hash
+            and cache_query_vec is not None
+            and resp.content
+            and not resp.tool_calls
+        ):
+            try:
+                from app.domain.models import utc_now as _utc_now
+
+                created_now = _utc_now()
+                actual_model_key = f"{conn.serving_provider.value}/{entry.model_id}"
+                actual_hash = hashlib.sha256(
+                    f"{cache_app_scope}::{actual_model_key}::responses::{cache_query_text}".encode("utf-8")
+                ).hexdigest()
+                self._repo.store_cache_entry(
+                    principal.tenant_id,
+                    SemanticCacheEntry(
+                        cacheId=f"cch_{uuid.uuid4().hex[:14]}",
+                        tenantId=principal.tenant_id,
+                        applicationId=cache_app_scope,
+                        modelId=actual_model_key,
+                        promptVersion="responses",
+                        exactHash=actual_hash,
+                        queryText=cache_query_text[:4000],
+                        responseText=resp.content,
+                        embedding=cache_query_vec,
+                        createdAt=created_now,
+                        expiresAt=created_now + timedelta(seconds=settings.semantic_cache_ttl_seconds),
+                    ),
+                )
+            except Exception:
+                pass
 
         output_items: List[Dict[str, Any]] = [
             {

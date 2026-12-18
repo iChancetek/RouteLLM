@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { BarChart3, DollarSign, PieChart, Plus, Wallet } from "lucide-react";
+import { BarChart3, BellRing, CreditCard, DollarSign, Loader2, PieChart, Plus, Wallet } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import { subscribeTenantRealtimeTelemetry } from "@/lib/firebase/realtime";
@@ -38,8 +38,13 @@ export function BillingCostView({
 
   const [budgetName, setBudgetName] = useState("");
   const [budgetLimit, setBudgetLimit] = useState("100");
+  const [budgetPeriod, setBudgetPeriod] = useState<"daily" | "monthly">("monthly");
+  const [budgetWebhookUrl, setBudgetWebhookUrl] = useState("");
+  const [testingWebhookId, setTestingWebhookId] = useState<string | null>(null);
   const [creditAmount, setCreditAmount] = useState("50");
   const [creditNotes, setCreditNotes] = useState("Initial credit allocation");
+  const [stripeLoading, setStripeLoading] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
 
@@ -100,25 +105,80 @@ export function BillingCostView({
   async function handleCreateBudget(e: React.FormEvent) {
     e.preventDefault();
     if (!activeTenantId) return;
+    setError(null);
+    setFeedback(null);
     try {
       const token = await getIdToken();
       await gatewayApi.createBudget(token, activeTenantId, {
         name: budgetName,
         scope: "tenant",
-        period: "monthly",
+        period: budgetPeriod,
         limitUsd: Number(budgetLimit),
         hardStop: true,
+        webhookUrl: budgetWebhookUrl.trim() || undefined,
       });
       setBudgetName("");
+      setBudgetWebhookUrl("");
+      setFeedback("Budget cap created with automatic reset window & alert tracking.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create budget.");
     }
   }
 
+  async function handleTestBudgetWebhook(budgetId: string) {
+    if (!activeTenantId) return;
+    setTestingWebhookId(budgetId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      const res = await gatewayApi.testBudgetWebhook(token, activeTenantId, budgetId);
+      setFeedback(
+        res.delivered
+          ? `Webhook test alert delivered (HTTP ${res.statusCode}).`
+          : `Webhook responded with HTTP ${res.statusCode} — verify endpoint URL.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to deliver test alert webhook.");
+    } finally {
+      setTestingWebhookId(null);
+    }
+  }
+
+  async function handleStripeTopUp() {
+    if (!activeTenantId) return;
+    setStripeLoading(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      const origin = typeof window !== "undefined" ? window.location.origin : "https://routellm.us";
+      const res = await gatewayApi.createCreditCheckout(token, activeTenantId, {
+        amountUsd: Math.max(5, Number(creditAmount) || 25),
+        successUrl: `${origin}/dashboard?section=billing&stripe=success`,
+        cancelUrl: `${origin}/dashboard?section=billing&stripe=cancelled`,
+      });
+      if (res.configured && res.checkoutUrl) {
+        window.location.assign(res.checkoutUrl);
+      } else {
+        setFeedback(
+          res.message ||
+            "Stripe Checkout is ready once STRIPE_SECRET_KEY is configured in Cloud Run Secret Manager."
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to initiate Stripe checkout.");
+    } finally {
+      setStripeLoading(false);
+    }
+  }
+
   async function handleAddCredit(e: React.FormEvent) {
     e.preventDefault();
     if (!activeTenantId) return;
+    setError(null);
+    setFeedback(null);
     try {
       const token = await getIdToken();
       await gatewayApi.appendBillingEntry(token, activeTenantId, {
@@ -127,6 +187,7 @@ export function BillingCostView({
         costStatus: "reconciled",
         notes: creditNotes,
       });
+      setFeedback(`Credited $${Number(creditAmount).toFixed(2)} to tenant billing ledger.`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to record billing credit.");
@@ -210,6 +271,11 @@ export function BillingCostView({
       {error && (
         <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
           {error}
+        </div>
+      )}
+      {feedback && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-xs">
+          {feedback}
         </div>
       )}
 
@@ -389,32 +455,50 @@ export function BillingCostView({
                 <div className="flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                   <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                    Create Hard-Stop Budget
+                    Create Hard-Stop Budget &amp; Alert Webhook
                   </h2>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     required
                     value={budgetName}
                     onChange={(e) => setBudgetName(e.target.value)}
                     placeholder="Monthly AI Spend Cap"
-                    className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                    className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
                   />
+                  <select
+                    value={budgetPeriod}
+                    onChange={(e) => setBudgetPeriod(e.target.value as "daily" | "monthly")}
+                    className="px-2.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="monthly">Monthly reset</option>
+                    <option value="daily">Daily reset</option>
+                  </select>
                   <input
                     type="number"
                     min="1"
                     step="1"
                     value={budgetLimit}
                     onChange={(e) => setBudgetLimit(e.target.value)}
+                    placeholder="USD"
                     className="w-24 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={budgetWebhookUrl}
+                    onChange={(e) => setBudgetWebhookUrl(e.target.value)}
+                    placeholder="Optional Slack / HTTPS alert webhook (fires at 80% spend)"
+                    className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono"
                   />
                   <button
                     type="submit"
-                    className="keep-white px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1"
+                    className="keep-white px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Add
+                    Add Cap
                   </button>
                 </div>
               </form>
@@ -423,10 +507,15 @@ export function BillingCostView({
                 onSubmit={handleAddCredit}
                 className="future-glass p-4 rounded-2xl space-y-3"
               >
-                <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                  Append Ledger Credit
-                </h2>
-                <div className="flex gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+                    Prepaid Credit Wallet (Stripe &amp; Ledger)
+                  </h2>
+                  <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                    Hosted Mode + BYOK
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <input
                     type="number"
                     min="1"
@@ -439,13 +528,28 @@ export function BillingCostView({
                     type="text"
                     value={creditNotes}
                     onChange={(e) => setCreditNotes(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                    className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
                   />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={stripeLoading}
+                    onClick={() => void handleStripeTopUp()}
+                    className="keep-white px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {stripeLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CreditCard className="w-3.5 h-3.5" />
+                    )}
+                    Top Up via Stripe (${Number(creditAmount) || 50})
+                  </button>
                   <button
                     type="submit"
                     className="keep-white px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                   >
-                    Credit
+                    Record Ledger Credit
                   </button>
                 </div>
               </form>
@@ -462,15 +566,38 @@ export function BillingCostView({
               budgets.map((b) => (
                 <div
                   key={b.budgetId}
-                  className="p-3 rounded-xl bg-slate-50 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 flex justify-between text-xs font-mono"
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
                 >
-                  <span className="text-slate-900 dark:text-white font-medium">
-                    {b.name} ({b.scope} · {b.period})
-                  </span>
-                  <span className="text-indigo-700 dark:text-cyan-300 font-semibold">
-                    spent ${b.spentUsd.toFixed(2)} + reserved ${b.reservedUsd.toFixed(2)} / $
-                    {b.limitUsd.toFixed(2)}
-                  </span>
+                  <div className="space-y-0.5">
+                    <div className="text-slate-900 dark:text-white font-medium">
+                      {b.name} ({b.scope} · {b.period})
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {b.resetAt ? `Resets ${formatCompactDateTimeStamp(b.resetAt)}` : "Auto reset"}
+                      {b.webhookUrl ? ` · alert webhook configured` : ""}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-indigo-700 dark:text-cyan-300 font-semibold">
+                      spent ${b.spentUsd.toFixed(2)} + reserved ${b.reservedUsd.toFixed(2)} / $
+                      {b.limitUsd.toFixed(2)}
+                    </span>
+                    {canBillingWrite && b.webhookUrl && (
+                      <button
+                        type="button"
+                        disabled={testingWebhookId === b.budgetId}
+                        onClick={() => void handleTestBudgetWebhook(b.budgetId)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-obsidian-850 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-200 dark:border-slate-700 text-[11px] font-sans font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        {testingWebhookId === b.budgetId ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <BellRing className="w-3 h-3 text-amber-500" />
+                        )}
+                        Test Alert
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}

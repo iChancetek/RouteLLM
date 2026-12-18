@@ -95,7 +95,9 @@ export function GatewayTestDrawer({
   onClose,
 }: GatewayTestDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<"console" | "sdk">("console");
-  const [sdkTab, setSdkTab] = useState<"openai" | "python" | "ts" | "curl">("openai");
+  const [sdkTab, setSdkTab] = useState<
+    "openai" | "python" | "langchain" | "llamaindex" | "vercel" | "agents" | "cursor" | "ts" | "curl"
+  >("openai");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -112,7 +114,10 @@ export function GatewayTestDrawer({
   const exampleModel =
     routingMode === "auto" ? "auto" : selectedModel || "openai/gpt-4o-mini";
 
-  const snippets = {
+  const snippets: Record<
+    "openai" | "python" | "langchain" | "llamaindex" | "vercel" | "agents" | "cursor" | "ts" | "curl",
+    string
+  > = {
     openai: `import OpenAI from "openai";
 
 const client = new OpenAI({
@@ -120,6 +125,8 @@ const client = new OpenAI({
   apiKey: process.env.ROUTELLM_API_KEY, // rllm_live_...
 });
 
+// Supports canonical slugs (anthropic/claude-sonnet-4-6, google/gemini-2.5-pro, xai/grok-3)
+// and OpenRouter-style routing suffixes: "auto:floor" (cheapest), "auto:nitro" (fastest)
 const res = await client.chat.completions.create({
   model: "${exampleModel}",
   messages: [{ role: "user", content: "Hello RouteLLM Gateway" }],
@@ -130,11 +137,72 @@ client = OpenAI(
     base_url="${gatewayUrl}/v1",
     api_key="rllm_live_YOUR_KEY",
 )
+# Try "auto:floor" (cheapest), "auto:nitro" (fastest), or "google/gemini-2.5-pro"
 resp = client.chat.completions.create(
     model="${exampleModel}",
     messages=[{"role": "user", "content": "Hello RouteLLM Gateway"}],
 )
 print(resp.choices[0].message.content)`,
+    langchain: `import { ChatOpenAI } from "@langchain/openai";
+
+// 1-line baseURL swap for LangChain.js (or openai_api_base in Python langchain-openai)
+const llm = new ChatOpenAI({
+  model: "${exampleModel}", // or "auto:floor", "anthropic/claude-sonnet-4-6"
+  apiKey: process.env.ROUTELLM_API_KEY,
+  configuration: {
+    baseURL: "${gatewayUrl}/v1",
+  },
+});
+
+const reply = await llm.invoke("Summarize our multi-provider failover posture.");`,
+    llamaindex: `from llama_index.llms.openai_like import OpenAILike
+
+# 1-line drop-in for LlamaIndex RAG & Agent workflows
+llm = OpenAILike(
+    model="${exampleModel}",  # or "auto:nitro", "deepseek/deepseek-chat"
+    api_base="${gatewayUrl}/v1",
+    api_key="rllm_live_YOUR_KEY",
+    is_chat_model=True,
+)
+print(llm.complete("Compare semantic caching vs prompt caching."))`,
+    vercel: `import { createOpenAI } from "@ai-sdk/openai";
+import { streamText } from "ai";
+
+// 1-line drop-in for Vercel AI SDK (Next.js App Router)
+const routellm = createOpenAI({
+  baseURL: "${gatewayUrl}/v1",
+  apiKey: process.env.ROUTELLM_API_KEY,
+});
+
+const result = streamText({
+  model: routellm("${exampleModel}"), // or "auto:floor", "openai:nitro"
+  prompt: "Draft a concise release summary.",
+});`,
+    agents: `import OpenAI from "openai";
+import { Agent, run, setDefaultOpenAIClient } from "@openai/agents";
+
+// Route every OpenAI Agents SDK turn through RouteLLM Gateway
+setDefaultOpenAIClient(
+  new OpenAI({
+    baseURL: "${gatewayUrl}/v1",
+    apiKey: process.env.ROUTELLM_API_KEY,
+  })
+);
+
+const opsAgent = new Agent({
+  name: "OpsRouterAgent",
+  model: "${exampleModel}",
+  instructions: "You are a production reliability assistant.",
+});
+const out = await run(opsAgent, "Audit provider latencies.");`,
+    cursor: `// Cursor / Cline / Continue.dev — 1-line OpenAI-Compatible Base URL swap
+// 1. Settings → Models → Override OpenAI Base URL:
+//    ${gatewayUrl}/v1
+// 2. API Key:
+//    rllm_live_YOUR_KEY
+// 3. Add custom model slug(s):
+//    "auto:coding"  |  "auto:nitro"  |  "auto:floor"
+//    "anthropic/claude-sonnet-4-6"  |  "google/gemini-2.5-pro"  |  "xai/grok-3"`,
     ts: `import { RouteLLMClient } from "@routellm/sdk";
 
 const client = new RouteLLMClient({
@@ -477,12 +545,17 @@ const res = await client.chatCompletions({
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.03] p-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.03] p-0.5 gap-0.5">
                   {(
                     [
                       { id: "openai", label: "OpenAI JS/TS" },
                       { id: "python", label: "Python" },
+                      { id: "langchain", label: "LangChain" },
+                      { id: "llamaindex", label: "LlamaIndex" },
+                      { id: "vercel", label: "Vercel AI" },
+                      { id: "agents", label: "Agents SDK" },
+                      { id: "cursor", label: "Cursor / Cline" },
                       { id: "ts", label: "RouteLLM SDK" },
                       { id: "curl", label: "cURL" },
                     ] as const
@@ -491,7 +564,7 @@ const res = await client.chatCompletions({
                       key={t.id}
                       type="button"
                       onClick={() => setSdkTab(t.id)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
                         sdkTab === t.id
                           ? "bg-white dark:bg-white/[0.1] text-slate-900 dark:text-white shadow-xs"
                           : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"

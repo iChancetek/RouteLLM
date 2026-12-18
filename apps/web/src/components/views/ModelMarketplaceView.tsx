@@ -31,6 +31,7 @@ const FAMILIES: Array<{ value: ModelFamily | ""; label: string }> = [
   { value: "claude", label: "Claude" },
   { value: "gemini", label: "Gemini" },
   { value: "deepseek", label: "DeepSeek" },
+  { value: "grok", label: "Grok (xAI)" },
   { value: "kimi", label: "Kimi" },
   { value: "glm", label: "GLM" },
   { value: "llama", label: "Llama" },

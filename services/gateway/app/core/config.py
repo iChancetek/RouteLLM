@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     cors_origins_raw: str = Field(
         default=(
             "https://routellm.us,https://www.routellm.us,"
+            "https://api.routellm.us,https://gateway.routellm.us,"
             "https://ichancetek.com,https://www.ichancetek.com,"
             "https://routellm--routellm221.us-east4.hosted.app,"
             "https://routellm221.web.app,https://routellm221.firebaseapp.com,"
@@ -67,6 +68,19 @@ class Settings(BaseSettings):
         ),
         alias="ROUTELLM_CORS_ORIGINS",
     )
+    # Active Semantic Caching (enabled automatically outside test environment)
+    semantic_cache_enabled: bool = Field(
+        default=True, alias="ROUTELLM_SEMANTIC_CACHE_ENABLED"
+    )
+    semantic_cache_ttl_seconds: int = Field(
+        default=3600, alias="ROUTELLM_SEMANTIC_CACHE_TTL_SECONDS"
+    )
+    semantic_cache_min_similarity: float = Field(
+        default=0.94, alias="ROUTELLM_SEMANTIC_CACHE_MIN_SIMILARITY"
+    )
+    # Optional Stripe Prepaid Credit Wallet (configure via GCP Secret Manager)
+    stripe_secret_key: str | None = Field(default=None, alias="STRIPE_SECRET_KEY")
+    stripe_webhook_secret: str | None = Field(default=None, alias="STRIPE_WEBHOOK_SECRET")
     cors_origin_regex: str | None = Field(
         default=(
             r"^https://([a-z0-9-]+\.)?routellm\.us$"

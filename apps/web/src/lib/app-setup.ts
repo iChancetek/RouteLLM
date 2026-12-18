@@ -117,6 +117,9 @@ export type IntegrationStackId =
   | "openai_py"
   | "vercel_ai"
   | "langchain"
+  | "llamaindex"
+  | "openai_agents"
+  | "cursor_cline"
   | "copilot_dual"
   | "curl";
 
@@ -384,19 +387,69 @@ export async function POST(req: Request) {
   return result.toDataStreamResponse();
 }`;
 
-  const langchain = `# LangChain ChatOpenAI wired to RouteLLM (${input.appName})
+  const langchain = `# LangChain ChatOpenAI — 1-line base_url swap (${input.appName})
 import os
 from langchain_openai import ChatOpenAI
 
 llm = ChatOpenAI(
     base_url=os.environ["ROUTELLM_BASE_URL"],  # ${baseUrlV1}
     api_key=os.environ["ROUTELLM_API_KEY"],
-    model="auto",
+    model="auto:floor",  # or "auto:nitro", "anthropic/claude-sonnet-4-6", "google/gemini-2.5-pro"
     extra_body={"routing_profile": "${profile}"},
 )
 
 reply = llm.invoke("Summarize our active customer onboarding workflow.")
 print(reply.content)`;
+
+  const llamaindex = `# LlamaIndex — 1-line api_base swap (${input.appName})
+import os
+from llama_index.llms.openai_like import OpenAILike
+
+llm = OpenAILike(
+    api_base=os.environ["ROUTELLM_BASE_URL"],  # ${baseUrlV1}
+    api_key=os.environ["ROUTELLM_API_KEY"],
+    model="auto",  # supports :floor (cheapest), :nitro (fastest), or provider/model slugs
+    is_chat_model=True,
+)
+
+resp = llm.complete("Explain RouteLLM intelligent model routing in 3 bullets.")
+print(resp.text)`;
+
+  const openaiAgents = `# OpenAI Agents SDK — point default client at RouteLLM (${input.appName})
+import os
+from openai import AsyncOpenAI
+from agents import Agent, Runner, set_default_openai_client
+
+set_default_openai_client(
+    AsyncOpenAI(
+        base_url=os.environ["ROUTELLM_BASE_URL"],  # ${baseUrlV1}
+        api_key=os.environ["ROUTELLM_API_KEY"],
+    )
+)
+
+agent = Agent(
+    name="${input.appName} Agent",
+    model="auto:nitro",  # fast multi-provider routing with automatic failover
+    instructions="You are a concise, accurate enterprise assistant.",
+)
+result = Runner.run_sync(agent, "Check our production routing status.")
+print(result.final_output)`;
+
+  const cursorCline = `// Cursor / Cline / Continue.dev Custom OpenAI-Compatible Provider (${input.appName})
+// Settings -> Models -> OpenAI API Key -> Override OpenAI Base URL:
+{
+  "baseURL": "${baseUrlV1}",
+  "apiKey": "${keyPlaceholder}",
+  "models": [
+    "auto",
+    "auto:floor",
+    "auto:nitro",
+    "auto:coding",
+    "anthropic/claude-sonnet-4-6",
+    "google/gemini-2.5-pro",
+    "deepseek/deepseek-chat"
+  ]
+}`;
 
   const copilotDual = `// Recommended for AI Copilots with Chat, Vision, Embeddings + WebRTC Voice (${input.appName})
 import OpenAI from "openai";
@@ -429,6 +482,9 @@ export const directAudioClient = new OpenAI({
       openai_py: { label: "Python SDK", language: "python", code: openaiPy },
       vercel_ai: { label: "Vercel AI SDK", language: "typescript", code: vercelAi },
       langchain: { label: "LangChain", language: "python", code: langchain },
+      llamaindex: { label: "LlamaIndex", language: "python", code: llamaindex },
+      openai_agents: { label: "OpenAI Agents", language: "python", code: openaiAgents },
+      cursor_cline: { label: "Cursor / Cline", language: "json", code: cursorCline },
       copilot_dual: { label: "AI Copilot", language: "typescript", code: copilotDual },
       curl: { label: "cURL", language: "bash", code: curl },
     },

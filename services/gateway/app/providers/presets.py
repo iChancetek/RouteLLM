@@ -60,6 +60,18 @@ PROVIDER_PRESETS: Dict[ServingProvider, ProviderPresetDescriptor] = {
         isSelfHosted=False,
         docsUrl="https://api-docs.deepseek.com/",
     ),
+    ServingProvider.XAI: ProviderPresetDescriptor(
+        servingProvider=ServingProvider.XAI,
+        displayName="xAI (Grok)",
+        protocol=ProviderProtocol.OPENAI_COMPATIBLE,
+        defaultBaseUrl="https://api.x.ai/v1",
+        regionalEndpoints={"global": "https://api.x.ai/v1"},
+        typicalModelFamilies=[ModelFamily.GROK],
+        discoveryPath="/models",
+        requiresApiKey=True,
+        isSelfHosted=False,
+        docsUrl="https://docs.x.ai/docs",
+    ),
     ServingProvider.MOONSHOT: ProviderPresetDescriptor(
         servingProvider=ServingProvider.MOONSHOT,
         displayName="Moonshot AI (Kimi)",
@@ -255,6 +267,8 @@ def infer_model_family(
         return ModelFamily.KIMI
     if "glm" in lower or "chatglm" in lower or "codegeex" in lower:
         return ModelFamily.GLM
+    if "grok" in lower:
+        return ModelFamily.GROK
     if "llama" in lower:
         return ModelFamily.LLAMA
     if any(
@@ -279,6 +293,7 @@ def infer_model_family(
         ServingProvider.ANTHROPIC: ModelFamily.CLAUDE,
         ServingProvider.GEMINI: ModelFamily.GEMINI,
         ServingProvider.DEEPSEEK: ModelFamily.DEEPSEEK,
+        ServingProvider.XAI: ModelFamily.GROK,
         ServingProvider.MOONSHOT: ModelFamily.KIMI,
         ServingProvider.ZHIPU: ModelFamily.GLM,
         ServingProvider.META_LLAMA: ModelFamily.LLAMA,

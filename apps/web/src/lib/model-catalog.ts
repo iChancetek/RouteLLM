@@ -101,6 +101,8 @@ const DOCUMENTED_CONTEXT_SPECS: Array<[string, { contextWindow: number; maxOutpu
   ["deepseek-r1", { contextWindow: 128_000, maxOutputTokens: 64_000 }],
   ["deepseek-chat", { contextWindow: 128_000, maxOutputTokens: 8_192 }],
   ["deepseek-v3", { contextWindow: 128_000, maxOutputTokens: 8_192 }],
+  ["grok-3", { contextWindow: 131_072, maxOutputTokens: 16_384 }],
+  ["grok-2", { contextWindow: 131_072, maxOutputTokens: 16_384 }],
   ["kimi-k2", { contextWindow: 131_072, maxOutputTokens: 16_384 }],
   ["kimi-latest", { contextWindow: 131_072, maxOutputTokens: 16_384 }],
   ["moonshot-v1-128k", { contextWindow: 128_000, maxOutputTokens: 8_192 }],
@@ -121,6 +123,7 @@ const FIRST_PARTY_PROVIDERS = new Set([
   "anthropic",
   "gemini",
   "deepseek",
+  "xai",
   "moonshot",
   "zhipu",
 ]);
@@ -131,7 +134,7 @@ function stripProviderPrefix(modelId: string): string {
     const [prefix, rest] = lower.split("/", 2);
     if (
       FIRST_PARTY_PROVIDERS.has(prefix) ||
-      ["google", "z.ai", "meta-llama", "meta"].includes(prefix)
+      ["google", "x-ai", "z.ai", "meta-llama", "meta"].includes(prefix)
     ) {
       return rest.trim();
     }

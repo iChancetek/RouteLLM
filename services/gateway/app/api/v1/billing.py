@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import uuid
 from datetime import timedelta
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 
 from app.auth.dependencies import get_repository, require_permission
+from app.core.config import get_settings
 from app.domain.models import Permission, TenantContext, utc_now
 from app.domain.platform import (
     BillingLedgerCreateRequest,
@@ -21,6 +25,8 @@ from app.domain.platform import (
     CacheLookupRequest,
     CacheStoreRequest,
     CostIntelligenceSummary,
+    CreditCheckoutRequest,
+    CreditCheckoutResponse,
     SemanticCacheEntry,
     SemanticCacheStats,
 )
@@ -191,4 +197,181 @@ def invalidate_tenant_cache(
 ) -> Dict[str, int]:
     deleted = repo.invalidate_cache(ctx.tenant_id, ctx.user.uid)
     return {"invalidatedCount": deleted}
+
+
+# =============================================================================
+# Budget Alert Webhook Verification & Stripe Prepaid Credit Wallet
+# =============================================================================
+
+
+@router.post("/billing/budgets/{budget_id}/test-webhook")
+async def test_budget_webhook(
+    budget_id: str,
+    ctx: TenantContext = Depends(require_permission(Permission.BILLING_WRITE)),
+    repo: RouteLLMRepository = Depends(get_repository),
+) -> Dict[str, Any]:
+    """Send a test spend/error alert payload to the budget's configured Slack or HTTPS webhook."""
+    budgets = repo.list_budgets(ctx.tenant_id, limit=100)
+    target = next((b for b in budgets if b.budget_id == budget_id), None)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Budget not found.")
+    if not target.webhook_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No webhookUrl configured on this budget.",
+        )
+    if not target.webhook_url.startswith("https://"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Budget webhook URL must use HTTPS.",
+        )
+
+    payload = {
+        "text": (
+            f"[RouteLLM Alert Test] Budget '{target.name}' "
+            f"(${target.spent_usd:.4f} / ${target.limit_usd:.2f}, "
+            f"alert threshold {target.soft_alert_threshold_pct}%)"
+        ),
+        "event": "budget.alert.test",
+        "tenantId": ctx.tenant_id,
+        "budgetId": target.budget_id,
+        "spentUsd": target.spent_usd,
+        "limitUsd": target.limit_usd,
+        "thresholdPct": target.soft_alert_threshold_pct,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(target.webhook_url, json=payload)
+        return {
+            "delivered": 200 <= resp.status_code < 300,
+            "statusCode": resp.status_code,
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Webhook delivery failed: {exc}",
+        ) from exc
+
+
+@router.post("/billing/credits/checkout", response_model=CreditCheckoutResponse)
+async def create_credit_checkout_session(
+    req: CreditCheckoutRequest,
+    ctx: TenantContext = Depends(require_permission(Permission.BILLING_WRITE)),
+) -> CreditCheckoutResponse:
+    """Create a Stripe Checkout session to top up the tenant's RouteLLM prepaid credit wallet."""
+    settings = get_settings()
+    stripe_key = (settings.stripe_secret_key or "").strip()
+    if not stripe_key:
+        return CreditCheckoutResponse(
+            configured=False,
+            checkoutUrl=None,
+            sessionId=None,
+            amountUsd=req.amount_usd,
+            message=(
+                "Stripe prepaid credits are ready to activate. Configure STRIPE_SECRET_KEY "
+                "and STRIPE_WEBHOOK_SECRET in GCP Secret Manager to enable live card top-ups."
+            ),
+        )
+
+    cents = int(round(req.amount_usd * 100))
+    form_data = {
+        "mode": "payment",
+        "success_url": req.success_url,
+        "cancel_url": req.cancel_url,
+        "line_items[0][quantity]": "1",
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": str(cents),
+        "line_items[0][price_data][product_data][name]": f"RouteLLM Prepaid AI Credits (${req.amount_usd:.2f})",
+        "metadata[tenant_id]": ctx.tenant_id,
+        "metadata[actor_uid]": ctx.user.uid,
+        "metadata[amount_usd]": f"{req.amount_usd:.2f}",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://api.stripe.com/v1/checkout/sessions",
+                data=form_data,
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Stripe Checkout creation failed ({resp.status_code}): {resp.text[:300]}",
+            )
+        data = resp.json()
+        return CreditCheckoutResponse(
+            configured=True,
+            checkoutUrl=data.get("url"),
+            sessionId=data.get("id"),
+            amountUsd=req.amount_usd,
+            message="Stripe Checkout session created.",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Unable to reach Stripe Checkout API: {exc}",
+        ) from exc
+
+
+@router.post("/billing/webhooks/stripe")
+async def stripe_credit_webhook(
+    request: Request,
+    stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
+    repo: RouteLLMRepository = Depends(get_repository),
+) -> Dict[str, Any]:
+    """Verify Stripe webhook signature and credit the tenant's Firestore billing ledger."""
+    settings = get_settings()
+    wh_secret = (settings.stripe_webhook_secret or "").strip()
+    if not wh_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="STRIPE_WEBHOOK_SECRET is not configured.",
+        )
+    raw_body = await request.body()
+    if not stripe_signature:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing Stripe-Signature.")
+
+    parts: Dict[str, str] = {}
+    for item in stripe_signature.split(","):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            parts[k.strip()] = v.strip()
+    ts = parts.get("t", "")
+    v1 = parts.get("v1", "")
+    expected = hmac.new(
+        wh_secret.encode("utf-8"),
+        f"{ts}.{raw_body.decode('utf-8')}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not v1 or not hmac.compare_digest(expected, v1):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Stripe signature.")
+
+    event = json.loads(raw_body.decode("utf-8"))
+    if event.get("type") == "checkout.session.completed":
+        obj = event.get("data", {}).get("object", {})
+        meta = obj.get("metadata", {}) or {}
+        tenant_id = str(meta.get("tenant_id") or "").strip()
+        actor_uid = str(meta.get("actor_uid") or "stripe_webhook")
+        amount_total_cents = obj.get("amount_total")
+        amount_usd = (
+            float(amount_total_cents) / 100.0
+            if isinstance(amount_total_cents, (int, float))
+            else float(meta.get("amount_usd") or 0.0)
+        )
+        if tenant_id and amount_usd > 0:
+            repo.append_billing_ledger(
+                tenant_id,
+                actor_uid,
+                BillingLedgerCreateRequest(
+                    entryType="credit",
+                    amountUsd=round(amount_usd, 4),
+                    costStatus="reconciled",
+                    notes=f"Stripe Checkout prepaid credit top-up ({obj.get('id', 'session')})",
+                ),
+            )
+            return {"received": True, "creditedTenantId": tenant_id, "amountUsd": amount_usd}
+
+    return {"received": True}
 

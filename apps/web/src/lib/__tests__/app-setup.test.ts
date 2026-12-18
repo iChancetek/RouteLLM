@@ -82,6 +82,10 @@ describe("app-setup helpers", () => {
     expect(kit.snippets.openai_py.code).toContain("from openai import OpenAI");
     expect(kit.snippets.vercel_ai.code).toContain("createOpenAI");
     expect(kit.snippets.langchain.code).toContain("ChatOpenAI");
+    expect(kit.snippets.llamaindex.code).toContain("OpenAILike");
+    expect(kit.snippets.openai_agents.code).toContain("set_default_openai_client");
+    expect(kit.snippets.cursor_cline.code).toContain("Override OpenAI Base URL");
+    expect(kit.snippets.cursor_cline.code).toContain("auto:floor");
     expect(kit.snippets.copilot_dual.code).toContain("directAudioClient");
     expect(kit.snippets.curl.code).toContain("Authorization: Bearer rllm_live_demo_secret");
   });

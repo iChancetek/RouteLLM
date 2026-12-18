@@ -323,6 +323,25 @@ export const gatewayApi = {
   listProviders(token: string, tenantId: string) {
     return request<ProviderConnectionRecord[]>("/v1/providers", { token, tenantId });
   },
+  verifyProviderCredentials(
+    token: string,
+    tenantId: string,
+    payload: {
+      name: string;
+      servingProvider: ServingProvider;
+      baseUrl?: string;
+      region?: string;
+      apiKey?: string;
+      priority?: number;
+    }
+  ) {
+    return request<ProviderHealthCheckResult>("/v1/providers/verify", {
+      method: "POST",
+      token,
+      tenantId,
+      body: payload,
+    });
+  },
   createProvider(
     token: string,
     tenantId: string,
@@ -333,6 +352,7 @@ export const gatewayApi = {
       region?: string;
       apiKey?: string;
       priority?: number;
+      verifyOnCreate?: boolean;
       notes?: string;
     }
   ) {
@@ -781,9 +801,38 @@ export const gatewayApi = {
       period: "daily" | "monthly";
       limitUsd: number;
       hardStop: boolean;
+      webhookUrl?: string;
     }
   ) {
     return request<BudgetRecord>("/v1/billing/budgets", {
+      method: "POST",
+      token,
+      tenantId,
+      body: payload,
+    });
+  },
+  testBudgetWebhook(token: string, tenantId: string, budgetId: string) {
+    return request<{ delivered: boolean; statusCode: number }>(
+      `/v1/billing/budgets/${budgetId}/test-webhook`,
+      {
+        method: "POST",
+        token,
+        tenantId,
+      }
+    );
+  },
+  createCreditCheckout(
+    token: string,
+    tenantId: string,
+    payload: { amountUsd: number; successUrl?: string; cancelUrl?: string }
+  ) {
+    return request<{
+      configured: boolean;
+      checkoutUrl?: string | null;
+      sessionId?: string | null;
+      amountUsd: number;
+      message: string;
+    }>("/v1/billing/credits/checkout", {
       method: "POST",
       token,
       tenantId,

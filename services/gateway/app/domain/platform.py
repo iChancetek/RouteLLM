@@ -67,6 +67,7 @@ class BudgetCreateRequest(BaseModel):
     limit_usd: float = Field(gt=0.0, alias="limitUsd")
     soft_alert_threshold_pct: int = Field(default=80, ge=1, le=100, alias="softAlertThresholdPct")
     hard_stop: bool = Field(default=True, alias="hardStop")
+    webhook_url: Optional[str] = Field(default=None, alias="webhookUrl")
 
 
 class BudgetRecord(BaseModel):
@@ -84,9 +85,29 @@ class BudgetRecord(BaseModel):
     soft_alert_threshold_pct: int = Field(default=80, alias="softAlertThresholdPct")
     hard_stop: bool = Field(default=True, alias="hardStop")
     soft_alert_triggered: bool = Field(default=False, alias="softAlertTriggered")
+    webhook_url: Optional[str] = Field(default=None, alias="webhookUrl")
+    reset_at: Optional[datetime] = Field(default=None, alias="resetAt")
     created_by: str = Field(alias="createdBy")
     created_at: datetime = Field(default_factory=utc_now, alias="createdAt")
     updated_at: datetime = Field(default_factory=utc_now, alias="updatedAt")
+
+
+class CreditCheckoutRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    amount_usd: float = Field(ge=5.0, le=10000.0, alias="amountUsd")
+    success_url: str = Field(default="https://routellm.us/?billing=success", alias="successUrl")
+    cancel_url: str = Field(default="https://routellm.us/?billing=cancelled", alias="cancelUrl")
+
+
+class CreditCheckoutResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    configured: bool
+    checkout_url: Optional[str] = Field(default=None, alias="checkoutUrl")
+    session_id: Optional[str] = Field(default=None, alias="sessionId")
+    amount_usd: float = Field(alias="amountUsd")
+    message: str
 
 
 class BudgetReserveRequest(BaseModel):

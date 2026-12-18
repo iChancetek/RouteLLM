@@ -104,10 +104,14 @@ _OPENAI_RATES: Tuple[Tuple[str, DocumentedModelRate], ...] = (
 )
 
 _ANTHROPIC_RATES: Tuple[Tuple[str, DocumentedModelRate], ...] = (
+    ("claude-opus-4-6", DocumentedModelRate(15.00, 75.00, 1.50)),
+    ("claude-opus-4.6", DocumentedModelRate(15.00, 75.00, 1.50)),
     ("claude-opus-4-5", DocumentedModelRate(15.00, 75.00, 1.50)),
     ("claude-opus-4.5", DocumentedModelRate(15.00, 75.00, 1.50)),
     ("claude-opus-4", DocumentedModelRate(15.00, 75.00, 1.50)),
     ("claude-4-opus", DocumentedModelRate(15.00, 75.00, 1.50)),
+    ("claude-sonnet-4-6", DocumentedModelRate(3.00, 15.00, 0.30)),
+    ("claude-sonnet-4.6", DocumentedModelRate(3.00, 15.00, 0.30)),
     ("claude-sonnet-4-5", DocumentedModelRate(3.00, 15.00, 0.30)),
     ("claude-sonnet-4.5", DocumentedModelRate(3.00, 15.00, 0.30)),
     ("claude-sonnet-4", DocumentedModelRate(3.00, 15.00, 0.30)),
@@ -164,17 +168,26 @@ _ZHIPU_RATES: Tuple[Tuple[str, DocumentedModelRate], ...] = (
     ("glm-4-flash", DocumentedModelRate(0.01, 0.01)),
 )
 
+_XAI_RATES: Tuple[Tuple[str, DocumentedModelRate], ...] = (
+    ("grok-3-mini", DocumentedModelRate(0.30, 0.50, 0.075)),
+    ("grok-3", DocumentedModelRate(3.00, 15.00, 0.75)),
+    ("grok-2-vision", DocumentedModelRate(2.00, 10.00)),
+    ("grok-2", DocumentedModelRate(2.00, 10.00)),
+)
+
 _PROVIDER_TABLES: Dict[str, Tuple[Tuple[str, DocumentedModelRate], ...]] = {
     ServingProvider.OPENAI.value: _OPENAI_RATES,
     ServingProvider.ANTHROPIC.value: _ANTHROPIC_RATES,
     ServingProvider.GEMINI.value: _GEMINI_RATES,
     ServingProvider.DEEPSEEK.value: _DEEPSEEK_RATES,
+    ServingProvider.XAI.value: _XAI_RATES,
     ServingProvider.MOONSHOT.value: _MOONSHOT_RATES,
     ServingProvider.ZHIPU.value: _ZHIPU_RATES,
 }
 
 _PROVIDER_ALIASES: Dict[str, str] = {
     "google": ServingProvider.GEMINI.value,
+    "x-ai": ServingProvider.XAI.value,
     "z.ai": ServingProvider.ZHIPU.value,
     "zai": ServingProvider.ZHIPU.value,
 }

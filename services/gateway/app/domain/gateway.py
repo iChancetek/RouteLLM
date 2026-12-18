@@ -77,6 +77,7 @@ class ChatCompletionRequest(BaseModel):
     application_id: Optional[str] = None
     project_id: Optional[str] = None
     agent_id: Optional[str] = None
+    cache: Optional[bool] = None
     provider_extensions: Dict[str, Any] = Field(default_factory=dict)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -93,6 +94,8 @@ class RouteLLMMetadataEnvelope(BaseModel):
     pricing_provenance: MetadataProvenance = MetadataProvenance.UNKNOWN
     reasoning_content: Optional[str] = None
     routing_decision: Optional[RoutingDecisionRecord] = None
+    cache_hit: bool = False
+    cache_match_type: Optional[str] = None
 
 
 class ChatCompletionUsage(BaseModel):
@@ -148,6 +151,7 @@ class ResponsesCreateRequest(BaseModel):
     application_id: Optional[str] = None
     project_id: Optional[str] = None
     agent_id: Optional[str] = None
+    cache: Optional[bool] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

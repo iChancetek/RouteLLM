@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
@@ -58,6 +59,11 @@ export function ProvidersView() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [newRotateKey, setNewRotateKey] = useState("");
   const [keyCleanNote, setKeyCleanNote] = useState<string | null>(null);
+  const [verifyOnCreate, setVerifyOnCreate] = useState(true);
+  const [verifying, setVerifying] = useState(false);
+  const [preflightResult, setPreflightResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [removingUnhealthy, setRemovingUnhealthy] = useState(false);
+  const [confirmRemoveUnhealthy, setConfirmRemoveUnhealthy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [filterMode, setFilterMode] = useState<ConnectionFilter>("all");
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -127,6 +133,11 @@ export function ProvidersView() {
     [connections]
   );
 
+  const unhealthyConnections = useMemo(
+    () => connections.filter((c) => c.healthStatus === "unhealthy"),
+    [connections]
+  );
+
   const displayedConnections = useMemo(() => {
     if (filterMode === "active_healthy") return healthyActiveConnections;
     if (filterMode === "attention") return attentionConnections;
@@ -139,8 +150,74 @@ export function ProvidersView() {
     setBaseUrl(p?.defaultBaseUrl ?? "");
     const firstRegion = p ? Object.keys(p.regionalEndpoints)[0] ?? "" : "";
     setRegion(firstRegion);
+    setPreflightResult(null);
+    if (p) {
+      setVerifyOnCreate(!p.isSelfHosted);
+    }
     if (!name.trim() && p) {
       setName(p.displayName);
+    }
+  }
+
+  async function handlePreflightVerify() {
+    if (!activeTenantId) return;
+    setError(null);
+    setFeedback(null);
+    setPreflightResult(null);
+    setVerifying(true);
+    try {
+      const token = await getIdToken();
+      const sanitized = sanitizeProviderApiKey(apiKey);
+      const res = await gatewayApi.verifyProviderCredentials(token, activeTenantId, {
+        name: name.trim() || activePreset?.displayName || selectedProvider,
+        servingProvider: selectedProvider,
+        baseUrl: baseUrl.trim() || undefined,
+        region: region.trim() || undefined,
+        apiKey: sanitized.cleaned || undefined,
+        priority: Number(priority) || 100,
+      });
+      if (res.status === "healthy") {
+        setPreflightResult({
+          ok: true,
+          message: `Pre-flight verified healthy (${res.latencyMs ?? 0} ms · ${res.modelsAccessible ?? 0} models accessible). Ready to connect.`,
+        });
+      } else {
+        setPreflightResult({
+          ok: false,
+          message: `Pre-flight check failed (${res.status}): ${res.errorMessage ?? "Verify your API key and provider endpoint URL."}`,
+        });
+      }
+    } catch (err) {
+      setPreflightResult({
+        ok: false,
+        message: err instanceof Error ? err.message : "Pre-flight verification failed.",
+      });
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function handleRemoveUnhealthyHubs() {
+    if (!activeTenantId || unhealthyConnections.length === 0) return;
+    setRemovingUnhealthy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      let removed = 0;
+      for (const conn of unhealthyConnections) {
+        await gatewayApi.deleteProvider(token, activeTenantId, conn.connectionId);
+        removed += 1;
+      }
+      setConfirmRemoveUnhealthy(false);
+      setFeedback(
+        `Removed ${removed} unhealthy provider hub${removed === 1 ? "" : "s"} and purged associated secrets from the load-balancer pool.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove unhealthy hubs.");
+    } finally {
+      setRemovingUnhealthy(false);
     }
   }
 
@@ -149,10 +226,12 @@ export function ProvidersView() {
     if (!activeTenantId) return;
     setError(null);
     setFeedback(null);
+    setPreflightResult(null);
     setSubmitting(true);
     try {
       const token = await getIdToken();
       const sanitized = sanitizeProviderApiKey(apiKey);
+      const shouldVerifyBeforeSave = verifyOnCreate && !activePreset?.isSelfHosted;
       const created = await gatewayApi.createProvider(token, activeTenantId, {
         name: name.trim() || activePreset?.displayName || selectedProvider,
         servingProvider: selectedProvider,
@@ -160,11 +239,21 @@ export function ProvidersView() {
         region: region.trim() || undefined,
         apiKey: sanitized.cleaned || undefined,
         priority: Number(priority) || 100,
+        verifyOnCreate: shouldVerifyBeforeSave,
       });
 
-      const testRes = await gatewayApi.testProvider(token, activeTenantId, created.connectionId);
-      let discoveredCount = 0;
-      if (testRes.status === "healthy") {
+      let healthStatus = created.healthStatus;
+      let latencyMs = created.lastLatencyMs ?? 0;
+      let errorMsg = created.lastError;
+      let discoveredCount = created.discoveredModelsCount ?? 0;
+
+      if (!shouldVerifyBeforeSave || healthStatus === "unverified") {
+        const testRes = await gatewayApi.testProvider(token, activeTenantId, created.connectionId);
+        healthStatus = testRes.status;
+        latencyMs = testRes.latencyMs ?? 0;
+        errorMsg = testRes.errorMessage;
+      }
+      if (healthStatus === "healthy" && discoveredCount === 0) {
         try {
           const disc = await gatewayApi.discoverProviderModels(
             token,
@@ -181,9 +270,9 @@ export function ProvidersView() {
       setApiKey("");
       setKeyCleanNote(null);
       setFeedback(
-        testRes.status === "healthy"
-          ? `${created.name} connected securely, verified healthy (${testRes.latencyMs ?? 0} ms), and synced ${discoveredCount} live models into Firestore.`
-          : `${created.name} saved in Secret Store, but health check returned "${testRes.status}": ${testRes.errorMessage ?? "check endpoint URL or API key."}`
+        healthStatus === "healthy"
+          ? `${created.name} pre-flight verified healthy (${Math.round(latencyMs)} ms), saved in Secret Store, and synced ${discoveredCount} live models into Firestore.`
+          : `${created.name} saved in Secret Store, but health check returned "${healthStatus}": ${errorMsg ?? "check endpoint URL or API key."}`
       );
       await load();
     } catch (err) {
@@ -311,9 +400,9 @@ export function ProvidersView() {
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl">
           Operational views highlight active providers actively serving requests. Connect OpenAI,
-          Anthropic Claude, Google Gemini, DeepSeek, Kimi, GLM, Llama hosts, or self-hosted
-          vLLM/SGLang endpoints. Credentials are stored encrypted in Secret Manager, never plaintext
-          in Firestore.
+          Anthropic Claude, Google Gemini, DeepSeek, xAI Grok, Kimi, GLM, Llama hosts, or self-hosted
+          vLLM/SGLang endpoints. Pre-flight verification blocks invalid keys before entering the live
+          load balancer, and credentials are stored encrypted in Secret Manager.
         </p>
       </div>
 
@@ -538,31 +627,76 @@ export function ProvidersView() {
             </div>
           </div>
 
+          {preflightResult && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                preflightResult.ok
+                  ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300"
+                  : "bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300"
+              }`}
+            >
+              {preflightResult.ok ? (
+                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              )}
+              <span>{preflightResult.message}</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span>Priority:</span>
-              <input
-                type="number"
-                min="1"
-                max="1000"
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
-                className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
-              />
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+              <div className="flex items-center gap-2">
+                <span>Priority:</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="1000"
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value)}
+                  className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-sm text-slate-950 dark:text-white"
+                />
+              </div>
+              {!activePreset?.isSelfHosted && (
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={verifyOnCreate}
+                    onChange={(e) => setVerifyOnCreate(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Pre-flight verify API key before saving (blocks 401 keys)</span>
+                </label>
+              )}
               {activePreset?.typicalModelFamilies && (
-                <span className="hidden sm:inline text-slate-500">
-                  Typical families: {activePreset.typicalModelFamilies.join(", ")}
+                <span className="hidden xl:inline text-slate-500">
+                  Families: {activePreset.typicalModelFamilies.join(", ")}
                 </span>
               )}
             </div>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="keep-white px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:brightness-110 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
-            >
-              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-              Connect, Test & Discover Models
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={verifying || submitting}
+                onClick={() => void handlePreflightVerify()}
+                className="px-4 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 hover:bg-slate-100 dark:hover:bg-obsidian-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                {verifying ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                )}
+                Test Key (Pre-Flight)
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || verifying}
+                className="keep-white px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:brightness-110 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                Connect, Test &amp; Discover Models
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -612,6 +746,37 @@ export function ProvidersView() {
               >
                 Needs Attention ({attentionConnections.length})
               </button>
+            )}
+            {canWrite && unhealthyConnections.length > 0 && (
+              confirmRemoveUnhealthy ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={removingUnhealthy}
+                    onClick={() => void handleRemoveUnhealthyHubs()}
+                    className="keep-white px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {removingUnhealthy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Confirm Remove {unhealthyConnections.length} Unhealthy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveUnhealthy(false)}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveUnhealthy(true)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold border bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/35 inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Remove Unhealthy Hubs ({unhealthyConnections.length})
+                </button>
+              )
             )}
           </div>
         </div>

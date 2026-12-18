@@ -37,6 +37,7 @@ const FAMILIES: Array<{ value: ModelFamily | ""; label: string }> = [
   { value: "claude", label: "Claude (Anthropic)" },
   { value: "gemini", label: "Gemini (Google)" },
   { value: "deepseek", label: "DeepSeek" },
+  { value: "grok", label: "Grok (xAI)" },
   { value: "kimi", label: "Kimi (Moonshot)" },
   { value: "glm", label: "GLM (Z.ai / Zhipu)" },
   { value: "llama", label: "Llama (Meta / Hosts)" },

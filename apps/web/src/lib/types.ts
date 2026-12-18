@@ -203,6 +203,7 @@ export type ModelFamily =
   | "deepseek"
   | "kimi"
   | "glm"
+  | "grok"
   | "llama"
   | "other";
 
@@ -211,6 +212,7 @@ export type ServingProvider =
   | "anthropic"
   | "gemini"
   | "deepseek"
+  | "xai"
   | "moonshot"
   | "zhipu"
   | "groq"
@@ -733,6 +735,8 @@ export interface BudgetRecord {
   softAlertThresholdPct: number;
   hardStop: boolean;
   softAlertTriggered: boolean;
+  webhookUrl?: string | null;
+  resetAt?: string | null;
 }
 
 export interface CostIntelligenceSummary {

@@ -752,10 +752,14 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
     ["davinci-002", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 2.0 }],
   ],
   anthropic: [
+    ["claude-opus-4-6", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-opus-4.6", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-opus-4-5", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-opus-4.5", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-opus-4", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
     ["claude-4-opus", { inputPerMillionUsd: 15.0, outputPerMillionUsd: 75.0 }],
+    ["claude-sonnet-4-6", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["claude-sonnet-4.6", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-sonnet-4-5", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-sonnet-4.5", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
     ["claude-sonnet-4", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
@@ -790,6 +794,12 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
     ["deepseek-chat", { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 }],
     ["deepseek-v3", { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 }],
   ],
+  xai: [
+    ["grok-3-mini", { inputPerMillionUsd: 0.3, outputPerMillionUsd: 0.5 }],
+    ["grok-3", { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 }],
+    ["grok-2-vision", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 }],
+    ["grok-2", { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 }],
+  ],
   moonshot: [
     ["kimi-k2.5", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
     ["kimi-k2", { inputPerMillionUsd: 0.6, outputPerMillionUsd: 2.5 }],
@@ -811,6 +821,7 @@ const DOCUMENTED_PROVIDER_RATES: Record<string, Array<[string, DocumentedRate]>>
 
 const PROVIDER_RATE_ALIASES: Record<string, string> = {
   google: "gemini",
+  "x-ai": "xai",
   "z.ai": "zhipu",
   zai: "zhipu",
 };
