@@ -20,6 +20,7 @@ import {
   computeTrafficShareAnalytics,
   extractAvailableYears,
   filterByTimeInterval,
+  formatCompactDateTimeStamp,
   formatUsdCost,
 } from "@/lib/live-telemetry";
 import { UsageMeteringRecord } from "@/lib/types";
@@ -280,6 +281,11 @@ export function TrafficShareSection({
               {analytics.failedRequests} failed
             </span>
           </p>
+          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06] truncate">
+            {analytics.lastActivityAt
+              ? `As of ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+              : "No activity in window"}
+          </p>
         </button>
 
         <button
@@ -299,6 +305,11 @@ export function TrafficShareSection({
           <p className="text-xs font-mono text-slate-600 dark:text-slate-300 mt-1">
             {analytics.totalInputTokens.toLocaleString()} in ·{" "}
             {analytics.totalOutputTokens.toLocaleString()} out
+          </p>
+          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06] truncate">
+            {analytics.lastActivityAt
+              ? `As of ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+              : "No activity in window"}
           </p>
         </button>
 
@@ -323,6 +334,11 @@ export function TrafficShareSection({
               ? `Avg ${formatUsdCost(analytics.avgCostPerRequestUsd)} / req`
               : "Pending provider rates"}
           </p>
+          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06] truncate">
+            {analytics.lastActivityAt
+              ? `As of ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+              : "No activity in window"}
+          </p>
         </button>
 
         <button
@@ -341,6 +357,11 @@ export function TrafficShareSection({
           </p>
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1">
             Measured gateway RTT
+          </p>
+          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06] truncate">
+            {analytics.lastActivityAt
+              ? `As of ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+              : "No activity in window"}
           </p>
         </button>
 
@@ -363,6 +384,11 @@ export function TrafficShareSection({
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-1">
             active model{analytics.models.length === 1 ? "" : "s"} · {analytics.providers.length}{" "}
             provider{analytics.providers.length === 1 ? "" : "s"}
+          </p>
+          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1.5 pt-1 border-t border-slate-200/70 dark:border-white/[0.06] truncate">
+            {analytics.lastActivityAt
+              ? `As of ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+              : "No activity in window"}
           </p>
         </button>
       </div>
@@ -482,7 +508,8 @@ export function TrafficShareSection({
                   <th className="pr-4">Est. Cost</th>
                   <th className="pr-4">Avg Cost/Req</th>
                   <th className="pr-4">Avg Latency</th>
-                  <th>Success / Fail</th>
+                  <th className="pr-4">Success / Fail</th>
+                  <th>Last Activity (Date &amp; Time)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
@@ -524,7 +551,7 @@ export function TrafficShareSection({
                     <td className="pr-4 text-slate-900 dark:text-white">
                       {p.avgLatencyMs != null ? `${p.avgLatencyMs} ms` : "—"}
                     </td>
-                    <td>
+                    <td className="pr-4">
                       <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
                         {p.successRatePct.toFixed(0)}%
                       </span>{" "}
@@ -532,6 +559,9 @@ export function TrafficShareSection({
                       <span className="text-red-600 dark:text-red-300">
                         {p.failureRatePct.toFixed(0)}%
                       </span>
+                    </td>
+                    <td className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {formatCompactDateTimeStamp(p.lastActivityAt)}
                     </td>
                   </tr>
                 ))}
@@ -588,7 +618,8 @@ export function TrafficShareSection({
                   <th className="pr-4">Total Tokens</th>
                   <th className="pr-4">Est. Cost</th>
                   <th className="pr-4">Avg Latency</th>
-                  <th>Success</th>
+                  <th className="pr-4">Success</th>
+                  <th>Last Used (Date &amp; Time)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06]">
@@ -620,8 +651,11 @@ export function TrafficShareSection({
                     <td className="pr-4 text-slate-900 dark:text-white">
                       {m.avgLatencyMs != null ? `${m.avgLatencyMs} ms` : "—"}
                     </td>
-                    <td className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                    <td className="pr-4 text-emerald-700 dark:text-emerald-300 font-semibold">
                       {m.successRatePct.toFixed(0)}%
+                    </td>
+                    <td className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {formatCompactDateTimeStamp(m.lastActivityAt)}
                     </td>
                   </tr>
                 ))}

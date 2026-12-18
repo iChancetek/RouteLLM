@@ -85,6 +85,7 @@ import {
   enrichUsageWithTraces,
   filterByTimeInterval,
   filterRecordsByAppScope,
+  formatCompactDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
   getKeysForApplication,
@@ -246,7 +247,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setCircuits(circuitList);
         setBudgets(budgetList);
         setCacheStats(cacheRes);
-        setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+        setLastSyncedLabel(formatCompactDateTimeStamp(new Date()));
       } catch (err) {
         if (!silent) {
           setError(err instanceof Error ? err.message : "Failed to load tenant metrics.");
@@ -266,10 +267,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   useEffect(() => {
     if (!livePolling || !activeTenantId) return;
 
-    const markTime = () =>
-      setLastSyncedLabel(
-        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      );
+    const markTime = () => setLastSyncedLabel(formatCompactDateTimeStamp(new Date()));
 
     const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
       usageLimit: 1000,
@@ -1141,7 +1139,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         items: apiKeys.map((k) => ({
           id: k.keyId,
           title: `${k.label} (${k.keyPrefix}_••••)`,
-          subtitle: `Scopes: ${k.scopes.join(", ")} · Last used: ${k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "Never"
+          subtitle: `Scopes: ${k.scopes.join(", ")} · Last used: ${k.lastUsedAt ? formatCompactDateTimeStamp(k.lastUsedAt) : "Never"
             }`,
           badge: k.status,
           badgeTone: k.status === "active" ? "emerald" : "rose",
@@ -1153,7 +1151,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
               : []),
             {
               label: k.expiresAt
-                ? `Expires ${new Date(k.expiresAt).toLocaleDateString()}`
+                ? `Expires ${formatCompactDateTimeStamp(k.expiresAt)}`
                 : "Never expires",
               tone: "slate" as const,
             },
@@ -2109,6 +2107,11 @@ resp = client.chat.completions.create(
                     Inspect →
                   </span>
                 </div>
+                <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate mt-1 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                  {trafficSummary.lastActivityAt
+                    ? formatCompactDateTimeStamp(trafficSummary.lastActivityAt)
+                    : lastSyncedLabel || "Awaiting activity"}
+                </p>
               </div>
             </button>
           );
@@ -2247,6 +2250,11 @@ resp = client.chat.completions.create(
                         Inspect <ArrowUpRight className="w-3 h-3" />
                       </span>
                     </div>
+                    <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                      {s?.lastActivityAt
+                        ? `Last activity: ${formatCompactDateTimeStamp(s.lastActivityAt)}`
+                        : `Registered: ${formatCompactDateTimeStamp(app.createdAt, { includeSeconds: false })}`}
+                    </p>
                   </button>
                 </div>
               );
@@ -2492,6 +2500,13 @@ resp = client.chat.completions.create(
                     <ArrowUpRight className="w-3 h-3" />
                   </span>
                 </div>
+                <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                  {ch.routedUsage.length > 0
+                    ? `Last: ${formatCompactDateTimeStamp(ch.routedUsage[0].createdAt)}`
+                    : lastSyncedLabel
+                      ? `Synced: ${lastSyncedLabel}`
+                      : "Standby"}
+                </p>
               </button>
             );
           })}

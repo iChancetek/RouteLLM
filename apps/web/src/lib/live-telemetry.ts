@@ -50,6 +50,8 @@ export interface YearlyMetricsRow {
   activeModelsCount: number;
   activeProvidersCount: number;
   topModels: string[];
+  firstActivityAt: string | null;
+  lastActivityAt: string | null;
 }
 
 export interface ChartDatum {
@@ -140,6 +142,8 @@ export interface ProviderAnalyticsRow {
   failed: number;
   successRatePct: number;
   failureRatePct: number;
+  firstActivityAt: string | null;
+  lastActivityAt: string | null;
   color: string;
   depthColor: string;
 }
@@ -159,6 +163,8 @@ export interface ModelAnalyticsRow {
   succeeded: number;
   failed: number;
   successRatePct: number;
+  firstActivityAt: string | null;
+  lastActivityAt: string | null;
   color: string;
   depthColor: string;
 }
@@ -384,6 +390,8 @@ export interface TrafficShareSummary {
   models: ModelAnalyticsRow[];
   activeModelKeys: Set<string>;
   activeProviders: Set<string>;
+  firstActivityAt: string | null;
+  lastActivityAt: string | null;
 }
 
 /**
@@ -543,6 +551,8 @@ export function computeYearlyMetricsBreakdown(
       latCount: number;
       providers: Set<string>;
       modelCounts: Map<string, number>;
+      firstAt: string | null;
+      lastAt: string | null;
     }
   >();
 
@@ -560,6 +570,8 @@ export function computeYearlyMetricsBreakdown(
       latCount: 0,
       providers: new Set(),
       modelCounts: new Map(),
+      firstAt: null,
+      lastAt: null,
     });
   }
 
@@ -587,6 +599,8 @@ export function computeYearlyMetricsBreakdown(
     b.providers.add(r.servingProvider);
     const mKey = `${r.servingProvider}/${r.modelId}`;
     b.modelCounts.set(mKey, (b.modelCounts.get(mKey) ?? 0) + 1);
+    if (!b.firstAt || ts < Date.parse(b.firstAt)) b.firstAt = r.createdAt;
+    if (!b.lastAt || ts > Date.parse(b.lastAt)) b.lastAt = r.createdAt;
   }
 
   return years.map((year) => {
@@ -610,6 +624,8 @@ export function computeYearlyMetricsBreakdown(
       activeModelsCount: b.modelCounts.size,
       activeProvidersCount: b.providers.size,
       topModels,
+      firstActivityAt: b.firstAt,
+      lastActivityAt: b.lastAt,
     };
   });
 }
@@ -812,6 +828,94 @@ export function formatUsdCost(cost: number | null | undefined): string {
 }
 
 /**
+ * Formats an ISO-8601 timestamp with full calendar date and exact time (with seconds),
+ * e.g., "Dec 17, 2026, 07:40:50 PM". Never hides the date across multi-day/yearly metrics.
+ */
+export function formatDateTimeStamp(
+  iso: string | number | Date | null | undefined,
+  fallback = "No activity yet"
+): string {
+  if (iso == null || iso === "") return fallback;
+  const d = iso instanceof Date ? iso : new Date(iso);
+  if (!Number.isFinite(d.getTime())) return fallback;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+/**
+ * Compact full Date + Time stamp for badges, switcher pills, KPI footers, and tables,
+ * e.g., "Dec 17, 2026 · 07:40:50 PM" (or without seconds when `includeSeconds = false`).
+ */
+export function formatCompactDateTimeStamp(
+  iso: string | number | Date | null | undefined,
+  options: { includeSeconds?: boolean; fallback?: string } = {}
+): string {
+  const { includeSeconds = true, fallback = "—" } = options;
+  if (iso == null || iso === "") return fallback;
+  const d = iso instanceof Date ? iso : new Date(iso);
+  if (!Number.isFinite(d.getTime())) return fallback;
+  const datePart = d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const timePart = d.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(includeSeconds ? { second: "2-digit" } : {}),
+  });
+  return `${datePart} · ${timePart}`;
+}
+
+/**
+ * Computes the earliest and latest valid timestamps across a metric record set.
+ */
+export function getTelemetryTimeSpan(
+  records: Array<{ createdAt?: string | null }>
+): { firstAt: string | null; lastAt: string | null; spanLabel: string } {
+  let firstTs = Number.POSITIVE_INFINITY;
+  let lastTs = Number.NEGATIVE_INFINITY;
+  let firstAt: string | null = null;
+  let lastAt: string | null = null;
+
+  for (const r of records) {
+    if (!r.createdAt) continue;
+    const ts = Date.parse(r.createdAt);
+    if (!Number.isFinite(ts)) continue;
+    if (ts < firstTs) {
+      firstTs = ts;
+      firstAt = r.createdAt;
+    }
+    if (ts > lastTs) {
+      lastTs = ts;
+      lastAt = r.createdAt;
+    }
+  }
+
+  if (!firstAt || !lastAt) {
+    return { firstAt: null, lastAt: null, spanLabel: "No activity in range" };
+  }
+  if (firstTs === lastTs) {
+    return {
+      firstAt,
+      lastAt,
+      spanLabel: formatCompactDateTimeStamp(lastAt),
+    };
+  }
+  return {
+    firstAt,
+    lastAt,
+    spanLabel: `${formatCompactDateTimeStamp(firstAt, { includeSeconds: false })} → ${formatCompactDateTimeStamp(lastAt, { includeSeconds: false })}`,
+  };
+}
+
+/**
  * Reconciles Gateway Traffic Share, Provider Analytics, and Model Analytics from a single
  * deduplicated list of actual metered usage records (zero fabricated counts or costs).
  */
@@ -835,6 +939,10 @@ export function computeTrafficShareAnalytics(
   let latencySamples = 0;
   let verifiedCostSum = 0;
   let verifiedCostCount = 0;
+  let overallFirstAt: string | null = null;
+  let overallLastAt: string | null = null;
+  let overallFirstTs = Number.POSITIVE_INFINITY;
+  let overallLastTs = Number.NEGATIVE_INFINITY;
 
   const provAgg = new Map<
     string,
@@ -849,6 +957,8 @@ export function computeTrafficShareAnalytics(
       latencyCount: number;
       costSum: number;
       costCount: number;
+      firstAt: string | null;
+      lastAt: string | null;
     }
   >();
 
@@ -867,6 +977,8 @@ export function computeTrafficShareAnalytics(
       latencyCount: number;
       costSum: number;
       costCount: number;
+      firstAt: string | null;
+      lastAt: string | null;
     }
   >();
 
@@ -889,6 +1001,18 @@ export function computeTrafficShareAnalytics(
       verifiedCostCount += 1;
     }
 
+    const rTs = Date.parse(r.createdAt);
+    if (Number.isFinite(rTs)) {
+      if (rTs < overallFirstTs) {
+        overallFirstTs = rTs;
+        overallFirstAt = r.createdAt;
+      }
+      if (rTs > overallLastTs) {
+        overallLastTs = rTs;
+        overallLastAt = r.createdAt;
+      }
+    }
+
     const pCur = provAgg.get(r.servingProvider) ?? {
       requests: 0,
       succeeded: 0,
@@ -900,6 +1024,8 @@ export function computeTrafficShareAnalytics(
       latencyCount: 0,
       costSum: 0,
       costCount: 0,
+      firstAt: null,
+      lastAt: null,
     };
     pCur.requests += 1;
     if (ok) pCur.succeeded += 1;
@@ -914,6 +1040,10 @@ export function computeTrafficShareAnalytics(
     if (resolvedCost != null && Number.isFinite(resolvedCost)) {
       pCur.costSum += resolvedCost;
       pCur.costCount += 1;
+    }
+    if (Number.isFinite(rTs)) {
+      if (!pCur.firstAt || rTs < Date.parse(pCur.firstAt)) pCur.firstAt = r.createdAt;
+      if (!pCur.lastAt || rTs > Date.parse(pCur.lastAt)) pCur.lastAt = r.createdAt;
     }
     provAgg.set(r.servingProvider, pCur);
 
@@ -931,6 +1061,8 @@ export function computeTrafficShareAnalytics(
       latencyCount: 0,
       costSum: 0,
       costCount: 0,
+      firstAt: null,
+      lastAt: null,
     };
     mCur.requests += 1;
     if (ok) mCur.succeeded += 1;
@@ -945,6 +1077,10 @@ export function computeTrafficShareAnalytics(
     if (resolvedCost != null && Number.isFinite(resolvedCost)) {
       mCur.costSum += resolvedCost;
       mCur.costCount += 1;
+    }
+    if (Number.isFinite(rTs)) {
+      if (!mCur.firstAt || rTs < Date.parse(mCur.firstAt)) mCur.firstAt = r.createdAt;
+      if (!mCur.lastAt || rTs > Date.parse(mCur.lastAt)) mCur.lastAt = r.createdAt;
     }
     modelAgg.set(mKey, mCur);
   }
@@ -972,6 +1108,8 @@ export function computeTrafficShareAnalytics(
         failed: s.failed,
         successRatePct: s.requests > 0 ? (s.succeeded / s.requests) * 100 : 0,
         failureRatePct: s.requests > 0 ? (s.failed / s.requests) * 100 : 0,
+        firstActivityAt: s.firstAt,
+        lastActivityAt: s.lastAt,
         color: pal.hex,
         depthColor: pal.depth,
       };
@@ -997,6 +1135,8 @@ export function computeTrafficShareAnalytics(
         succeeded: s.succeeded,
         failed: s.failed,
         successRatePct: s.requests > 0 ? (s.succeeded / s.requests) * 100 : 0,
+        firstActivityAt: s.firstAt,
+        lastActivityAt: s.lastAt,
         color: pal.hex,
         depthColor: pal.depth,
       };
@@ -1019,6 +1159,8 @@ export function computeTrafficShareAnalytics(
     models,
     activeModelKeys: new Set(models.map((m) => m.key)),
     activeProviders: new Set(providers.map((p) => p.provider)),
+    firstActivityAt: overallFirstAt,
+    lastActivityAt: overallLastAt,
   };
 }
 

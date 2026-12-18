@@ -11,8 +11,11 @@ import {
   estimateDocumentedCostUsd,
   extractAvailableYears,
   filterByTimeInterval,
+  formatCompactDateTimeStamp,
+  formatDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
+  getTelemetryTimeSpan,
 } from "../live-telemetry";
 import {
   ApiKeyRecord,
@@ -449,6 +452,20 @@ describe("live-telemetry analytics", () => {
     expect(formatTimeWindowLabel("6m")).toBe("Last 6 Months");
     expect(formatTimeWindowLabel("1y")).toBe("Last 1 Year");
     expect(formatTimeWindowLabel("year", 2025)).toBe("Year 2025");
+
+    // Date & time stamp helpers include both calendar date (year) and time
+    const fullStamp = formatDateTimeStamp("2026-12-17T11:30:00Z");
+    const compactStamp = formatCompactDateTimeStamp("2026-12-17T11:30:00Z");
+    expect(fullStamp).toContain("2026");
+    expect(compactStamp).toContain("2026");
+    expect(compactStamp).toContain("·");
+    expect(formatDateTimeStamp(null)).toBe("No activity yet");
+
+    const span = getTelemetryTimeSpan(multiYearUsage);
+    expect(span.firstAt).toBe("2024-03-15T12:00:00Z");
+    expect(span.lastAt).toBe("2026-12-17T11:30:00Z");
+    expect(span.spanLabel).toContain("→");
+    expect(yearly.find((r) => r.year === 2026)?.lastActivityAt).toBe("2026-12-17T11:30:00Z");
   });
 });
 

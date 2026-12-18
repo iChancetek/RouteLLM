@@ -17,7 +17,11 @@ import {
   LiveModelSelectionEvent,
   getVibrantGatewayColor,
 } from "@/lib/gateway-operations";
-import { formatUsdCost, getProviderPalette } from "@/lib/live-telemetry";
+import {
+  formatCompactDateTimeStamp,
+  formatUsdCost,
+  getProviderPalette,
+} from "@/lib/live-telemetry";
 import { ProviderConnectionRecord } from "@/lib/types";
 
 export interface TopologyNodeSelection {
@@ -1250,7 +1254,8 @@ export function NeuralRoutingCanvas({
               </span>
             )}
             <span className="font-mono text-slate-500 dark:text-slate-400">
-              · {Math.round(latestDecision.selectedLatencyMs)} ms
+              · {Math.round(latestDecision.selectedLatencyMs)} ms ·{" "}
+              {formatCompactDateTimeStamp(latestDecision.createdAt)}
             </span>
           </button>
         ) : (

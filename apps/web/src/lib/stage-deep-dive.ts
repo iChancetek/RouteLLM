@@ -5,6 +5,8 @@ import {
   buildProviderConnectionLinks,
   classifyUsageRecordToWorkload,
   computeTrafficShareAnalytics,
+  formatCompactDateTimeStamp,
+  formatDateTimeStamp,
   formatUsdCost,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
@@ -123,7 +125,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
           : [{ label: "All tenant providers", tone: "slate" as const }]),
         {
           label: k.expiresAt
-            ? `Expires ${new Date(k.expiresAt).toLocaleDateString()}`
+            ? `Expires ${formatCompactDateTimeStamp(k.expiresAt)}`
             : "Never expires",
           tone: "slate",
         },
@@ -136,8 +138,8 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
         badgeTone: k.status === "active" ? "emerald" : "rose",
         metric: `${keyReqCount} req`,
         detailLines: [
-          `Key ID: ${k.keyId} · Created: ${new Date(k.createdAt).toLocaleDateString()} · Last used: ${
-            k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "Never"
+          `Key ID: ${k.keyId} · Created: ${formatCompactDateTimeStamp(k.createdAt)} · Last used: ${
+            k.lastUsedAt ? formatCompactDateTimeStamp(k.lastUsedAt) : "Never"
           }`,
           ...(k.rotationHistory && k.rotationHistory.length > 0
             ? [`Rotations logged: ${k.rotationHistory.length}`]
@@ -153,7 +155,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
             {
               label: "Metered Calls",
               value: String(keyReqCount),
-              hint: k.lastUsedAt ? `Last used ${new Date(k.lastUsedAt).toLocaleDateString()}` : "Awaiting traffic",
+              hint: k.lastUsedAt ? `Last used ${formatCompactDateTimeStamp(k.lastUsedAt)}` : "Awaiting traffic",
             },
             {
               label: "Rate Limit",
@@ -162,7 +164,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
             },
             {
               label: "Expiration",
-              value: k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : "Never",
+              value: k.expiresAt ? formatCompactDateTimeStamp(k.expiresAt) : "Never",
               hint: `${k.scopes.length} scope(s)`,
             },
           ],
@@ -170,7 +172,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
           items: keyTraces.slice(0, 20).map((tr) => ({
             id: `k-tr-${tr.requestId}`,
             title: `${tr.servingProvider}/${tr.resolvedModelId}`,
-            subtitle: `${tr.endpoint} · ${tr.inputTokens} in / ${tr.outputTokens} out · ${new Date(tr.createdAt).toLocaleTimeString()}`,
+            subtitle: `${tr.endpoint} · ${tr.inputTokens} in / ${tr.outputTokens} out · ${formatCompactDateTimeStamp(tr.createdAt)}`,
             badge: tr.status,
             badgeTone: tr.status === "succeeded" ? "emerald" : "rose",
             metric: `${Math.round(tr.latencyMs)} ms`,
@@ -242,7 +244,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
             ...appUsage.slice(0, 15).map((u) => ({
               id: `app-u-${u.usageId}`,
               title: `${u.servingProvider}/${u.modelId}`,
-              subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+              subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · ${formatCompactDateTimeStamp(u.createdAt)}`,
               badge: u.status,
               badgeTone: (u.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
               metric: `${Math.round(u.latencyMs)} ms`,
@@ -265,7 +267,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
       return {
         id: `s1-req-${r.requestId}`,
         title: `${r.endpoint} · ${r.servingProvider}/${r.resolvedModelId}`,
-        subtitle: `${sourceName}${keyLabel ? ` (${keyLabel})` : ""} · auth: ${r.authMode} · ${new Date(r.createdAt).toLocaleTimeString()}`,
+        subtitle: `${sourceName}${keyLabel ? ` (${keyLabel})` : ""} · auth: ${r.authMode} · ${formatCompactDateTimeStamp(r.createdAt)}`,
         badge: r.status,
         badgeTone: r.status === "succeeded" ? "emerald" : "rose",
         metric: `${r.totalTokens} tok · ${Math.round(r.latencyMs)} ms`,
@@ -473,7 +475,7 @@ export function buildCoreStageDeepDive(ctx: StageDeepDiveContext): DeepDiveConte
           : usage.slice(0, 25).map((u) => ({
               id: `s1-u-${u.usageId}`,
               title: `${u.servingProvider}/${u.modelId}`,
-              subtitle: `${u.applicationId ? appNameById.get(u.applicationId) ?? u.applicationId : "Console"} · ${u.totalTokens} tok · ${new Date(u.createdAt).toLocaleTimeString()}`,
+              subtitle: `${u.applicationId ? appNameById.get(u.applicationId) ?? u.applicationId : "Console"} · ${u.totalTokens} tok · ${formatCompactDateTimeStamp(u.createdAt)}`,
               badge: u.status,
               badgeTone: u.status === "succeeded" ? "emerald" : "rose",
               metric: `${Math.round(u.latencyMs)} ms`,
@@ -1582,7 +1584,7 @@ export function buildModelDeepDive(ctx: ModelDeepDiveContext): DeepDiveContent {
       : "RouteLLM Console / Playground";
     return {
       id: `m-exec-${u.usageId}`,
-      title: `${sourceName} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+      title: `${sourceName} · ${formatCompactDateTimeStamp(u.createdAt)}`,
       subtitle: `${u.inputTokens.toLocaleString()} in / ${u.outputTokens.toLocaleString()} out · Cost: ${formatUsdCost(cost)} · Req ${u.requestId}`,
       badge: u.status,
       badgeTone: u.status === "succeeded" ? "emerald" : "rose",
@@ -1784,7 +1786,7 @@ export function buildApplicationDeepDive(ctx: ApplicationDeepDiveContext): DeepD
   const toExecItem = (u: UsageMeteringRecord): DeepDiveItem => ({
     id: `app-dd-u-${u.usageId}`,
     title: `${u.servingProvider}/${u.modelId}`,
-    subtitle: `${u.inputTokens.toLocaleString()} in / ${u.outputTokens.toLocaleString()} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+    subtitle: `${u.inputTokens.toLocaleString()} in / ${u.outputTokens.toLocaleString()} out · Cost: ${formatUsdCost(resolveRecordCostUsd(u))} · ${formatDateTimeStamp(u.createdAt)}`,
     badge: u.status,
     badgeTone: u.status === "succeeded" ? "emerald" : "rose",
     metric: `${Math.round(u.latencyMs)} ms`,
@@ -1852,7 +1854,7 @@ export function buildApplicationDeepDive(ctx: ApplicationDeepDiveContext): DeepD
       : appTraces.slice(0, 15).map((tr) => ({
           id: `app-dd-tr-${tr.requestId}`,
           title: `${tr.servingProvider}/${tr.resolvedModelId}`,
-          subtitle: `${tr.inputTokens.toLocaleString()} in / ${tr.outputTokens.toLocaleString()} out · ${new Date(tr.createdAt).toLocaleTimeString()}`,
+          subtitle: `${tr.inputTokens.toLocaleString()} in / ${tr.outputTokens.toLocaleString()} out · ${formatDateTimeStamp(tr.createdAt)}`,
           badge: tr.status,
           badgeTone: (tr.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
           metric: `${Math.round(tr.latencyMs)} ms`,

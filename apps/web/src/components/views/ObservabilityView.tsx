@@ -23,7 +23,7 @@ import {
   RealtimeLatencySparkBars,
 } from "@/components/charts/TelemetryCharts";
 import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
-import { getProviderPalette } from "@/lib/live-telemetry";
+import { formatCompactDateTimeStamp, getProviderPalette } from "@/lib/live-telemetry";
 
 interface ObservabilityViewProps {
   onNavigate?: (sectionId: string) => void;
@@ -122,7 +122,7 @@ export function ObservabilityView({ onNavigate }: ObservabilityViewProps) {
     const toUsageRow = (u: UsageMeteringRecord) => ({
       id: `obs-u-${u.usageId}`,
       title: `${u.servingProvider}/${u.modelId}`,
-      subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Req ${u.requestId} · ${new Date(u.createdAt).toLocaleTimeString()}`,
+      subtitle: `${u.inputTokens} in / ${u.outputTokens} out · Req ${u.requestId} · ${formatCompactDateTimeStamp(u.createdAt)}`,
       badge: u.status,
       badgeTone: (u.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
       metric: `${Math.round(u.latencyMs)} ms`,

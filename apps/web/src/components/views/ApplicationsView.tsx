@@ -49,6 +49,7 @@ import {
 } from "@/lib/app-setup";
 import {
   computePlatformAnalytics,
+  formatCompactDateTimeStamp,
   formatUsdCost,
   getKeysForApplication,
   resolveRecordAppScopeId,
@@ -2138,7 +2139,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                             <table className="w-full text-left border-collapse text-xs">
                               <thead>
                                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                                  <th className="py-2 px-3">Time</th>
+                                  <th className="py-2 px-3">Date &amp; Time</th>
                                   <th className="py-2 px-3">Provider / Model</th>
                                   <th className="py-2 px-3 text-right">Tokens (In/Out)</th>
                                   <th className="py-2 px-3 text-right">Latency</th>
@@ -2150,7 +2151,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                                 {appTraces.slice(0, 8).map((tr) => (
                                   <tr key={tr.requestId}>
                                     <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                      {new Date(tr.createdAt).toLocaleTimeString()}
+                                      {formatCompactDateTimeStamp(tr.createdAt)}
                                     </td>
                                     <td className="py-2 px-3 font-mono text-slate-900 dark:text-white">
                                       {tr.servingProvider}/{tr.resolvedModelId}

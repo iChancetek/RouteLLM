@@ -1,7 +1,11 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ChartDatum, PRIMARY_RBY_PALETTE } from "@/lib/live-telemetry";
+import {
+  ChartDatum,
+  PRIMARY_RBY_PALETTE,
+  formatCompactDateTimeStamp,
+} from "@/lib/live-telemetry";
 import { UsageMeteringRecord } from "@/lib/types";
 
 interface InteractiveDonutChartProps {
@@ -394,11 +398,19 @@ export function RealtimeLatencySparkBars({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono text-slate-600 dark:text-slate-300 min-h-[22px]">
         {hovered ? (
           <span className="text-blue-700 dark:text-blue-300 font-semibold truncate">
-            {hovered.servingProvider}/{hovered.modelId} · {Math.round(hovered.latencyMs)} ms ·{" "}
+            {formatCompactDateTimeStamp(hovered.createdAt)} · {hovered.servingProvider}/
+            {hovered.modelId} · {Math.round(hovered.latencyMs)} ms ·{" "}
             {hovered.totalTokens.toLocaleString()} tok · {hovered.status}
           </span>
         ) : (
-          <span>Last {recent.length} live executions (click any bar for 8-stage lifecycle)</span>
+          <span>
+            Last {recent.length} live executions (
+            {formatCompactDateTimeStamp(recent[0].createdAt, { includeSeconds: false })} →{" "}
+            {formatCompactDateTimeStamp(recent[recent.length - 1].createdAt, {
+              includeSeconds: false,
+            })}
+            )
+          </span>
         )}
         <div className="flex items-center gap-3 text-[12px]">
           <span className="inline-flex items-center gap-1">
@@ -436,7 +448,7 @@ export function RealtimeLatencySparkBars({
               onMouseEnter={() => setHovered(rec)}
               onMouseLeave={() => setHovered(null)}
               onClick={() => onSelectRequest?.(rec)}
-              title={`${rec.servingProvider}/${rec.modelId} — ${Math.round(rec.latencyMs)} ms`}
+              title={`${formatCompactDateTimeStamp(rec.createdAt)} · ${rec.servingProvider}/${rec.modelId} — ${Math.round(rec.latencyMs)} ms`}
               className="flex-1 h-full flex items-end group focus:outline-none"
             >
               <span

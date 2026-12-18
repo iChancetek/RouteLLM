@@ -16,6 +16,7 @@ import { DeepDiveContent, DeepDiveDrawer } from "@/components/DeepDiveDrawer";
 import {
   VIBRANT_PALETTE,
   computeTrafficShareAnalytics,
+  formatCompactDateTimeStamp,
   formatUsdCost,
   getProviderPalette,
   resolveRecordCostUsd,
@@ -265,6 +266,11 @@ export function BillingCostView({
               <p className="font-display text-2xl font-bold text-slate-950 dark:text-white mt-1 tabular-nums">
                 {kpi.value}
               </p>
+              <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-1 truncate">
+                {liveTraffic.lastActivityAt
+                  ? `As of ${formatCompactDateTimeStamp(liveTraffic.lastActivityAt)}`
+                  : "Awaiting activity"}
+              </p>
               <p className="text-[10px] text-indigo-600 dark:text-cyan-300 mt-1 opacity-0 group-hover:opacity-100 transition font-semibold">
                 Click to inspect →
               </p>
@@ -313,6 +319,9 @@ export function BillingCostView({
                 return (
                   <div key={u.usageId} className="py-2.5 flex flex-wrap justify-between gap-2">
                     <span className="text-slate-900 dark:text-white font-medium">
+                      <span className="text-slate-500 dark:text-slate-400 mr-2">
+                        {formatCompactDateTimeStamp(u.createdAt)}
+                      </span>
                       {u.servingProvider}/{u.modelId} ({u.status})
                     </span>
                     <span className="text-slate-600 dark:text-slate-300">

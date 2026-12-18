@@ -41,6 +41,7 @@ import {
 import {
   CONSOLE_UNSCOPED_APP_ID,
   ChartDatum,
+  formatCompactDateTimeStamp,
   formatUsdCost,
 } from "@/lib/live-telemetry";
 import { ApplicationRecord } from "@/lib/types";
@@ -857,11 +858,7 @@ export function GatewayOperationsPanel({
                       }`}
                     >
                       <span className="opacity-75">
-                        {new Date(dec.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })}
+                        {formatCompactDateTimeStamp(dec.createdAt)}
                       </span>
                       <span className="font-semibold truncate max-w-[110px]">{dec.sourceLabel}</span>
                       <ArrowRight className="w-3 h-3 opacity-70 shrink-0" />
@@ -1094,11 +1091,7 @@ export function GatewayOperationsPanel({
                       3 · Gateway Selected Live
                     </span>
                     <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {new Date(activeDecision.createdAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
+                      {formatCompactDateTimeStamp(activeDecision.createdAt)}
                     </span>
                   </div>
 
@@ -1547,6 +1540,11 @@ export function GatewayOperationsPanel({
                         <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2">
                           {mRow.reasonSummary}
                         </p>
+                        <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate pt-0.5">
+                          {mRow.lastActivityAt
+                            ? `Last: ${formatCompactDateTimeStamp(mRow.lastActivityAt)}`
+                            : "No calls yet"}
+                        </p>
                       </div>
                     </button>
                   );
@@ -1602,6 +1600,11 @@ export function GatewayOperationsPanel({
                   {card.modelsLine}
                 </p>
               )}
+              <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                {snapshot.lastActivityAt
+                  ? `Last event: ${formatCompactDateTimeStamp(snapshot.lastActivityAt)}`
+                  : "Awaiting telemetry"}
+              </p>
             </button>
           );
         })}
@@ -1902,6 +1905,12 @@ export function GatewayOperationsPanel({
                     )}
                   </div>
 
+                  <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                    {ep.lastActivityAt
+                      ? `Last activity: ${formatCompactDateTimeStamp(ep.lastActivityAt)}`
+                      : "No activity recorded"}
+                  </p>
+
                   {ep.lastError && ep.poolState === "bypassed" && (
                     <p className="text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 line-clamp-2">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2113,6 +2122,9 @@ export function GatewayOperationsPanel({
                     {m.circuitState}
                   </span>
                 </div>
+                <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                  Last used: {formatCompactDateTimeStamp(m.lastUsedAt)}
+                </p>
               </button>
             ))}
           </div>
@@ -2158,11 +2170,7 @@ export function GatewayOperationsPanel({
                         <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                       )}
                       <span className="font-mono text-slate-500 dark:text-slate-400">
-                        {new Date(act.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })}
+                        {formatCompactDateTimeStamp(act.createdAt)}
                       </span>
                       <span className="font-semibold text-slate-950 dark:text-white">
                         {act.sourceLabel}

@@ -21,8 +21,10 @@ import {
   enrichUsageWithTraces,
   filterByTimeInterval,
   filterRecordsByAppScope,
+  formatCompactDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
+  getTelemetryTimeSpan,
   resolveRecordAppScopeId,
 } from "@/lib/live-telemetry";
 import {
@@ -128,6 +130,16 @@ export function MetricsScopeFilterBar({
     [appScopedAllTime, selectedYear]
   );
 
+  const activeTimeSpan = useMemo(() => {
+    const scopedInWindow = filterRecordsByAppScope(
+      timeFilteredAll,
+      selectedAppIds,
+      applications,
+      apiKeys
+    );
+    return getTelemetryTimeSpan(scopedInWindow);
+  }, [timeFilteredAll, selectedAppIds, applications, apiKeys]);
+
   const platformStatsById = useMemo(
     () => computePlatformAnalytics(applications, timeFilteredAll, [], apiKeys),
     [applications, timeFilteredAll, apiKeys]
@@ -205,9 +217,8 @@ export function MetricsScopeFilterBar({
               >
                 <span className="flex items-center gap-2 min-w-0 truncate">
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      selectedAppIds === null ? "bg-indigo-600 dark:bg-cyan-400" : "bg-emerald-500"
-                    }`}
+                    className={`w-2 h-2 rounded-full shrink-0 ${selectedAppIds === null ? "bg-indigo-600 dark:bg-cyan-400" : "bg-emerald-500"
+                      }`}
                   />
                   <span className="truncate">{activeScopeSummary}</span>
                 </span>
@@ -216,9 +227,8 @@ export function MetricsScopeFilterBar({
                     {filteredRequestsCount.toLocaleString()} req
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-slate-500 transition-transform ${
-                      appDropdownOpen ? "rotate-180" : ""
-                    }`}
+                    className={`w-4 h-4 text-slate-500 transition-transform ${appDropdownOpen ? "rotate-180" : ""
+                      }`}
                   />
                 </span>
               </button>
@@ -265,19 +275,17 @@ export function MetricsScopeFilterBar({
                           onChangeAppIds(null);
                           setAppDropdownOpen(false);
                         }}
-                        className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
-                          selectedAppIds === null
+                        className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${selectedAppIds === null
                             ? "bg-indigo-50 dark:bg-cyan-500/15 text-indigo-800 dark:text-cyan-200 font-semibold"
                             : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                        }`}
+                          }`}
                       >
                         <span className="flex items-center gap-2">
                           <span
-                            className={`w-4 h-4 rounded-md border flex items-center justify-center ${
-                              selectedAppIds === null
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center ${selectedAppIds === null
                                 ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
                                 : "border-slate-300 dark:border-slate-600"
-                            }`}
+                              }`}
                           >
                             {selectedAppIds === null && <Check className="w-3 h-3 stroke-[3]" />}
                           </span>
@@ -295,23 +303,21 @@ export function MetricsScopeFilterBar({
                             selectAllRegisteredApps();
                             setAppDropdownOpen(false);
                           }}
-                          className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
-                            selectedAppIds !== null &&
-                            selectedAppIds.length === applications.length &&
-                            applications.every((a) => selectedAppIds.includes(a.applicationId))
+                          className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${selectedAppIds !== null &&
+                              selectedAppIds.length === applications.length &&
+                              applications.every((a) => selectedAppIds.includes(a.applicationId))
                               ? "bg-blue-50 dark:bg-blue-500/15 text-blue-800 dark:text-blue-200 font-semibold"
                               : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                          }`}
+                            }`}
                         >
                           <span className="flex items-center gap-2">
                             <span
-                              className={`w-4 h-4 rounded-md border flex items-center justify-center ${
-                                selectedAppIds !== null &&
-                                selectedAppIds.length === applications.length &&
-                                applications.every((a) => selectedAppIds.includes(a.applicationId))
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center ${selectedAppIds !== null &&
+                                  selectedAppIds.length === applications.length &&
+                                  applications.every((a) => selectedAppIds.includes(a.applicationId))
                                   ? "keep-white bg-blue-600 border-blue-600 text-white"
                                   : "border-slate-300 dark:border-slate-600"
-                              }`}
+                                }`}
                             >
                               {selectedAppIds !== null &&
                                 selectedAppIds.length === applications.length &&
@@ -363,11 +369,10 @@ export function MetricsScopeFilterBar({
                                     setAppDropdownOpen(false);
                                   }
                                 }}
-                                className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition disabled:opacity-45 cursor-pointer ${
-                                  isProjSelected
+                                className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition disabled:opacity-45 cursor-pointer ${isProjSelected
                                     ? "bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold"
                                     : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                                }`}
+                                  }`}
                               >
                                 <div className="min-w-0">
                                   <span className="inline-flex items-center gap-1.5 font-medium">
@@ -420,11 +425,10 @@ export function MetricsScopeFilterBar({
                             return (
                               <div
                                 key={`mf-app-${app.applicationId}`}
-                                className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${
-                                  isSelected
+                                className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${isSelected
                                     ? "bg-indigo-50/90 dark:bg-cyan-500/15"
                                     : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                                }`}
+                                  }`}
                               >
                                 <button
                                   type="button"
@@ -432,11 +436,10 @@ export function MetricsScopeFilterBar({
                                   className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                                 >
                                   <span
-                                    className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                                      isSelected
+                                    className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${isSelected
                                         ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
                                         : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                                    }`}
+                                      }`}
                                   >
                                     {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                                   </span>
@@ -469,11 +472,10 @@ export function MetricsScopeFilterBar({
 
                       {unboundApiKeyRequestsCount > 0 && (
                         <div
-                          className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition ${
-                            selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
+                          className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition ${selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
                               ? "bg-violet-50/90 dark:bg-violet-500/15"
                               : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                          }`}
+                            }`}
                         >
                           <button
                             type="button"
@@ -481,11 +483,10 @@ export function MetricsScopeFilterBar({
                             className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                           >
                             <span
-                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                                selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
                                   ? "keep-white bg-violet-600 border-violet-600 text-white"
                                   : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                              }`}
+                                }`}
                             >
                               {selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID) && (
                                 <Check className="w-3 h-3 stroke-[3]" />
@@ -515,11 +516,10 @@ export function MetricsScopeFilterBar({
 
                       {consoleRequestsCount > 0 && (
                         <div
-                          className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition ${
-                            selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
+                          className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition ${selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
                               ? "bg-amber-50/90 dark:bg-amber-500/15"
                               : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                          }`}
+                            }`}
                         >
                           <button
                             type="button"
@@ -527,11 +527,10 @@ export function MetricsScopeFilterBar({
                             className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                           >
                             <span
-                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                                selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
                                   ? "keep-white bg-amber-500 border-amber-500 text-white"
                                   : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                              }`}
+                                }`}
                             >
                               {selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID) && (
                                 <Check className="w-3 h-3 stroke-[3]" />
@@ -603,6 +602,9 @@ export function MetricsScopeFilterBar({
               · {filteredRequestsCount.toLocaleString()} /{" "}
               {totalWorkspaceRequestsCount.toLocaleString()} req
             </span>
+            <span className="px-2.5 py-1 rounded-lg bg-blue-50/80 dark:bg-cyan-500/10 border border-blue-200/80 dark:border-cyan-400/25 font-mono text-[10.5px] text-blue-800 dark:text-cyan-200">
+              Data Span: {activeTimeSpan.spanLabel}
+            </span>
             {isFiltered && (
               <button
                 type="button"
@@ -635,11 +637,10 @@ export function MetricsScopeFilterBar({
                     key={win.id}
                     type="button"
                     onClick={() => onChangeTimeInterval(win.id)}
-                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                      active
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${active
                         ? "keep-white bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
                         : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
-                    }`}
+                      }`}
                   >
                     {win.label}
                   </button>
@@ -651,11 +652,10 @@ export function MetricsScopeFilterBar({
           {/* By Year Selector + Compare All Years Button */}
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
             <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border transition ${
-                timeInterval === "year"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border transition ${timeInterval === "year"
                   ? "bg-violet-50 dark:bg-violet-500/20 border-violet-300 dark:border-violet-400/45 text-violet-800 dark:text-violet-200"
                   : "bg-white dark:bg-obsidian-950 border-slate-200 dark:border-white/[0.12] text-slate-700 dark:text-slate-300"
-              }`}
+                }`}
             >
               <Calendar className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
               <span className="text-[11px] font-semibold">By Year:</span>
@@ -691,11 +691,10 @@ export function MetricsScopeFilterBar({
             <button
               type="button"
               onClick={() => setShowYearsPanel((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
-                showYearsPanel
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${showYearsPanel
                   ? "keep-white bg-violet-600 border-violet-600 text-white shadow-sm"
                   : "bg-white dark:bg-white/[0.04] hover:bg-slate-50 dark:hover:bg-white/[0.08] border-slate-200 dark:border-white/[0.12] text-slate-700 dark:text-slate-200"
-              }`}
+                }`}
             >
               {showYearsPanel ? "Hide Yearly View" : "View By Years"}
             </button>
@@ -739,24 +738,22 @@ export function MetricsScopeFilterBar({
                     onChangeSelectedYear(yr.year);
                     onChangeTimeInterval("year");
                   }}
-                  className={`text-left p-3.5 rounded-xl border transition space-y-2 cursor-pointer ${
-                    isSelectedYear
+                  className={`text-left p-3.5 rounded-xl border transition space-y-2 cursor-pointer ${isSelectedYear
                       ? "bg-violet-50/90 dark:bg-violet-500/18 border-violet-500 dark:border-violet-400 ring-1 ring-violet-500/30 shadow-sm"
                       : "bg-white/90 dark:bg-obsidian-950/75 border-slate-200 dark:border-white/[0.1] hover:border-violet-400 dark:hover:border-violet-400/50"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-display text-lg font-bold text-slate-950 dark:text-white">
                       {yr.year}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                        isSelectedYear
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${isSelectedYear
                           ? "keep-white bg-violet-600 text-white"
                           : yr.requests > 0
                             ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30"
                             : "bg-slate-100 dark:bg-white/[0.06] text-slate-500"
-                      }`}
+                        }`}
                     >
                       {isSelectedYear ? "ACTIVE YEAR" : `${yr.requests.toLocaleString()} req`}
                     </span>
@@ -792,6 +789,11 @@ export function MetricsScopeFilterBar({
                       {yr.activeModelsCount} model{yr.activeModelsCount === 1 ? "" : "s"}
                     </span>
                   </div>
+                  <p className="text-[9.5px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                    {yr.lastActivityAt
+                      ? `Latest: ${formatCompactDateTimeStamp(yr.lastActivityAt)}`
+                      : `No activity in ${yr.year}`}
+                  </p>
                 </button>
               );
             })}

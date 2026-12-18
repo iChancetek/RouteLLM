@@ -4,8 +4,10 @@ import {
   DocumentedRate,
   enrichUsageWithTraces,
   estimateDocumentedCostUsd,
+  formatCompactDateTimeStamp,
   formatUsdCost,
   getDocumentedModelRates,
+  getTelemetryTimeSpan,
   resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
@@ -116,6 +118,7 @@ export interface LoadBalancerEndpointMetric {
   discoveredModelsCount: number;
   activeModels: string[];
   activeModelStats: EndpointActiveModelStat[];
+  lastActivityAt: string | null;
   lastError?: string | null;
   color: string;
 }
@@ -263,6 +266,7 @@ export interface RoutingModeComparisonRow {
   topModels: Array<{ modelKey: string; modelId: string; requests: number }>;
   whenChosen: string;
   reasonSummary: string;
+  lastActivityAt: string | null;
   color: string;
   gradientTo: string;
   depthColor: string;
@@ -284,6 +288,8 @@ export interface LiveRoutingSavingsSummary {
 
 export interface GatewayOperationsSnapshot {
   totalRequests: number;
+  firstActivityAt: string | null;
+  lastActivityAt: string | null;
   loadBalancer: {
     algorithm: string;
     enabled: boolean;
@@ -581,6 +587,7 @@ export function computeGatewayOperationsSnapshot(
       tokens: number;
       costSum: number;
       costCount: number;
+      lastActivityAt: string | null;
       models: Set<string>;
       modelCounts: Map<
         string,
@@ -724,6 +731,7 @@ export function computeGatewayOperationsSnapshot(
       tokens: 0,
       costSum: 0,
       costCount: 0,
+      lastActivityAt: null,
       models: new Set<string>(),
       modelCounts: new Map(),
     };
@@ -738,6 +746,9 @@ export function computeGatewayOperationsSnapshot(
     if (cost != null && Number.isFinite(cost)) {
       bucket.costSum += cost;
       bucket.costCount += 1;
+    }
+    if (!bucket.lastActivityAt || Date.parse(u.createdAt) > Date.parse(bucket.lastActivityAt)) {
+      bucket.lastActivityAt = u.createdAt;
     }
     bucket.models.add(modelId);
     const mc = bucket.modelCounts.get(modelId) ?? {
@@ -826,6 +837,7 @@ export function computeGatewayOperationsSnapshot(
             avgLatencyMs: mc.latCount > 0 ? Math.round(mc.latSum / mc.latCount) : null,
             lastUsedAt: mc.lastUsedAt,
           })),
+        lastActivityAt: st?.lastActivityAt ?? p.lastHealthCheckAt ?? p.updatedAt ?? null,
         lastError: p.lastError,
         color: getVibrantGatewayColor(idx).hex,
       };
@@ -1120,6 +1132,7 @@ export function computeGatewayOperationsSnapshot(
     tpsCount: number;
     candSum: number;
     candCount: number;
+    lastActivityAt: string | null;
     modelCounts: Map<string, { modelKey: string; modelId: string; requests: number }>;
   };
 
@@ -1148,6 +1161,7 @@ export function computeGatewayOperationsSnapshot(
         tpsCount: 0,
         candSum: 0,
         candCount: 0,
+        lastActivityAt: null,
         modelCounts: new Map(),
       };
       modeBuckets.set(key, b);
@@ -1401,6 +1415,9 @@ export function computeGatewayOperationsSnapshot(
     };
     existingMod.requests += 1;
     mb.modelCounts.set(selectedModelKey, existingMod);
+    if (!mb.lastActivityAt || Date.parse(u.createdAt) > Date.parse(mb.lastActivityAt)) {
+      mb.lastActivityAt = u.createdAt;
+    }
 
     // Build detailed event objects for the 15 most recent live requests
     if (i < 15) {
@@ -1690,6 +1707,7 @@ export function computeGatewayOperationsSnapshot(
         : [],
       whenChosen: meta.whenChosen,
       reasonSummary: meta.reasonSummary,
+      lastActivityAt: b?.lastActivityAt ?? null,
       color: pal.hex,
       gradientTo: pal.to,
       depthColor: pal.depth,
@@ -1714,8 +1732,12 @@ export function computeGatewayOperationsSnapshot(
     modeBreakdown,
   };
 
+  const opsSpan = getTelemetryTimeSpan(orderedReconciled);
+
   return {
     totalRequests: reconciled.length,
+    firstActivityAt: opsSpan.firstAt,
+    lastActivityAt: opsSpan.lastAt,
     loadBalancer: {
       algorithm: lbEnabled ? "Health-Aware Round-Robin (Weighted Priority)" : "Strict Priority Order",
       enabled: lbEnabled,
@@ -2168,7 +2190,7 @@ export function buildGatewaySubsystemDeepDive(
       items: snapshot.recentActions.map((a) => ({
         id: `rt-act-${a.requestId}`,
         title: `${a.modelKey} (${a.sourceLabel})`,
-        subtitle: `${a.routingBadge} · ${a.analysisBadge} · LB: ${a.loadBalancerTarget}`,
+        subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · ${a.routingBadge} · ${a.analysisBadge} · LB: ${a.loadBalancerTarget}`,
         badge: a.status,
         badgeTone: a.status === "succeeded" ? "emerald" : "rose",
         metric: `${Math.round(a.latencyMs)} ms`,
@@ -2249,7 +2271,7 @@ export function buildGatewaySubsystemDeepDive(
       items: snapshot.recentActions.map((a) => ({
         id: `pt-act-${a.requestId}`,
         title: `${a.endpoint} → ${a.modelKey}`,
-        subtitle: `${a.stream ? "SSE Stream" : "Sync JSON"}${a.protocolNote ? ` · ${a.protocolNote}` : ""} · ${a.sourceLabel}`,
+        subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · ${a.stream ? "SSE Stream" : "Sync JSON"}${a.protocolNote ? ` · ${a.protocolNote}` : ""} · ${a.sourceLabel}`,
         badge: a.status,
         badgeTone: a.status === "succeeded" ? "emerald" : "rose",
         metric: `${a.totalTokens} tok`,
@@ -2349,7 +2371,7 @@ export function buildGatewaySubsystemDeepDive(
       items: snapshot.recentActions.map((a) => ({
         id: `gr-act-${a.requestId}`,
         title: `${a.sourceLabel} · ${a.modelKey}`,
-        subtitle: `Auth: ${a.authBadge} · Cost: ${formatUsdCost(a.costUsd)} · ${a.endpoint}`,
+        subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · Auth: ${a.authBadge} · Cost: ${formatUsdCost(a.costUsd)} · ${a.endpoint}`,
         badge: a.status,
         badgeTone: a.status === "succeeded" ? "emerald" : "rose",
         metric: `${Math.round(a.latencyMs)} ms`,
@@ -2502,7 +2524,7 @@ export function buildGatewaySubsystemDeepDive(
     items: snapshot.recentActions.map((a) => ({
       id: `sc-act-${a.requestId}`,
       title: `${a.modelKey} (${a.sourceLabel})`,
-      subtitle: `${a.totalTokens} tok · Est. ${formatUsdCost(a.costUsd)} · ${a.endpoint}`,
+      subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · ${a.totalTokens} tok · Est. ${formatUsdCost(a.costUsd)} · ${a.endpoint}`,
       badge: a.status,
       badgeTone: a.status === "succeeded" ? "emerald" : "rose",
       metric: `${Math.round(a.latencyMs)} ms`,
@@ -2599,7 +2621,7 @@ export function buildLoadBalancerEndpointDeepDive(
     ...endpointActions.slice(0, 10).map((a) => ({
       id: `ep-act-${a.requestId}`,
       title: `${a.modelKey} (${a.sourceLabel})`,
-      subtitle: `${a.endpoint}${a.stream ? " (SSE)" : ""} · ${a.routingBadge} · ${a.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(a.costUsd)}`,
+      subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · ${a.endpoint}${a.stream ? " (SSE)" : ""} · ${a.routingBadge} · ${a.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(a.costUsd)}`,
       badge: a.status,
       badgeTone: (a.status === "succeeded" ? "emerald" : "rose") as "emerald" | "rose",
       metric: `${Math.round(a.latencyMs)} ms`,
@@ -2716,7 +2738,7 @@ export function buildGatewayActiveModelDeepDive(
   const actionItems: DeepDiveItem[] = modelActions.slice(0, 10).map((a) => ({
     id: `mod-act-${a.requestId}`,
     title: `${a.sourceLabel} → ${a.modelKey}`,
-    subtitle: `${a.endpoint}${a.stream ? " (SSE)" : ""} · ${a.routingBadge} · LB: ${a.loadBalancerTarget} · ${a.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(a.costUsd)}`,
+    subtitle: `${formatCompactDateTimeStamp(a.createdAt)} · ${a.endpoint}${a.stream ? " (SSE)" : ""} · ${a.routingBadge} · LB: ${a.loadBalancerTarget} · ${a.totalTokens.toLocaleString()} tok · Est. ${formatUsdCost(a.costUsd)}`,
     badge: a.status,
     badgeTone: a.status === "succeeded" ? "emerald" : "rose",
     metric: `${Math.round(a.latencyMs)} ms`,
@@ -2754,7 +2776,7 @@ export function buildGatewayActiveModelDeepDive(
   return {
     eyebrow: `Real-Time Load-Balanced Model · ${model.servingProvider.toUpperCase()}`,
     title: `${model.modelKey}`,
-    subtitle: `Serving ${model.loadSharePct}% of gateway traffic (${model.requests} req) via ${model.gatewayEndpoints.join(", ")} · Apps: ${model.sourceApps.map((a) => `${a.name} (${a.requests})`).join(", ")}`,
+    subtitle: `Last used ${formatCompactDateTimeStamp(model.lastUsedAt)} · Serving ${model.loadSharePct}% of gateway traffic (${model.requests} req) via ${model.gatewayEndpoints.join(", ")} · Apps: ${model.sourceApps.map((a) => `${a.name} (${a.requests})`).join(", ")}`,
     accentColor: model.color,
     kpis: [
       {
@@ -3004,7 +3026,7 @@ export function buildRoutingSelectionDeepDive(
   return {
     eyebrow: `Real-Time Selection & Savings · ${event.sourceLabel}`,
     title: `${event.requestedModel} → ${event.selectedModelKey}`,
-    subtitle: `${event.baselineLabel} · Load Balancer: ${event.loadBalancerTarget} · ${event.endpoint}${
+    subtitle: `${formatCompactDateTimeStamp(event.createdAt)} · ${event.baselineLabel} · Load Balancer: ${event.loadBalancerTarget} · ${event.endpoint}${
       event.stream ? " (SSE)" : ""
     }`,
     accentColor: event.savedUsd != null && event.savedUsd > 0 ? "#10b981" : "#2563eb",
@@ -3179,7 +3201,7 @@ export function buildRoutingModeDeepDive(
         ? matchingDecisions.map((d) => ({
             id: `mode-dec-${d.requestId}`,
             title: `${d.sourceLabel}: ${d.requestedModel} → ${d.selectedModelKey}`,
-            subtitle: `${d.modelReason}`,
+            subtitle: `${formatCompactDateTimeStamp(d.createdAt)} · ${d.modelReason}`,
             badge:
               d.savingsPct != null && d.savingsPct > 0 ? `-${d.savingsPct}%` : d.status,
             badgeTone: (d.savingsPct != null && d.savingsPct > 0

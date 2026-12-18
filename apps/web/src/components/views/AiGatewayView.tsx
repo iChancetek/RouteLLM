@@ -57,6 +57,7 @@ import {
   enrichUsageWithTraces,
   filterByTimeInterval,
   filterRecordsByAppScope,
+  formatCompactDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
   getProviderPalette,
@@ -213,10 +214,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   useEffect(() => {
     if (feedPaused || !activeTenantId) return;
 
-    const markTick = () =>
-      setLastLiveTick(
-        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      );
+    const markTick = () => setLastLiveTick(formatCompactDateTimeStamp(new Date()));
 
     const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
       usageLimit: 1000,
@@ -1035,6 +1033,13 @@ const res = await client.chatCompletions({
                 {card.value}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{card.sub}</p>
+              <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                {analytics.lastActivityAt
+                  ? `Updated: ${formatCompactDateTimeStamp(analytics.lastActivityAt)}`
+                  : lastLiveTick
+                    ? `Synced: ${lastLiveTick}`
+                    : "Awaiting activity"}
+              </p>
             </button>
           );
         })}
@@ -1616,11 +1621,7 @@ const res = await client.chatCompletions({
                       }`}
                     >
                       <td className="pr-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {new Date(row.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })}
+                        {formatCompactDateTimeStamp(row.createdAt)}
                       </td>
                       <td className="pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
                         {row.id.slice(0, 14)}
