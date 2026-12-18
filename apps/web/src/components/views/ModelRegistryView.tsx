@@ -1,14 +1,28 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Activity, CheckCircle2, Cpu, Layers, Plus, RefreshCw } from "lucide-react";
+import {
+  Activity,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  GitBranch,
+  Layers,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
 import {
   computeTrafficShareAnalytics,
   formatUsdCost,
-  getDocumentedModelRates,
 } from "@/lib/live-telemetry";
+import {
+  formatContextWindow,
+  groupModelsByCanonicalAlias,
+  normalizeClientModelEntry,
+} from "@/lib/model-catalog";
 import {
   ModelFamily,
   ModelRegistryEntry,
@@ -42,6 +56,8 @@ export function ModelRegistryView() {
   const [familyFilter, setFamilyFilter] = useState<ModelFamily | "">("");
   const [providerFilter, setProviderFilter] = useState<ServingProvider | "">("");
   const [search, setSearch] = useState("");
+  const [groupSnapshots, setGroupSnapshots] = useState(true);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [manualConnId, setManualConnId] = useState("");
   const [manualModelId, setManualModelId] = useState("");
   const [manualContext, setManualContext] = useState("");
@@ -128,10 +144,20 @@ export function ModelRegistryView() {
     [analytics.models]
   );
 
-  const configuredModels = useMemo(() => models.filter((m) => m.enabled), [models]);
+  const normalizedModels = useMemo(
+    () => models.map((m) => normalizeClientModelEntry(m)),
+    [models]
+  );
+  const configuredModels = useMemo(
+    () => normalizedModels.filter((m) => m.enabled),
+    [normalizedModels]
+  );
   const activeModels = useMemo(
-    () => models.filter((m) => analytics.activeModelKeys.has(`${m.servingProvider}/${m.modelId}`)),
-    [models, analytics.activeModelKeys]
+    () =>
+      normalizedModels.filter((m) =>
+        analytics.activeModelKeys.has(`${m.servingProvider}/${m.modelId}`)
+      ),
+    [normalizedModels, analytics.activeModelKeys]
   );
 
   const tierList =
@@ -139,7 +165,7 @@ export function ModelRegistryView() {
       ? activeModels
       : tier === "configured"
         ? configuredModels
-        : models;
+        : normalizedModels;
 
   const visible = tierList.filter((m) => {
     const q = search.trim().toLowerCase();
@@ -151,6 +177,8 @@ export function ModelRegistryView() {
       m.modelFamily.toLowerCase().includes(q)
     );
   });
+
+  const visibleGroups = useMemo(() => groupModelsByCanonicalAlias(visible), [visible]);
 
   return (
     <div className="space-y-6">
@@ -416,12 +444,30 @@ export function ModelRegistryView() {
 
           {/* Configured / Available Registry List */}
           <div className="future-glass p-5 sm:p-6 rounded-2xl space-y-3">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-              <h2 className="font-display font-semibold text-slate-950 dark:text-white">
-                {tier === "configured" ? "Configured Models for Routing" : "All Discovered Provider Models"}{" "}
-                ({visible.length})
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cpu className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <h2 className="font-display font-semibold text-slate-950 dark:text-white">
+                  {tier === "configured" ? "Configured Models for Routing" : "All Discovered Provider Models"}{" "}
+                  ({groupSnapshots ? visibleGroups.length : visible.length}
+                  {groupSnapshots && visible.length > visibleGroups.length
+                    ? ` canonical · ${visible.length} total`
+                    : ""}
+                  )
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupSnapshots((g) => !g)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                  groupSnapshots
+                    ? "bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-400/35 text-blue-700 dark:text-blue-300"
+                    : "bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/[0.1] text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <GitBranch className="w-3.5 h-3.5" />
+                {groupSnapshots ? "Snapshots Grouped" : "Show All Snapshots"}
+              </button>
             </div>
 
             {visible.length === 0 ? (
@@ -431,59 +477,104 @@ export function ModelRegistryView() {
               </p>
             ) : (
               <div className="divide-y divide-slate-200/80 dark:divide-white/[0.07]">
-                {visible.map((m) => {
+                {(groupSnapshots
+                  ? visibleGroups.map((g) => ({ primary: g.primary, snapshots: g.snapshots, key: g.groupKey }))
+                  : visible.map((m) => ({ primary: m, snapshots: [] as ModelRegistryEntry[], key: m.entryId }))
+                ).map(({ primary: m, snapshots, key }) => {
                   const liveStat = statsByKey.get(`${m.servingProvider}/${m.modelId}`);
+                  const isExpanded = Boolean(expandedGroups[key]);
                   return (
-                    <div
-                      key={m.entryId}
-                      className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-mono font-semibold text-slate-950 dark:text-white">
-                            {m.modelId}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-400/30 text-xs font-mono uppercase">
-                            {m.servingProvider}
-                          </span>
-                          {liveStat && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 text-xs font-mono font-semibold">
-                              Active · {liveStat.requests} req
+                    <div key={key} className="py-3.5 space-y-2.5">
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-mono font-semibold text-slate-950 dark:text-white">
+                              {m.modelId}
                             </span>
-                          )}
+                            <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-400/30 text-xs font-mono uppercase">
+                              {m.servingProvider}
+                            </span>
+                            {liveStat && (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 text-xs font-mono font-semibold">
+                                Active · {liveStat.requests} req
+                              </span>
+                            )}
+                            {snapshots.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 text-xs font-medium hover:text-blue-600 dark:hover:text-blue-300 transition"
+                              >
+                                <GitBranch className="w-3 h-3" />
+                                {snapshots.length} snapshot{snapshots.length === 1 ? "" : "s"}
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3 h-3" />
+                                ) : (
+                                  <ChevronRight className="w-3 h-3" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Modalities: {m.modalities.join(", ")} · Context:{" "}
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {formatContextWindow(m.contextWindow)}
+                            </span>{" "}
+                            · Pricing:{" "}
+                            {m.inputPricePerMillionUsd != null
+                              ? `$${m.inputPricePerMillionUsd}/1M in · $${m.outputPricePerMillionUsd ?? 0}/1M out`
+                              : "Unverified"}
+                          </p>
                         </div>
-                        {(() => {
-                          const docRate =
-                            m.inputPricePerMillionUsd == null
-                              ? getDocumentedModelRates(m.servingProvider, m.modelId)
-                              : null;
-                          const inRate = m.inputPricePerMillionUsd ?? docRate?.inputPerMillionUsd ?? null;
-                          const outRate = m.outputPricePerMillionUsd ?? docRate?.outputPerMillionUsd ?? null;
-                          return (
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              Modalities: {m.modalities.join(", ")} · Context:{" "}
-                              {m.contextWindow ? m.contextWindow.toLocaleString() : "Unknown"} ·
-                              Pricing:{" "}
-                              {inRate != null
-                                ? `$${inRate}/1M in · $${outRate ?? "?"}/1M out`
-                                : "Unverified"}
-                            </p>
-                          );
-                        })()}
+
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => void toggleEnabled(m)}
+                            className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold self-start lg:self-auto ${
+                              m.enabled
+                                ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
+                                : "bg-slate-100 dark:bg-white/[0.06] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
+                            }`}
+                          >
+                            {m.enabled ? "Enabled for Routing" : "Disabled"}
+                          </button>
+                        )}
                       </div>
 
-                      {canWrite && (
-                        <button
-                          type="button"
-                          onClick={() => void toggleEnabled(m)}
-                          className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold self-start lg:self-auto ${
-                            m.enabled
-                              ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
-                              : "bg-slate-100 dark:bg-white/[0.06] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
-                          }`}
-                        >
-                          {m.enabled ? "Enabled for Routing" : "Disabled"}
-                        </button>
+                      {isExpanded && snapshots.length > 0 && (
+                        <div className="pl-4 ml-2 border-l-2 border-slate-200 dark:border-white/[0.08] space-y-2">
+                          {snapshots.map((snap) => (
+                            <div
+                              key={snap.entryId}
+                              className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 font-mono">
+                                <span className="text-slate-800 dark:text-slate-200 font-medium">
+                                  {snap.modelId}
+                                </span>
+                                <span className="text-slate-400">
+                                  Ctx: {formatContextWindow(snap.contextWindow)}
+                                </span>
+                              </div>
+                              {canWrite && (
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleEnabled(snap)}
+                                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                                    snap.enabled
+                                      ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-400/35 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-slate-100 dark:bg-white/[0.06] border-slate-300 dark:border-white/[0.1] text-slate-600 dark:text-slate-400"
+                                  }`}
+                                >
+                                  {snap.enabled ? "Enabled" : "Disabled"}
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   );

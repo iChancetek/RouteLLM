@@ -94,11 +94,9 @@ from app.domain.routing import (
     RoutingPolicyRecord,
     RoutingPolicyUpdateRequest,
 )
+from app.providers.model_metadata import enrich_model_registry_entry
 from app.providers.presets import infer_model_family
-from app.providers.pricing import (
-    estimate_cost_from_token_counts,
-    lookup_documented_pricing,
-)
+from app.providers.pricing import estimate_cost_from_token_counts
 from app.rag.embeddings import cosine_similarity
 from app.rag.processor import extract_prompt_variables
 from app.repositories.base import RouteLLMRepository
@@ -866,6 +864,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
                 discoveredAt=now,
                 updatedAt=now,
             )
+            entry = enrich_model_registry_entry(entry)
             bucket[eid] = entry
             entries.append(entry)
 
@@ -890,20 +889,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         return entries
 
     def _enrich_model_pricing(self, entry: ModelRegistryEntry) -> ModelRegistryEntry:
-        if (
-            entry.input_price_per_million_usd is None
-            and entry.output_price_per_million_usd is None
-        ):
-            rate = lookup_documented_pricing(entry.serving_provider, entry.model_id)
-            if rate is not None:
-                return entry.model_copy(
-                    update={
-                        "input_price_per_million_usd": rate.input_per_million_usd,
-                        "output_price_per_million_usd": rate.output_per_million_usd,
-                        "pricing_provenance": MetadataProvenance.PROVIDER_DOCUMENTED,
-                    }
-                )
-        return entry
+        return enrich_model_registry_entry(entry)
 
     def list_models(
         self,

@@ -26,6 +26,7 @@ from app.domain.providers import (
     ProviderHealthStatus,
 )
 from app.providers.base import BaseProviderAdapter, classify_http_error
+from app.providers.model_metadata import normalize_model_capabilities
 from app.providers.presets import infer_model_family
 from app.providers.self_hosted import build_self_hosted_engine_extensions
 
@@ -299,25 +300,26 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
             if not model_id:
                 continue
 
-            lower = model_id.lower()
-            non_chat_modality = classify_non_chat_model_modality(model_id)
-            is_embed = non_chat_modality == "embedding" or item.get("type") == "embedding"
-            if is_embed:
-                modalities = ["embedding"]
-            elif non_chat_modality is not None:
-                modalities = [non_chat_modality]
-            else:
-                modalities = ["text"]
-                if any(tok in lower for tok in ("vision", "-vl", "4o", "gpt-4.1", "gpt-5", "gpt-6", "pixtral", "llava")):
-                    if "image" not in modalities:
-                        modalities.append("image")
-
-            # Use ONLY context_length/max_model_len explicitly returned by the endpoint
-            ctx_window = (
+            # Raw adapter preserves endpoint-returned context_window/pricing verbatim
+            # (never fabricated); repository enrichment attaches documented metadata at sync/read time.
+            raw_ctx = (
                 item.get("context_length")
                 or item.get("context_window")
                 or item.get("max_model_len")
             )
+            explicit_ctx = int(raw_ctx) if isinstance(raw_ctx, (int, float)) else None
+            explicit_max_out = (
+                int(item["max_output_tokens"])
+                if isinstance(item.get("max_output_tokens"), (int, float))
+                else None
+            )
+            norm_caps = normalize_model_capabilities(
+                model_id,
+                explicit_context_window=explicit_ctx,
+                explicit_max_output_tokens=explicit_max_out,
+                item_type=str(item.get("type") or "") or None,
+            )
+
             pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
             in_price = pricing.get("input") if isinstance(pricing.get("input"), (int, float)) else None
             out_price = pricing.get("output") if isinstance(pricing.get("output"), (int, float)) else None
@@ -327,37 +329,17 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                     model_id=model_id,
                     display_name=str(item.get("display_name") or item.get("name") or model_id),
                     model_family=infer_model_family(model_id, connection.serving_provider),
-                    modalities=modalities,
-                    context_window=int(ctx_window) if isinstance(ctx_window, (int, float)) else None,
-                    max_output_tokens=(
-                        int(item["max_output_tokens"])
-                        if isinstance(item.get("max_output_tokens"), (int, float))
-                        else None
-                    ),
-                    supports_streaming=(not is_embed and non_chat_modality is None),
-                    supports_embeddings=is_embed,
-                    supports_vision="image" in modalities,
-                    supports_reasoning=(
-                        non_chat_modality is None
-                        and (
-                            lower.startswith(("o1", "o3", "o4"))
-                            or "reasoner" in lower
-                            or "thinking" in lower
-                            or "-r1" in lower
-                            or (
-                                lower.startswith(("gpt-5", "gpt-6"))
-                                and not any(tok in lower for tok in ("nano", "mini"))
-                            )
-                        )
-                    ),
-                    supports_tools=(
-                        non_chat_modality is None
-                        and not is_embed
-                        and any(
-                            tok in lower
-                            for tok in ("gpt-4", "gpt-5", "gpt-6", "o3", "o4", "claude", "gemini", "deepseek", "llama-3")
-                        )
-                    ),
+                    modalities=norm_caps.modalities,
+                    context_window=explicit_ctx,
+                    max_output_tokens=explicit_max_out,
+                    supports_streaming=norm_caps.supports_streaming,
+                    supports_tools=norm_caps.supports_tools,
+                    supports_structured_outputs=norm_caps.supports_structured_outputs,
+                    supports_vision=norm_caps.supports_vision,
+                    supports_audio=norm_caps.supports_audio,
+                    supports_video=norm_caps.supports_video,
+                    supports_reasoning=norm_caps.supports_reasoning,
+                    supports_embeddings=norm_caps.supports_embeddings,
                     input_price_per_million_usd=float(in_price) if in_price is not None else None,
                     output_price_per_million_usd=float(out_price) if out_price is not None else None,
                     metadata_provenance=MetadataProvenance.DISCOVERED_LIVE,

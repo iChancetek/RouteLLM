@@ -174,7 +174,11 @@ def evaluate_policy_eligibility(
 
         # 5. Hard capability enforcement (modalities, tools, structured outputs, context window)
         if "image" in requirements.required_modalities:
-            if not (model.supports_vision is True or "image" in model.modalities):
+            if not (
+                model.supports_vision is True
+                or "image" in model.modalities
+                or "vision" in model.modalities
+            ):
                 reasons.append("missing_vision_capability")
         if "audio" in requirements.required_modalities:
             if not (model.supports_audio is True or "audio" in model.modalities):
@@ -198,6 +202,12 @@ def evaluate_policy_eligibility(
                 and any(
                     m in model.modalities
                     for m in (
+                        "audio",
+                        "tts",
+                        "stt",
+                        "realtime",
+                        "image",
+                        "video",
                         "audio_tts",
                         "audio_stt",
                         "audio_realtime",

@@ -31,6 +31,7 @@ from app.domain.routing import (
     ScoringWeights,
     TaskCategory,
 )
+from app.providers.model_metadata import canonicalize_snapshot_model_id
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 from app.routing.intelligence import (
     PROFILE_WEIGHTS,
@@ -52,6 +53,77 @@ class RoutingPlan:
     decision: RoutingDecisionRecord
     policy: Optional[RoutingPolicyRecord]
     prompt_analysis: PromptAnalysis
+
+
+def _deduplicate_auto_snapshots(
+    pool: List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]],
+    *,
+    principal: GatewayPrincipal,
+    policy: Optional[RoutingPolicyRecord],
+) -> List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]]:
+    """Collapse redundant dated snapshots (e.g. gpt-4o-mini-2024-07-18) into their canonical alias
+    during Auto Mode so the router doesn't score duplicate copies of the same model per connection.
+
+    Preserves:
+      - Multi-connection load balancing (dedupes strictly per `connection_id`).
+      - Any snapshot explicitly pinned in API key or policy allowlists / routing rules.
+      - Newest dated snapshot when no unversioned canonical alias exists on that connection.
+    """
+    explicitly_pinned: set[str] = set()
+    for mid in principal.allowed_models or []:
+        explicitly_pinned.add(mid.strip().lower())
+    if policy is not None and policy.enabled:
+        for mid in policy.allowed_models or []:
+            explicitly_pinned.add(mid.strip().lower())
+        for rule in policy.routing_rules or []:
+            for mid in rule.target_models or []:
+                explicitly_pinned.add(mid.strip().lower())
+
+    groups: Dict[Tuple[str, str], List[Tuple[ProviderConnectionRecord, ModelRegistryEntry, Optional[str]]]] = {}
+    group_order: List[Tuple[str, str]] = []
+    for conn, m in pool:
+        base, snap = canonicalize_snapshot_model_id(m.model_id)
+        key = (conn.connection_id, base.lower())
+        if key not in groups:
+            groups[key] = []
+            group_order.append(key)
+        groups[key].append((conn, m, snap))
+
+    deduped: List[Tuple[ProviderConnectionRecord, ModelRegistryEntry]] = []
+    for key in group_order:
+        entries = groups[key]
+        if len(entries) == 1:
+            deduped.append((entries[0][0], entries[0][1]))
+            continue
+
+        # Always keep any explicitly pinned snapshot
+        pinned_entries = [
+            (c, m)
+            for c, m, _ in entries
+            if m.model_id.lower() in explicitly_pinned
+            or f"{c.serving_provider.value}/{m.model_id}".lower() in explicitly_pinned
+        ]
+        if pinned_entries:
+            deduped.extend(pinned_entries)
+            continue
+
+        # Prefer enabled unversioned canonical alias if available
+        aliases = [(c, m) for c, m, snap in entries if snap is None]
+        enabled_aliases = [(c, m) for c, m in aliases if m.enabled]
+        if enabled_aliases:
+            deduped.append(enabled_aliases[0])
+            continue
+        if aliases:
+            deduped.append(aliases[0])
+            continue
+
+        # Otherwise keep only the newest dated snapshot (preferring enabled ones)
+        enabled_snaps = [(c, m, snap or "") for c, m, snap in entries if m.enabled]
+        target_list = enabled_snaps if enabled_snaps else [(c, m, snap or "") for c, m, snap in entries]
+        target_list.sort(key=lambda t: t[2], reverse=True)
+        deduped.append((target_list[0][0], target_list[0][1]))
+
+    return deduped
 
 
 def _match_first_rule(
@@ -113,6 +185,9 @@ class IntelligentRoutingEngine:
                 if m.model_id != target_id:
                     continue
             pool.append((conn, m))
+
+        if auto_mode and len(pool) > 1:
+            pool = _deduplicate_auto_snapshots(pool, principal=principal, policy=policy)
 
         requirements = extract_request_requirements(
             request,
