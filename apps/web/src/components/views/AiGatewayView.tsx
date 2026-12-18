@@ -40,6 +40,7 @@ import {
   CONSOLE_UNSCOPED_APP_ID,
   TimeIntervalId,
   UNSCOPED_API_KEY_SCOPE_ID,
+  buildProviderConnectionLinks,
   computeTrafficShareAnalytics,
   computeYearlyMetricsBreakdown,
   enrichUsageWithTraces,
@@ -49,11 +50,21 @@ import {
   formatCompactDateTimeStamp,
   formatTimeWindowLabel,
   formatUsdCost,
+  getProviderPalette,
   getTelemetryTimeSpan,
   resolveRecordAppScopeId,
   resolveRecordCostUsd,
 } from "@/lib/live-telemetry";
-import { computeGatewayOperationsSnapshot } from "@/lib/gateway-operations";
+import {
+  buildGatewayActiveModelDeepDive,
+  computeGatewayOperationsSnapshot,
+} from "@/lib/gateway-operations";
+import { buildCoreStageDeepDive } from "@/lib/stage-deep-dive";
+import {
+  NeuralRoutingCanvas,
+  TopologyNodeSelection,
+} from "@/components/NeuralRoutingCanvas";
+import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import { RequestLifecycleDrawer } from "@/components/gateway/RequestLifecycleDrawer";
 import { GatewayAnalyticsPanel } from "@/components/gateway/GatewayAnalyticsPanel";
 import { GatewayTestDrawer } from "@/components/gateway/GatewayTestDrawer";
@@ -130,7 +141,7 @@ function StatusPill({
     status !== "succeeded" &&
     Boolean(
       errorKind &&
-        ["policy_blocked", "auth_error", "budget_exceeded", "rate_limit"].includes(errorKind)
+      ["policy_blocked", "auth_error", "budget_exceeded", "rate_limit"].includes(errorKind)
     );
 
   if (status === "succeeded" && hadRetry) {
@@ -222,6 +233,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [inspectedRequestId, setInspectedRequestId] = useState<string | null>(null);
   const [fetchedTrace, setFetchedTrace] = useState<RequestTraceRecord | null>(null);
+  const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
+  const [activePipelineStage, setActivePipelineStage] = useState<1 | 2 | 3 | 4 | null>(null);
 
   // Live Request Table filters, sorting & pagination
   const [searchQuery, setSearchQuery] = useState("");
@@ -535,23 +548,23 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     const extras = [
       ...(consoleCount > 0
         ? [
-            {
-              id: CONSOLE_UNSCOPED_APP_ID,
-              label: "Console / Playground",
-              sublabel: "Direct Console",
-              count: consoleCount,
-            },
-          ]
+          {
+            id: CONSOLE_UNSCOPED_APP_ID,
+            label: "Console / Playground",
+            sublabel: "Direct Console",
+            count: consoleCount,
+          },
+        ]
         : []),
       ...(unscopedKeyCount > 0
         ? [
-            {
-              id: UNSCOPED_API_KEY_SCOPE_ID,
-              label: "Unassigned API Keys",
-              sublabel: "Virtual Key",
-              count: unscopedKeyCount,
-            },
-          ]
+          {
+            id: UNSCOPED_API_KEY_SCOPE_ID,
+            label: "Unassigned API Keys",
+            sublabel: "Virtual Key",
+            count: unscopedKeyCount,
+          },
+        ]
         : []),
     ];
     return [...registered, ...extras];
@@ -649,7 +662,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       const status = trace?.status ?? usage?.status ?? "succeeded";
       const hadRetry = Boolean(
         (rd?.fallbackEvents?.length ?? 0) > 0 ||
-          rd?.cascadeEvents?.some((c) => c.escalated)
+        rd?.cascadeEvents?.some((c) => c.escalated)
       );
 
       rows.push({
@@ -888,6 +901,157 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     searchQuery.trim() || filterProvider || filterModel || filterStatus
   );
 
+  // Live provider & workload counts for NeuralRoutingCanvas
+  const providerRequestCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const p of analytics.providers) out[p.provider] = p.requests;
+    return out;
+  }, [analytics.providers]);
+
+  const pipelineWorkloadCounts = useMemo(() => {
+    const voiceTtsStt = models.filter((m) => {
+      const id = m.modelId.toLowerCase();
+      return (
+        id.includes("realtime") ||
+        id.includes("audio") ||
+        id.includes("tts") ||
+        id.includes("whisper") ||
+        id.includes("transcribe")
+      );
+    }).length;
+    const apiMcp = models.filter(
+      (m) => m.supportsVision || m.modelId.toLowerCase().includes("embed")
+    ).length;
+    return {
+      appsCopilots: applications.length,
+      agentsPipelines: scopedUsage.filter((u) => Boolean(u.agentId)).length,
+      voiceTtsStt,
+      apiMcp,
+    };
+  }, [applications.length, models, scopedUsage]);
+
+  function handleTopologyNodeSelect(node: TopologyNodeSelection) {
+    if (node.kind === "stage") {
+      setDeepDive(
+        buildCoreStageDeepDive({
+          stageId: node.id,
+          providers,
+          models,
+          usage: scopedUsage,
+          requestTraces: scopedTraces,
+          applications,
+          apiKeys,
+          routingPolicies,
+          onInspectRequestId: (reqId) => {
+            setDeepDive(null);
+            void openRequestLifecycle(reqId);
+          },
+          onNavigate: (section) => {
+            setDeepDive(null);
+            onNavigate?.(section);
+          },
+        })
+      );
+      return;
+    }
+
+    if (node.kind === "provider") {
+      const matchedProviders = providers.filter(
+        (p) => node.id === "all" || p.servingProvider === node.id
+      );
+      const activeForProv = analytics.models.filter(
+        (m) => node.id === "all" || m.provider === node.id
+      );
+      setDeepDive({
+        eyebrow: "Live Routing Pipeline · Provider Hub",
+        title: node.label,
+        subtitle: `${matchedProviders.length} provider endpoint(s) · ${activeForProv.length} active model(s) in ${timeWindowLabel.toLowerCase()}`,
+        accentColor: getProviderPalette(node.id).hex,
+        itemsTitle: "Connected Provider Endpoints & Active Sources",
+        items: matchedProviders.map((p) => {
+          const link = buildProviderConnectionLinks(p, {
+            applications,
+            apiKeys,
+            usage: scopedUsage,
+          });
+          const tags: DeepDiveTag[] = [
+            ...link.livePlatforms.slice(0, 4).map((lp) => ({
+              label: `Live App: ${lp.name} (${lp.requests} req)`,
+              tone: "emerald" as const,
+            })),
+            ...link.authorizedPlatforms.slice(0, 3).map((ap) => ({
+              label: `Connected App: ${ap.name}`,
+              tone: "indigo" as const,
+            })),
+            ...link.activeModels.slice(0, 4).map((m) => ({
+              label: `Active Model: ${m.modelId} (${m.requests})`,
+              tone: "amber" as const,
+            })),
+          ];
+          return {
+            id: p.connectionId,
+            title: `${p.name} (${p.servingProvider})`,
+            subtitle: link.upstreamSummary,
+            badge: p.enabled ? p.healthStatus : "disabled",
+            badgeTone: !p.enabled
+              ? "slate"
+              : p.healthStatus === "healthy"
+                ? "emerald"
+                : p.healthStatus === "unhealthy"
+                  ? "rose"
+                  : "amber",
+            metric:
+              p.lastLatencyMs != null
+                ? `${Math.round(p.lastLatencyMs)} ms · ${link.routedRequestsCount} req`
+                : `${link.routedRequestsCount} req`,
+            detailLines: [
+              `Connected To: ${link.connectionSummary}`,
+              `Connection ID: ${p.connectionId}`,
+            ],
+            tags:
+              tags.length > 0
+                ? tags
+                : [
+                  {
+                    label: link.isServing
+                      ? "Ready for live traffic"
+                      : "Bypassed (unhealthy)",
+                    tone: link.isServing ? "slate" : "rose",
+                  },
+                ],
+            errorNote: link.errorSummary ? `Last Error: ${link.errorSummary}` : null,
+          };
+        }),
+        actionLabel: "Manage Providers",
+        actionSection: "providers",
+      });
+      return;
+    }
+
+    // Ingress workload channel inspection
+    setDeepDive({
+      eyebrow: "Live Routing Pipeline · Ingress Channel",
+      title: node.label,
+      subtitle: `${allRequestRows.length.toLocaleString()} routed request(s) across ${applications.length} registered platform(s) in ${timeWindowLabel.toLowerCase()}`,
+      accentColor: "#2563eb",
+      itemsTitle: "Recent Routed Requests (Click to Inspect 8-Stage Lifecycle)",
+      items: allRequestRows.slice(0, 12).map((r) => ({
+        id: r.id,
+        title: `${r.provider}/${r.model}`,
+        subtitle: `${r.platformLabel} · ${r.totalTokens.toLocaleString()} tok · ${formatUsdCost(r.costUsd)} · ${formatCompactDateTimeStamp(r.createdAt)}`,
+        badge: r.status,
+        badgeTone: r.status === "succeeded" ? "emerald" : "rose",
+        metric: `${Math.round(r.latencyMs)} ms`,
+        onClick: () => {
+          setDeepDive(null);
+          void openRequestLifecycle(r.id);
+        },
+      })),
+      actionLabel: "Manage Applications",
+      actionSection: "applications",
+    });
+  }
+
   // Live invocation handler (unchanged contract, hosted in Test Gateway drawer)
   async function handleInvoke(e: React.FormEvent) {
     e.preventDefault();
@@ -899,6 +1063,13 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     setReasoningText("");
     setMetaSummary(null);
     setLastExecutedRequestId(null);
+    setActivePipelineStage(1);
+
+    const stageTimers = [
+      window.setTimeout(() => setActivePipelineStage(2), 180),
+      window.setTimeout(() => setActivePipelineStage(3), 380),
+      window.setTimeout(() => setActivePipelineStage(4), 620),
+    ];
 
     try {
       const token = await getIdToken();
@@ -972,7 +1143,9 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     } catch (err) {
       setInvokeError(err instanceof Error ? err.message : "Gateway invocation failed.");
     } finally {
+      stageTimers.forEach((t) => window.clearTimeout(t));
       setRunning(false);
+      window.setTimeout(() => setActivePipelineStage(null), 900);
     }
   }
 
@@ -1195,11 +1368,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                       <tr
                         key={row.id}
                         onClick={() => void openRequestLifecycle(row.id)}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected
+                        className={`cursor-pointer transition-colors ${isSelected
                             ? "bg-blue-50/70 dark:bg-blue-500/12"
                             : "hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
-                        }`}
+                          }`}
                       >
                         <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
                           {formatCompactDateTimeStamp(row.createdAt)}
@@ -1221,11 +1393,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                               {row.model}
                             </span>
                             <span
-                              className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
-                                row.mode === "auto"
+                              className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${row.mode === "auto"
                                   ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
                                   : "bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-400"
-                              }`}
+                                }`}
                             >
                               {row.mode === "auto" ? "Auto" : "Direct"}
                             </span>
@@ -1333,15 +1504,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               {/* Operational Status */}
               <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
                 <span
-                  className={`w-2 h-2 rounded-full ${
-                    operationalStatus.tone === "emerald"
+                  className={`w-2 h-2 rounded-full ${operationalStatus.tone === "emerald"
                       ? "bg-emerald-500"
                       : operationalStatus.tone === "amber"
                         ? "bg-amber-500"
                         : operationalStatus.tone === "red"
                           ? "bg-red-500"
                           : "bg-slate-400"
-                  }`}
+                    }`}
                 />
                 {operationalStatus.label}
               </span>
@@ -1351,13 +1521,12 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               {/* Real-time Connection Status */}
               <span className="inline-flex items-center gap-1.5">
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    feedPaused
+                  className={`w-1.5 h-1.5 rounded-full ${feedPaused
                       ? "bg-amber-500"
                       : realtimeMode === "live_push"
                         ? "bg-blue-500"
                         : "bg-slate-400"
-                  }`}
+                    }`}
                 />
                 {feedPaused
                   ? "Stream Paused"
@@ -1479,11 +1648,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                       setPage(1);
                       setAppDropdownOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
-                      selectedAppIds === null
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${selectedAppIds === null
                         ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium"
                         : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
-                    }`}
+                      }`}
                   >
                     <span>All Applications (Combined)</span>
                     <span className="tabular-nums text-slate-500 dark:text-slate-400">
@@ -1498,19 +1666,17 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                         key={opt.id}
                         type="button"
                         onClick={() => toggleAppSelection(opt.id)}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
-                          checked
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${checked
                             ? "bg-blue-50/70 dark:bg-blue-500/12 text-slate-900 dark:text-white"
                             : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span
-                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                              checked
+                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${checked
                                 ? "bg-blue-600 border-blue-600 text-white"
                                 : "border-slate-300 dark:border-white/[0.2]"
-                            }`}
+                              }`}
                           >
                             {checked && <Check className="w-3 h-3" />}
                           </span>
@@ -1543,11 +1709,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                     setTimeInterval(opt.id);
                     setPage(1);
                   }}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                    timeInterval === opt.id
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${timeInterval === opt.id
                       ? "bg-white dark:bg-white/[0.1] text-slate-950 dark:text-white shadow-xs"
                       : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                  }`}
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -1601,20 +1766,18 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-2 ${
-                  active
+                className={`pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-2 ${active
                     ? "border-blue-600 text-slate-950 dark:text-white dark:border-blue-400"
                     : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-                }`}
+                  }`}
               >
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
                   <span
-                    className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
-                      active
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${active
                         ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
                         : "bg-slate-100 dark:bg-white/[0.06] text-slate-500 dark:text-slate-400"
-                    }`}
+                      }`}
                   >
                     {tab.count.toLocaleString()}
                   </span>
@@ -1706,15 +1869,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               {analytics.succeededRequests.toLocaleString()}
             </div>
             <span
-              className={`text-xs font-medium tabular-nums truncate ${
-                successRatePct == null
+              className={`text-xs font-medium tabular-nums truncate ${successRatePct == null
                   ? "text-slate-400"
                   : successRatePct >= 95
                     ? "text-emerald-600 dark:text-emerald-400"
                     : successRatePct >= 80
                       ? "text-amber-600 dark:text-amber-400"
                       : "text-red-600 dark:text-red-400"
-              }`}
+                }`}
             >
               {successRatePct != null ? `${successRatePct.toFixed(1)}% success rate` : "No completed calls"}
             </span>
@@ -1742,7 +1904,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             </div>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
               {gatewayOps.loadBalancer.p50LatencyMs != null &&
-              gatewayOps.loadBalancer.p95LatencyMs != null
+                gatewayOps.loadBalancer.p95LatencyMs != null
                 ? `P50 ${gatewayOps.loadBalancer.p50LatencyMs} · P95 ${gatewayOps.loadBalancer.p95LatencyMs} ms`
                 : "End-to-end response"}
             </span>
@@ -1778,7 +1940,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             </div>
             <span className="text-xs tabular-nums truncate">
               {gatewayOps.routingSavings.cumulativeSavingsPct != null &&
-              gatewayOps.routingSavings.cumulativeSavedUsd > 0 ? (
+                gatewayOps.routingSavings.cumulativeSavedUsd > 0 ? (
                 <span className="font-medium text-emerald-600 dark:text-emerald-400">
                   Auto saved {gatewayOps.routingSavings.cumulativeSavingsPct.toFixed(1)}%
                 </span>
@@ -1816,6 +1978,41 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
          ================================================================ */}
       {activeTab === "overview" && (
         <div className="space-y-6">
+          {/* Interactive 3D Live Routing Pipeline · AUTO MODE */}
+          <NeuralRoutingCanvas
+            activeMode={routingMode}
+            activeProvidersCount={
+              analytics.providers.length || providers.filter((p) => p.enabled).length
+            }
+            activeModelsCount={analytics.models.length}
+            availableModelsCount={models.length}
+            connectedProviders={providers}
+            providerRequestCounts={providerRequestCounts}
+            workloadCounts={pipelineWorkloadCounts}
+            activePipelineStage={activePipelineStage}
+            liveStreaming={!feedPaused}
+            latestDecision={gatewayOps.routingSavings.latestDecision}
+            activeModels={gatewayOps.activeModels}
+            cumulativeSavedUsd={gatewayOps.routingSavings.cumulativeSavedUsd}
+            cumulativeSavingsPct={gatewayOps.routingSavings.cumulativeSavingsPct}
+            onInspectLatestDecision={(event) => void openRequestLifecycle(event.requestId)}
+            onInspectActiveModel={(model) =>
+              setDeepDive(
+                buildGatewayActiveModelDeepDive(model, gatewayOps, {
+                  onInspectRequestId: (reqId) => {
+                    setDeepDive(null);
+                    void openRequestLifecycle(reqId);
+                  },
+                  onNavigate: (section) => {
+                    setDeepDive(null);
+                    onNavigate?.(section);
+                  },
+                })
+              )
+            }
+            onNodeSelect={handleTopologyNodeSelect}
+          />
+
           {/* Primary + Secondary Workspace Split */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             {/* Primary Area: Live Request Activity */}
@@ -1928,17 +2125,15 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                               setFilterProvider(filterProvider === p.provider ? "" : p.provider);
                               setPage(1);
                             }}
-                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
-                              filterProvider === p.provider
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${filterProvider === p.provider
                                 ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
                                 : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
-                            }`}
+                              }`}
                           >
                             <span className="inline-flex items-center gap-2 min-w-0">
                               <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  healthyConn ? "bg-emerald-500" : "bg-amber-500"
-                                }`}
+                                className={`w-2 h-2 rounded-full shrink-0 ${healthyConn ? "bg-emerald-500" : "bg-amber-500"
+                                  }`}
                               />
                               <span className="font-medium truncate">{p.displayName}</span>
                             </span>
@@ -1979,11 +2174,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                             setFilterModel(filterModel === m.key ? "" : m.key);
                             setPage(1);
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
-                            filterModel === m.key
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${filterModel === m.key
                               ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
                               : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
-                          }`}
+                            }`}
                         >
                           <span className="font-mono truncate">{m.modelId}</span>
                           <span className="tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
@@ -2086,7 +2280,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
                 {gatewayOps.routingSavings.cumulativeSavingsPct != null &&
-                gatewayOps.routingSavings.cumulativeSavedUsd > 0
+                  gatewayOps.routingSavings.cumulativeSavedUsd > 0
                   ? `-${gatewayOps.routingSavings.cumulativeSavingsPct.toFixed(1)}% vs. evaluated baseline`
                   : `${gatewayOps.routingSavings.autoRoutedComparableCount} comparable auto calls`}
               </div>
@@ -2303,13 +2497,12 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                           </td>
                           <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
                             <span
-                              className={`font-medium ${
-                                m.successRatePct >= 95
+                              className={`font-medium ${m.successRatePct >= 95
                                   ? "text-emerald-600 dark:text-emerald-400"
                                   : m.successRatePct >= 80
                                     ? "text-amber-600 dark:text-amber-400"
                                     : "text-red-600 dark:text-red-400"
-                              }`}
+                                }`}
                             >
                               {m.successRatePct.toFixed(1)}%
                             </span>
@@ -2421,6 +2614,16 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         selectionEvent={inspectedSelectionEvent}
         sourcePlatformName={inspectedPlatformName}
         onClose={() => setDrawerOpen(false)}
+      />
+
+      {/* Pipeline Node & Active Model Deep-Dive Drawer */}
+      <DeepDiveDrawer
+        content={deepDive}
+        onClose={() => setDeepDive(null)}
+        onNavigate={(section) => {
+          setDeepDive(null);
+          onNavigate?.(section);
+        }}
       />
 
       {/* ================================================================
