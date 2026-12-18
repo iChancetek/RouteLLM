@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
@@ -31,6 +31,7 @@ import {
   BudgetRecord,
   CircuitBreakerSnapshot,
   ModelRegistryEntry,
+  ProjectRecord,
   ProviderConnectionRecord,
   RequestTraceRecord,
   RoutingPolicyRecord,
@@ -43,14 +44,20 @@ import {
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
 import { GatewayOperationsPanel } from "@/components/GatewayOperationsPanel";
+import { MetricsScopeFilterBar } from "@/components/MetricsScopeFilterBar";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { RequestLifecyclePanel } from "@/components/RequestLifecyclePanel";
 import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
+  TimeIntervalId,
   buildModelPerformanceBars,
   buildProviderConnectionLinks,
   computeTrafficShareAnalytics,
+  enrichUsageWithTraces,
+  filterByTimeInterval,
+  filterRecordsByAppScope,
+  formatTimeWindowLabel,
   formatUsdCost,
   getProviderPalette,
   resolveRecordCostUsd,
@@ -94,11 +101,19 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   const [usageList, setUsageList] = useState<UsageMeteringRecord[]>([]);
   const [requestTraces, setRequestTraces] = useState<RequestTraceRecord[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [routingPolicies, setRoutingPolicies] = useState<RoutingPolicyRecord[]>([]);
   const [circuits, setCircuits] = useState<CircuitBreakerSnapshot[]>([]);
   const [budgets, setBudgets] = useState<BudgetRecord[]>([]);
   const [cacheStats, setCacheStats] = useState<SemanticCacheStats | null>(null);
+
+  // Dynamic Application Dropdown & Multi-Horizon Time Range / By-Year scope
+  const [selectedAppIds, setSelectedAppIds] = useState<string[] | null>(null);
+  const [timeInterval, setTimeInterval] = useState<TimeIntervalId>("realtime");
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const hasLiveUsageRef = useRef(false);
+  const hasLiveTracesRef = useRef(false);
 
   const [selectedTrace, setSelectedTrace] = useState<RequestTraceRecord | null>(null);
   const [liveProcessingStage, setLiveProcessingStage] = useState<number | null>(null);
@@ -141,13 +156,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       if (!silent) setLoading(true);
       try {
         const token = await getIdToken();
-        const [pList, mList, uList, rList, aList, kList, polList, cList, bList, cacheRes] =
+        const [pList, mList, uList, rList, aList, projList, kList, polList, cList, bList, cacheRes] =
           await Promise.all([
             gatewayApi.listProviders(token, activeTenantId).catch(() => [] as ProviderConnectionRecord[]),
             gatewayApi.listModels(token, activeTenantId),
             gatewayApi.listUsage(token, activeTenantId, 100),
             gatewayApi.listRequestTraces(token, activeTenantId, 100).catch(() => [] as RequestTraceRecord[]),
             gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
+            gatewayApi.listProjects(token, activeTenantId).catch(() => [] as ProjectRecord[]),
             gatewayApi.listApiKeys(token, activeTenantId).catch(() => [] as ApiKeyRecord[]),
             gatewayApi.listRoutingPolicies(token, activeTenantId).catch(() => [] as RoutingPolicyRecord[]),
             gatewayApi.listCircuits(token, activeTenantId).catch(() => [] as CircuitBreakerSnapshot[]),
@@ -157,9 +173,18 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         const enabled = mList.filter((m) => m.enabled);
         setProviders(pList);
         setModels(enabled);
-        setUsageList(uList);
-        setRequestTraces(rList);
+        if (!silent || !hasLiveUsageRef.current) {
+          setUsageList((prev) =>
+            hasLiveUsageRef.current && prev.length > uList.length ? prev : uList
+          );
+        }
+        if (!silent || !hasLiveTracesRef.current) {
+          setRequestTraces((prev) =>
+            hasLiveTracesRef.current && prev.length > rList.length ? prev : rList
+          );
+        }
         setApplications(aList);
+        setProjects(projList);
         setApiKeys(kList);
         setRoutingPolicies(polList);
         setCircuits(cList);
@@ -194,12 +219,16 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       );
 
     const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
-      usageLimit: 250,
-      requestsLimit: 200,
+      usageLimit: 1000,
+      requestsLimit: 500,
       onStatusChange: (status) => setRealtimeMode(status),
       onLiveEvent: () => markTick(),
-      onUsage: (items) => setUsageList(items),
+      onUsage: (items) => {
+        hasLiveUsageRef.current = true;
+        setUsageList(items);
+      },
       onRequests: (items) => {
+        hasLiveTracesRef.current = true;
         setRequestTraces(items);
         if (items.length > 0 && !running) {
           setSelectedTrace((prev) => {
@@ -213,6 +242,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       },
       onProviders: (items) => setProviders(items),
       onApplications: (items) => setApplications(items),
+      onProjects: (items) => setProjects(items),
       onApiKeys: (items) => setApiKeys(items),
     });
 
@@ -252,14 +282,41 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     [applications]
   );
 
-  const analytics = useMemo(() => computeTrafficShareAnalytics(usageList), [usageList]);
+  const reconciledUsage = useMemo(
+    () => enrichUsageWithTraces(usageList, requestTraces),
+    [usageList, requestTraces]
+  );
+
+  const timeFilteredUsage = useMemo(
+    () =>
+      filterByTimeInterval(reconciledUsage, timeInterval, undefined, undefined, undefined, selectedYear),
+    [reconciledUsage, timeInterval, selectedYear]
+  );
+
+  const timeFilteredTraces = useMemo(
+    () =>
+      filterByTimeInterval(requestTraces, timeInterval, undefined, undefined, undefined, selectedYear),
+    [requestTraces, timeInterval, selectedYear]
+  );
+
+  const scopedUsage = useMemo(
+    () => filterRecordsByAppScope(timeFilteredUsage, selectedAppIds, applications, apiKeys),
+    [timeFilteredUsage, selectedAppIds, applications, apiKeys]
+  );
+
+  const scopedTraces = useMemo(
+    () => filterRecordsByAppScope(timeFilteredTraces, selectedAppIds, applications, apiKeys),
+    [timeFilteredTraces, selectedAppIds, applications, apiKeys]
+  );
+
+  const analytics = useMemo(() => computeTrafficShareAnalytics(scopedUsage), [scopedUsage]);
 
   const gatewayOps = useMemo(
     () =>
       computeGatewayOperationsSnapshot({
         providers,
-        usage: usageList,
-        requestTraces,
+        usage: scopedUsage,
+        requestTraces: scopedTraces,
         applications,
         apiKeys,
         routingPolicies,
@@ -267,7 +324,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
         budgets,
         cacheStats,
       }),
-    [providers, usageList, requestTraces, applications, apiKeys, routingPolicies, circuits, budgets, cacheStats]
+    [providers, scopedUsage, scopedTraces, applications, apiKeys, routingPolicies, circuits, budgets, cacheStats]
   );
 
   const providerRequestCounts = useMemo(() => {
@@ -401,11 +458,11 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
     }
   }
 
-  // Unified Activity Feed rows (prefer full RequestTraceRecord; fallback to UsageMeteringRecord)
+  // Unified Activity Feed rows (scoped to selected application(s) & time window)
   const activityFeedRows = useMemo(() => {
     const rows =
-      requestTraces.length > 0
-        ? requestTraces.map((r) => ({
+      scopedTraces.length > 0
+        ? scopedTraces.map((r) => ({
             id: r.requestId,
             createdAt: r.createdAt,
             platformId: r.applicationId ?? "",
@@ -430,7 +487,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             status: r.status,
             trace: r as RequestTraceRecord | null,
           }))
-        : usageList.map((u) => ({
+        : scopedUsage.map((u) => ({
             id: u.requestId,
             createdAt: u.createdAt,
             platformId: u.applicationId ?? "",
@@ -466,8 +523,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       return true;
     });
   }, [
-    requestTraces,
-    usageList,
+    scopedTraces,
+    scopedUsage,
     appNameById,
     filterProvider,
     filterModel,
@@ -534,7 +591,7 @@ const res = await client.chatCompletions({
       buildModelDeepDive({
         modelKey,
         models,
-        usage: usageList,
+        usage: scopedUsage,
         applications,
         onInspectRequestId: (id) => {
           void inspectRequestById(id);
@@ -638,7 +695,7 @@ const res = await client.chatCompletions({
           metricId === "tokens" ? "Token Consumption by Model" : "Average Latency by Model (ms)",
         unit: metricId === "tokens" ? "tok" : "ms",
         data: buildModelPerformanceBars(
-          usageList,
+          scopedUsage,
           [],
           metricId === "tokens" ? "tokens" : "latency"
         ),
@@ -680,7 +737,7 @@ const res = await client.chatCompletions({
           const link = buildProviderConnectionLinks(p, {
             applications,
             apiKeys,
-            usage: usageList,
+            usage: scopedUsage,
           });
           const tags: DeepDiveTag[] = [
             ...link.livePlatforms.slice(0, 4).map((lp) => ({
@@ -743,8 +800,8 @@ const res = await client.chatCompletions({
           stageId: node.id,
           providers,
           models,
-          usage: usageList,
-          requestTraces,
+          usage: scopedUsage,
+          requestTraces: scopedTraces,
           applications,
           apiKeys,
           routingPolicies,
@@ -802,7 +859,7 @@ const res = await client.chatCompletions({
             subtitle: `ID: ${app.applicationId} · Default profile: ${app.defaultRoutingProfile}`,
             badge: app.status,
             badgeTone: (app.status === "active" ? "emerald" : "amber") as "emerald" | "amber",
-            metric: `${usageList.filter((u) => u.applicationId === app.applicationId).length} req`,
+            metric: `${timeFilteredUsage.filter((u) => u.applicationId === app.applicationId).length} req`,
             onClick: () => {
               onNavigate?.("applications");
               setDeepDive(null);
@@ -894,6 +951,24 @@ const res = await client.chatCompletions({
           </button>
         </div>
       </div>
+
+      {/* Dynamic Application Scope Dropdown + Multi-Horizon Time Range & By-Year Controls */}
+      <MetricsScopeFilterBar
+        applications={applications}
+        projects={projects}
+        apiKeys={apiKeys}
+        allUsage={usageList}
+        allTraces={requestTraces}
+        selectedAppIds={selectedAppIds}
+        onChangeAppIds={setSelectedAppIds}
+        timeInterval={timeInterval}
+        onChangeTimeInterval={setTimeInterval}
+        selectedYear={selectedYear}
+        onChangeSelectedYear={setSelectedYear}
+        filteredRequestsCount={analytics.totalRequests}
+        totalWorkspaceRequestsCount={reconciledUsage.length}
+        onAddNewApp={onNavigate ? () => onNavigate("applications") : undefined}
+      />
 
       {/* 4 Clickable Operational KPI Cards (Larger 28-36px Metrics) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1013,6 +1088,10 @@ const res = await client.chatCompletions({
       {/* Live Load Balancer, Circuit Breakers, 6 Gateway Subsystems & Step-by-Step Action Tape */}
       <GatewayOperationsPanel
         snapshot={gatewayOps}
+        applications={applications}
+        selectedAppIds={selectedAppIds}
+        onChangeAppIds={setSelectedAppIds}
+        timeWindowLabel={formatTimeWindowLabel(timeInterval, selectedYear)}
         onInspectSubsystem={(subsystemId) =>
           setDeepDive(
             buildGatewaySubsystemDeepDive(subsystemId, gatewayOps, {
@@ -1396,7 +1475,7 @@ const res = await client.chatCompletions({
 
       {/* Reconciled Traffic Share, 3D Red/Blue/Yellow Charts, Active Providers & Active Models */}
       <TrafficShareSection
-        usageRecords={usageList}
+        usageRecords={scopedUsage}
         onInspectProvider={(prov) => handleNodeSelect({ kind: "provider", id: prov, label: prov })}
         onInspectModel={(modelKey) => openGatewayModelDeepDive(modelKey)}
         onInspectMetric={(metricId: TrafficMetricId) => openGatewayMetricDeepDive(metricId)}
@@ -1499,7 +1578,7 @@ const res = await client.chatCompletions({
         </div>
 
         <RealtimeLatencySparkBars
-          records={usageList}
+          records={scopedUsage}
           onSelectRequest={(r) => void inspectRequestById(r.requestId)}
         />
 

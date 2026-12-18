@@ -9,7 +9,6 @@ import {
   Box,
   Check,
   CheckCircle2,
-  ChevronDown,
   Columns2,
   Copy,
   Cpu,
@@ -29,7 +28,6 @@ import {
   Radio,
   RefreshCw,
   Rocket,
-  Search,
   ShieldCheck,
   Sparkles,
   Store,
@@ -37,7 +35,6 @@ import {
   Users,
   Volume2,
   Workflow,
-  X,
 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
@@ -67,12 +64,14 @@ import {
   TopologyNodeSelection,
 } from "@/components/NeuralRoutingCanvas";
 import { GatewayOperationsPanel } from "@/components/GatewayOperationsPanel";
+import { MetricsScopeFilterBar } from "@/components/MetricsScopeFilterBar";
 import { RealtimeLatencySparkBars } from "@/components/charts/TelemetryCharts";
 import { TrafficMetricId, TrafficShareSection } from "@/components/TrafficShareSection";
 import { DeepDiveContent, DeepDiveDrawer, DeepDiveTag } from "@/components/DeepDiveDrawer";
 import {
   CONSOLE_UNSCOPED_APP_ID,
   CopilotCapabilitiesSnapshot,
+  TimeIntervalId,
   UNSCOPED_API_KEY_SCOPE_ID,
   WorkloadChannelId,
   WorkloadChannelSummary,
@@ -84,7 +83,9 @@ import {
   computePlatformAnalytics,
   computeTrafficShareAnalytics,
   enrichUsageWithTraces,
+  filterByTimeInterval,
   filterRecordsByAppScope,
+  formatTimeWindowLabel,
   formatUsdCost,
   getKeysForApplication,
   getProviderPalette,
@@ -159,30 +160,12 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [codeTab, setCodeTab] = useState<"curl" | "python" | "ts" | "openai">("ts");
   const [deepDive, setDeepDive] = useState<DeepDiveContent | null>(null);
-  // Application telemetry scope: null = Combined All Workspace; string[] = 1+ selected individual apps
+  // Application & Time Range telemetry scope: null = Combined All Workspace; string[] = 1+ selected individual apps
   const [selectedAppIds, setSelectedAppIds] = useState<string[] | null>(null);
-  const [appDropdownOpen, setAppDropdownOpen] = useState(false);
-  const [appDropdownSearch, setAppDropdownSearch] = useState("");
-  const appDropdownRef = useRef<HTMLDivElement | null>(null);
-
-  // Close application scope dropdown on outside click or Escape
-  useEffect(() => {
-    if (!appDropdownOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (appDropdownRef.current && !appDropdownRef.current.contains(e.target as Node)) {
-        setAppDropdownOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAppDropdownOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [appDropdownOpen]);
+  const [timeInterval, setTimeInterval] = useState<TimeIntervalId>("realtime");
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const hasLiveUsageRef = useRef(false);
+  const hasLiveTracesRef = useRef(false);
 
   const load = useCallback(
     async (silent = false) => {
@@ -241,8 +224,14 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         setMetrics(ov);
         setProviders(provList);
         setModels(modelList);
-        setUsage(usageList);
-        setRequestTraces(traceList);
+        if (!silent || !hasLiveUsageRef.current) {
+          setUsage((prev) => (hasLiveUsageRef.current && prev.length > usageList.length ? prev : usageList));
+        }
+        if (!silent || !hasLiveTracesRef.current) {
+          setRequestTraces((prev) =>
+            hasLiveTracesRef.current && prev.length > traceList.length ? prev : traceList
+          );
+        }
         setRoutingPolicies(policyList);
         setProjects(projList);
         setMembers(memberList);
@@ -283,11 +272,14 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       );
 
     const unsubscribe = subscribeTenantRealtimeTelemetry(activeTenantId, {
-      usageLimit: 250,
-      requestsLimit: 200,
+      usageLimit: 1000,
+      requestsLimit: 500,
       onStatusChange: (status) => setRealtimeMode(status),
       onLiveEvent: () => markTime(),
-      onRequests: (items) => setRequestTraces(items),
+      onRequests: (items) => {
+        hasLiveTracesRef.current = true;
+        setRequestTraces(items);
+      },
       onAggregate: (agg) => {
         setMetrics((prev) =>
           prev
@@ -304,6 +296,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         );
       },
       onUsage: (items) => {
+        hasLiveUsageRef.current = true;
         setUsage(items);
       },
       onProviders: (items) => {
@@ -384,7 +377,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     }
   }
 
-  const isFilteredScope = selectedAppIds !== null;
+  const isFilteredScope = selectedAppIds !== null || timeInterval !== "realtime";
 
   // Single deduplicated, trace-enriched telemetry dataset so KPIs, app cards,
   // dropdown counters, and 3D charts ALWAYS add up to 100% of requests & tokens.
@@ -393,14 +386,26 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     [usage, requestTraces]
   );
 
+  const timeFilteredUsage = useMemo(
+    () =>
+      filterByTimeInterval(reconciledUsage, timeInterval, undefined, undefined, undefined, selectedYear),
+    [reconciledUsage, timeInterval, selectedYear]
+  );
+
+  const timeFilteredTraces = useMemo(
+    () =>
+      filterByTimeInterval(requestTraces, timeInterval, undefined, undefined, undefined, selectedYear),
+    [requestTraces, timeInterval, selectedYear]
+  );
+
   const scopedUsage = useMemo(
-    () => filterRecordsByAppScope(reconciledUsage, selectedAppIds, applications, apiKeys),
-    [reconciledUsage, selectedAppIds, applications, apiKeys]
+    () => filterRecordsByAppScope(timeFilteredUsage, selectedAppIds, applications, apiKeys),
+    [timeFilteredUsage, selectedAppIds, applications, apiKeys]
   );
 
   const scopedTraces = useMemo(
-    () => filterRecordsByAppScope(requestTraces, selectedAppIds, applications, apiKeys),
-    [requestTraces, selectedAppIds, applications, apiKeys]
+    () => filterRecordsByAppScope(timeFilteredTraces, selectedAppIds, applications, apiKeys),
+    [timeFilteredTraces, selectedAppIds, applications, apiKeys]
   );
 
   const scopedApplications = useMemo(() => {
@@ -410,8 +415,8 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   }, [applications, selectedAppIds]);
 
   const platformStatsById = useMemo(
-    () => computePlatformAnalytics(applications, reconciledUsage, [], apiKeys),
-    [applications, reconciledUsage, apiKeys]
+    () => computePlatformAnalytics(applications, timeFilteredUsage, [], apiKeys),
+    [applications, timeFilteredUsage, apiKeys]
   );
 
   const projectById = useMemo(
@@ -422,13 +427,13 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const { consoleRequestsCount, unboundApiKeyRequestsCount } = useMemo(() => {
     let consoleCount = 0;
     let unboundKeyCount = 0;
-    for (const u of reconciledUsage) {
+    for (const u of timeFilteredUsage) {
       const bucket = resolveRecordAppScopeId(u, applications, apiKeys);
       if (bucket === CONSOLE_UNSCOPED_APP_ID) consoleCount += 1;
       else if (bucket === UNSCOPED_API_KEY_SCOPE_ID) unboundKeyCount += 1;
     }
     return { consoleRequestsCount: consoleCount, unboundApiKeyRequestsCount: unboundKeyCount };
-  }, [reconciledUsage, applications, apiKeys]);
+  }, [timeFilteredUsage, applications, apiKeys]);
 
   function toggleOverviewAppScope(appId: string) {
     setSelectedAppIds((prev) => {
@@ -441,14 +446,6 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       }
       return [...prev, appId];
     });
-  }
-
-  function selectAllIndividualApps() {
-    if (applications.length === 0) {
-      setSelectedAppIds(null);
-      return;
-    }
-    setSelectedAppIds(applications.map((a) => a.applicationId));
   }
 
   const activeScopeSummary = useMemo(() => {
@@ -2060,415 +2057,23 @@ resp = client.chat.completions.create(
         </div>
       )}
 
-      {/* Application Scope & Combined Metrics Dropdown Selector */}
-      <div className="relative z-30 future-glass rounded-2xl px-4 py-3 sm:px-5 sm:py-3.5 border border-indigo-200/70 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <Box className="w-4 h-4 text-indigo-600 dark:text-cyan-400 shrink-0" />
-            <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-800 dark:text-slate-100">
-              Application Scope
-            </span>
-          </div>
-
-          <div ref={appDropdownRef} className="relative">
-            <button
-              type="button"
-              aria-haspopup="listbox"
-              aria-expanded={appDropdownOpen}
-              onClick={() => setAppDropdownOpen((v) => !v)}
-              className="min-w-[250px] sm:min-w-[330px] px-3.5 py-2 rounded-xl bg-white dark:bg-obsidian-950 hover:bg-slate-50 dark:hover:bg-white/[0.06] border border-slate-300 dark:border-white/[0.14] hover:border-indigo-500 dark:hover:border-cyan-400/60 text-xs font-semibold text-slate-900 dark:text-white flex items-center justify-between gap-3 shadow-sm dark:shadow-none transition"
-            >
-              <span className="flex items-center gap-2 min-w-0 truncate">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${selectedAppIds === null ? "bg-indigo-600 dark:bg-cyan-400" : "bg-emerald-500"
-                    }`}
-                />
-                <span className="truncate">{activeScopeSummary}</span>
-              </span>
-              <span className="flex items-center gap-1.5 shrink-0">
-                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.08] font-mono text-[10.5px] text-slate-600 dark:text-slate-300">
-                  {effectiveTotalRequests.toLocaleString()} req
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 text-slate-500 transition-transform ${appDropdownOpen ? "rotate-180" : ""
-                    }`}
-                />
-              </span>
-            </button>
-
-            {appDropdownOpen && (
-              <div
-                role="listbox"
-                aria-multiselectable="true"
-                className="absolute left-0 mt-2 w-[320px] sm:w-[400px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white dark:bg-[#0B1020] border border-slate-200 dark:border-white/[0.14] shadow-2xl overflow-hidden z-50"
-              >
-                {/* Search bar inside dropdown */}
-                <div className="p-2.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-white/[0.02]">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={appDropdownSearch}
-                      onChange={(e) => setAppDropdownSearch(e.target.value)}
-                      placeholder="Search applications or projects..."
-                      className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-200 dark:border-white/[0.1] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500 dark:focus:border-cyan-400"
-                    />
-                    {appDropdownSearch && (
-                      <button
-                        type="button"
-                        onClick={() => setAppDropdownSearch("")}
-                        aria-label="Clear search"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="max-h-[340px] overflow-y-auto divide-y divide-slate-200/80 dark:divide-white/[0.07]">
-                  {/* Combined Workspace & All Apps Presets */}
-                  <div className="p-2 space-y-1">
-                    <p className="px-2 pt-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                      Combined Views
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedAppIds(null);
-                        setAppDropdownOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition ${selectedAppIds === null
-                          ? "bg-indigo-50 dark:bg-cyan-500/15 text-indigo-800 dark:text-cyan-200 font-semibold"
-                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                        }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className={`w-4 h-4 rounded-md border flex items-center justify-center ${selectedAppIds === null
-                              ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
-                              : "border-slate-300 dark:border-slate-600"
-                            }`}
-                        >
-                          {selectedAppIds === null && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
-                        <span>Combined Metrics (All Workspace)</span>
-                      </span>
-                      <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
-                        {allWorkspaceTotalRequests.toLocaleString()} req
-                      </span>
-                    </button>
-
-                    {applications.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectAllIndividualApps();
-                          setAppDropdownOpen(false);
-                        }}
-                        className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition ${selectedAppIds !== null &&
-                            selectedAppIds.length === applications.length &&
-                            applications.every((a) => selectedAppIds.includes(a.applicationId))
-                            ? "bg-blue-50 dark:bg-blue-500/15 text-blue-800 dark:text-blue-200 font-semibold"
-                            : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                          }`}
-                      >
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={`w-4 h-4 rounded-md border flex items-center justify-center ${selectedAppIds !== null &&
-                                selectedAppIds.length === applications.length &&
-                                applications.every((a) => selectedAppIds.includes(a.applicationId))
-                                ? "keep-white bg-blue-600 border-blue-600 text-white"
-                                : "border-slate-300 dark:border-slate-600"
-                              }`}
-                          >
-                            {selectedAppIds !== null &&
-                              selectedAppIds.length === applications.length &&
-                              applications.every((a) => selectedAppIds.includes(a.applicationId)) && (
-                                <Check className="w-3 h-3 stroke-[3]" />
-                              )}
-                          </span>
-                          <span>All Individual Apps ({applications.length})</span>
-                        </span>
-                        <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
-                          Registered only
-                        </span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Quick-Select by Project */}
-                  {projects.length > 0 && (
-                    <div className="p-2 space-y-1">
-                      <p className="px-2 pt-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                        Projects (Select Linked Apps)
-                      </p>
-                      {projects
-                        .filter((p) => {
-                          const q = appDropdownSearch.trim().toLowerCase();
-                          if (!q) return true;
-                          const linked = applications.filter((a) => a.projectId === p.projectId);
-                          return (
-                            p.name.toLowerCase().includes(q) ||
-                            linked.some((a) => a.name.toLowerCase().includes(q))
-                          );
-                        })
-                        .map((proj) => {
-                          const linked = applications.filter((a) => a.projectId === proj.projectId);
-                          const linkedIds = linked.map((a) => a.applicationId);
-                          const isProjSelected =
-                            selectedAppIds !== null &&
-                            linkedIds.length > 0 &&
-                            linkedIds.length === selectedAppIds.length &&
-                            linkedIds.every((id) => selectedAppIds.includes(id));
-                          return (
-                            <button
-                              key={`dd-proj-${proj.projectId}`}
-                              type="button"
-                              disabled={linkedIds.length === 0}
-                              onClick={() => {
-                                if (linkedIds.length > 0) {
-                                  setSelectedAppIds(linkedIds);
-                                  setAppDropdownOpen(false);
-                                }
-                              }}
-                              className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition disabled:opacity-45 ${isProjSelected
-                                  ? "bg-indigo-50 dark:bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-semibold"
-                                  : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                                }`}
-                            >
-                              <div className="min-w-0">
-                                <span className="inline-flex items-center gap-1.5 font-medium">
-                                  <FolderKanban className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                  <span className="truncate">{proj.name}</span>
-                                </span>
-                                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate pl-5">
-                                  {linked.length > 0
-                                    ? linked.map((a) => a.name).join(", ")
-                                    : "No linked apps"}
-                                </p>
-                              </div>
-                              <span className="font-mono text-[10.5px] text-slate-500 shrink-0">
-                                {linked.length} app{linked.length === 1 ? "" : "s"}
-                              </span>
-                            </button>
-                          );
-                        })}
-                    </div>
-                  )}
-
-                  {/* Individual Applications (Multi-Select Checkboxes + One-Click "Only") */}
-                  <div className="p-2 space-y-1">
-                    <p className="px-2 pt-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                      Individual Applications (Check One or Multiple)
-                    </p>
-                    {applications.length === 0 ? (
-                      <p className="px-2.5 py-2 text-xs text-slate-500">
-                        No applications registered yet.
-                      </p>
-                    ) : (
-                      applications
-                        .filter((app) => {
-                          const q = appDropdownSearch.trim().toLowerCase();
-                          if (!q) return true;
-                          const projName = app.projectId
-                            ? projectById.get(app.projectId)?.name ?? ""
-                            : "";
-                          return (
-                            app.name.toLowerCase().includes(q) ||
-                            app.applicationId.toLowerCase().includes(q) ||
-                            projName.toLowerCase().includes(q)
-                          );
-                        })
-                        .map((app) => {
-                          const isSelected = selectedAppIds?.includes(app.applicationId) ?? false;
-                          const stats = platformStatsById.get(app.applicationId);
-                          const proj = app.projectId ? projectById.get(app.projectId) : null;
-                          return (
-                            <div
-                              key={`dd-app-${app.applicationId}`}
-                              className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${isSelected
-                                  ? "bg-indigo-50/90 dark:bg-cyan-500/15"
-                                  : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                                }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => toggleOverviewAppScope(app.applicationId)}
-                                className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
-                              >
-                                <span
-                                  className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${isSelected
-                                      ? "keep-white bg-indigo-600 dark:bg-cyan-500 border-indigo-600 dark:border-cyan-400 text-white"
-                                      : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                                    }`}
-                                >
-                                  {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                                    {app.name}
-                                  </p>
-                                  <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                                    {proj ? `${proj.name} · ` : ""}
-                                    {(stats?.requests ?? 0).toLocaleString()} req ·{" "}
-                                    {formatUsdCost(stats?.costUsd)}
-                                  </p>
-                                </div>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedAppIds([app.applicationId]);
-                                  setAppDropdownOpen(false);
-                                }}
-                                className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-[10px] font-semibold text-indigo-600 dark:text-cyan-300 hover:bg-indigo-50 dark:hover:bg-cyan-500/20 opacity-80 group-hover:opacity-100 transition shrink-0"
-                              >
-                                Only
-                              </button>
-                            </div>
-                          );
-                        })
-                    )}
-
-                    {unboundApiKeyRequestsCount > 0 && (
-                      <div
-                        className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${
-                          selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
-                            ? "bg-violet-50/90 dark:bg-violet-500/15"
-                            : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleOverviewAppScope(UNSCOPED_API_KEY_SCOPE_ID)}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
-                        >
-                          <span
-                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                              selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID)
-                                ? "keep-white bg-violet-600 border-violet-600 text-white"
-                                : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                            }`}
-                          >
-                            {selectedAppIds?.includes(UNSCOPED_API_KEY_SCOPE_ID) && (
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                              Unbound / Archived API Keys
-                            </p>
-                            <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
-                              {unboundApiKeyRequestsCount} external API key req
-                            </p>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedAppIds([UNSCOPED_API_KEY_SCOPE_ID]);
-                            setAppDropdownOpen(false);
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-[10px] font-semibold text-violet-700 dark:text-violet-300 shrink-0"
-                        >
-                          Only
-                        </button>
-                      </div>
-                    )}
-
-                    {consoleRequestsCount > 0 && (
-                      <div
-                        className={`px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 transition group ${selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
-                            ? "bg-amber-50/90 dark:bg-amber-500/15"
-                            : "hover:bg-slate-100 dark:hover:bg-white/[0.05]"
-                          }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleOverviewAppScope(CONSOLE_UNSCOPED_APP_ID)}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
-                        >
-                          <span
-                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID)
-                                ? "keep-white bg-amber-500 border-amber-500 text-white"
-                                : "border-slate-300 dark:border-slate-600 bg-white dark:bg-obsidian-950"
-                              }`}
-                          >
-                            {selectedAppIds?.includes(CONSOLE_UNSCOPED_APP_ID) && (
-                              <Check className="w-3 h-3 stroke-[3]" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                              Console / Playground
-                            </p>
-                            <p className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
-                              {consoleRequestsCount} direct console req
-                            </p>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedAppIds([CONSOLE_UNSCOPED_APP_ID]);
-                            setAppDropdownOpen(false);
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.1] text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0"
-                        >
-                          Only
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Dropdown Footer */}
-                <div className="px-3 py-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-white/[0.02] flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {selectedAppIds === null
-                      ? "All workspace metrics combined"
-                      : `${selectedAppIds.length} selected`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAppDropdownOpen(false)}
-                    className="keep-white px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {selectedAppIds !== null ? (
-            <>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                {effectiveTotalRequests.toLocaleString()} of{" "}
-                {allWorkspaceTotalRequests.toLocaleString()} workspace req
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedAppIds(null)}
-                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border border-indigo-200 dark:border-cyan-400/35 text-indigo-700 dark:text-cyan-200 font-semibold transition"
-              >
-                Reset to Combined (All)
-              </button>
-            </>
-          ) : (
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {allWorkspaceTotalRequests.toLocaleString()} total req · {applications.length} app
-              {applications.length === 1 ? "" : "s"}
-              {consoleRequestsCount > 0 ? ` · ${consoleRequestsCount} console` : ""}
-              {unboundApiKeyRequestsCount > 0 ? ` · ${unboundApiKeyRequestsCount} unbound key` : ""}
-            </span>
-          )}
-        </div>
-      </div>
+      {/* Dynamic Application Scope Dropdown + Multi-Horizon Time Range & By-Year Controls */}
+      <MetricsScopeFilterBar
+        applications={applications}
+        projects={projects}
+        apiKeys={apiKeys}
+        allUsage={usage}
+        allTraces={requestTraces}
+        selectedAppIds={selectedAppIds}
+        onChangeAppIds={setSelectedAppIds}
+        timeInterval={timeInterval}
+        onChangeTimeInterval={setTimeInterval}
+        selectedYear={selectedYear}
+        onChangeSelectedYear={setSelectedYear}
+        filteredRequestsCount={effectiveTotalRequests}
+        totalWorkspaceRequestsCount={allWorkspaceTotalRequests}
+        onAddNewApp={onNavigate ? () => onNavigate("applications") : undefined}
+      />
 
       {/* Clickable Live Firestore Telemetry KPI Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
@@ -2742,6 +2347,10 @@ resp = client.chat.completions.create(
       {/* Live Load Balancer, Circuit Breakers, 6 Gateway Subsystems & Step-by-Step Action Tape */}
       <GatewayOperationsPanel
         snapshot={gatewayOps}
+        applications={applications}
+        selectedAppIds={selectedAppIds}
+        onChangeAppIds={setSelectedAppIds}
+        timeWindowLabel={formatTimeWindowLabel(timeInterval, selectedYear)}
         onInspectSubsystem={(subsystemId) =>
           setDeepDive(
             buildGatewaySubsystemDeepDive(subsystemId, gatewayOps, {

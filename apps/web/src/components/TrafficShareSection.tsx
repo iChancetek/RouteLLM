@@ -18,6 +18,7 @@ import {
   PRIMARY_RBY_PALETTE,
   TimeIntervalId,
   computeTrafficShareAnalytics,
+  extractAvailableYears,
   filterByTimeInterval,
   formatUsdCost,
 } from "@/lib/live-telemetry";
@@ -32,13 +33,14 @@ type ModelSortBy =
   | "highest_latency";
 
 const TIME_INTERVALS: Array<{ id: TimeIntervalId; label: string }> = [
-  { id: "realtime", label: "Real-time" },
-  { id: "5m", label: "5m" },
-  { id: "15m", label: "15m" },
-  { id: "1h", label: "1h" },
-  { id: "24h", label: "24h" },
-  { id: "7d", label: "7d" },
-  { id: "30d", label: "30d" },
+  { id: "realtime", label: "All Time" },
+  { id: "1h", label: "1 Hour" },
+  { id: "24h", label: "1 Day" },
+  { id: "30d", label: "30 Days" },
+  { id: "3m", label: "3 Months" },
+  { id: "6m", label: "6 Months" },
+  { id: "1y", label: "1 Year" },
+  { id: "year", label: "By Year" },
   { id: "custom", label: "Custom" },
 ];
 
@@ -62,15 +64,22 @@ export function TrafficShareSection({
   onInspectMetric,
 }: TrafficShareSectionProps) {
   const [interval, setInterval] = useState<TimeIntervalId>("realtime");
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [donutMode, setDonutMode] = useState<"provider" | "model">("provider");
   const [barMetric, setBarMetric] = useState<"requests" | "tokens" | "latency" | "cost">("requests");
   const [modelSort, setModelSort] = useState<ModelSortBy>("highest_volume");
 
+  const availableYears = useMemo(
+    () => extractAvailableYears(usageRecords, selectedYear),
+    [usageRecords, selectedYear]
+  );
+
   const filteredRecords = useMemo(
-    () => filterByTimeInterval(usageRecords, interval, customStart, customEnd),
-    [usageRecords, interval, customStart, customEnd]
+    () =>
+      filterByTimeInterval(usageRecords, interval, customStart, customEnd, undefined, selectedYear),
+    [usageRecords, interval, customStart, customEnd, selectedYear]
   );
 
   const analytics = useMemo(
@@ -204,6 +213,24 @@ export function TrafficShareSection({
               </button>
             ))}
           </div>
+
+          {interval === "year" && (
+            <div className="flex items-center gap-1.5 text-xs font-mono">
+              <Calendar className="w-4 h-4 text-violet-500" />
+              <select
+                aria-label="Select calendar year for Traffic Share"
+                value={String(selectedYear)}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 font-semibold text-slate-900 dark:text-white cursor-pointer"
+              >
+                {availableYears.map((yr) => (
+                  <option key={`ts-yr-${yr}`} value={String(yr)}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {interval === "custom" && (
             <div className="flex flex-wrap items-center gap-2 text-xs">

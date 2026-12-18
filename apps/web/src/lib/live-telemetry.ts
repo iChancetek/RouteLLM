@@ -30,7 +30,27 @@ export type TimeIntervalId =
   | "24h"
   | "7d"
   | "30d"
+  | "3m"
+  | "6m"
+  | "1y"
+  | "year"
   | "custom";
+
+export interface YearlyMetricsRow {
+  year: number;
+  requests: number;
+  succeeded: number;
+  failed: number;
+  successRatePct: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgLatencyMs: number | null;
+  activeModelsCount: number;
+  activeProvidersCount: number;
+  topModels: string[];
+}
 
 export interface ChartDatum {
   id: string;
@@ -425,18 +445,22 @@ export function filterByTimeInterval<T extends { createdAt: string }>(
   interval: TimeIntervalId,
   customStart?: string,
   customEnd?: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  selectedYear?: number | null
 ): T[] {
   if (interval === "realtime") return records;
 
-  const durationMsMap: Record<Exclude<TimeIntervalId, "realtime" | "custom">, number> = {
-    "5m": 5 * 60 * 1000,
-    "15m": 15 * 60 * 1000,
-    "1h": 60 * 60 * 1000,
-    "24h": 24 * 60 * 60 * 1000,
-    "7d": 7 * 24 * 60 * 60 * 1000,
-    "30d": 30 * 24 * 60 * 60 * 1000,
-  };
+  if (interval === "year") {
+    const targetYear =
+      selectedYear != null && Number.isFinite(selectedYear)
+        ? selectedYear
+        : new Date(nowMs).getFullYear();
+    return records.filter((r) => {
+      const ts = Date.parse(r.createdAt);
+      if (!Number.isFinite(ts)) return false;
+      return new Date(ts).getFullYear() === targetYear;
+    });
+  }
 
   if (interval === "custom") {
     const startMs = customStart ? Date.parse(customStart) : Number.NEGATIVE_INFINITY;
@@ -448,12 +472,182 @@ export function filterByTimeInterval<T extends { createdAt: string }>(
     });
   }
 
+  const durationMsMap: Record<Exclude<TimeIntervalId, "realtime" | "custom" | "year">, number> = {
+    "5m": 5 * 60 * 1000,
+    "15m": 15 * 60 * 1000,
+    "1h": 60 * 60 * 1000,
+    "24h": 24 * 60 * 60 * 1000,
+    "7d": 7 * 24 * 60 * 60 * 1000,
+    "30d": 30 * 24 * 60 * 60 * 1000,
+    "3m": 90 * 24 * 60 * 60 * 1000,
+    "6m": 180 * 24 * 60 * 60 * 1000,
+    "1y": 365 * 24 * 60 * 60 * 1000,
+  };
+
   const cutoff = nowMs - durationMsMap[interval];
   return records.filter((r) => {
     const ts = Date.parse(r.createdAt);
     if (!Number.isFinite(ts)) return true;
     return ts >= cutoff;
   });
+}
+
+/**
+ * Extracts all calendar years present in telemetry records (descending),
+ * always including the reference/current year and the prior two years so users can inspect by year cleanly.
+ */
+export function extractAvailableYears(
+  records: Array<{ createdAt: string }>,
+  referenceYear: number = new Date().getFullYear()
+): number[] {
+  const years = new Set<number>([referenceYear, referenceYear - 1, referenceYear - 2]);
+  for (const r of records) {
+    const ts = Date.parse(r.createdAt);
+    if (Number.isFinite(ts)) {
+      const y = new Date(ts).getFullYear();
+      if (y >= 2020 && y <= referenceYear + 1) {
+        years.add(y);
+      }
+    }
+  }
+  return Array.from(years).sort((a, b) => b - a);
+}
+
+/**
+ * Computes authoritative year-by-year telemetry breakdown (zero fabricated figures)
+ * so operators can compare performance, spend, tokens, and active models across calendar years.
+ */
+export function computeYearlyMetricsBreakdown(
+  usageRecords: UsageMeteringRecord[],
+  referenceYear: number = new Date().getFullYear()
+): YearlyMetricsRow[] {
+  const deduped = new Map<string, UsageMeteringRecord>();
+  for (const r of usageRecords) {
+    const key = r.requestId || r.usageId;
+    if (!deduped.has(key)) deduped.set(key, r);
+  }
+
+  const years = extractAvailableYears(Array.from(deduped.values()), referenceYear);
+  const byYear = new Map<
+    number,
+    {
+      requests: number;
+      succeeded: number;
+      failed: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      costSum: number;
+      costCount: number;
+      latSum: number;
+      latCount: number;
+      providers: Set<string>;
+      modelCounts: Map<string, number>;
+    }
+  >();
+
+  for (const y of years) {
+    byYear.set(y, {
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costSum: 0,
+      costCount: 0,
+      latSum: 0,
+      latCount: 0,
+      providers: new Set(),
+      modelCounts: new Map(),
+    });
+  }
+
+  for (const r of deduped.values()) {
+    const ts = Date.parse(r.createdAt);
+    if (!Number.isFinite(ts)) continue;
+    const y = new Date(ts).getFullYear();
+    const b = byYear.get(y);
+    if (!b) continue;
+    b.requests += 1;
+    if (r.status === "succeeded") b.succeeded += 1;
+    else b.failed += 1;
+    b.inputTokens += r.inputTokens || 0;
+    b.outputTokens += r.outputTokens || 0;
+    b.totalTokens += r.totalTokens || 0;
+    const cost = resolveRecordCostUsd(r);
+    if (cost != null && Number.isFinite(cost)) {
+      b.costSum += cost;
+      b.costCount += 1;
+    }
+    if (Number.isFinite(r.latencyMs) && r.latencyMs > 0) {
+      b.latSum += r.latencyMs;
+      b.latCount += 1;
+    }
+    b.providers.add(r.servingProvider);
+    const mKey = `${r.servingProvider}/${r.modelId}`;
+    b.modelCounts.set(mKey, (b.modelCounts.get(mKey) ?? 0) + 1);
+  }
+
+  return years.map((year) => {
+    const b = byYear.get(year)!;
+    const topModels = Array.from(b.modelCounts.entries())
+      .sort((a, b2) => b2[1] - a[1])
+      .slice(0, 3)
+      .map(([k]) => k);
+    return {
+      year,
+      requests: b.requests,
+      succeeded: b.succeeded,
+      failed: b.failed,
+      successRatePct:
+        b.requests > 0 ? Number(((b.succeeded / b.requests) * 100).toFixed(1)) : null,
+      inputTokens: b.inputTokens,
+      outputTokens: b.outputTokens,
+      totalTokens: b.totalTokens,
+      costUsd: b.costCount > 0 ? Number(b.costSum.toFixed(8)) : null,
+      avgLatencyMs: b.latCount > 0 ? Math.round(b.latSum / b.latCount) : null,
+      activeModelsCount: b.modelCounts.size,
+      activeProvidersCount: b.providers.size,
+      topModels,
+    };
+  });
+}
+
+export function formatTimeWindowLabel(
+  interval: TimeIntervalId,
+  selectedYear?: number | null,
+  customStart?: string,
+  customEnd?: string
+): string {
+  switch (interval) {
+    case "realtime":
+      return "All Time (Live)";
+    case "5m":
+      return "Last 5 Minutes";
+    case "15m":
+      return "Last 15 Minutes";
+    case "1h":
+      return "Last 1 Hour";
+    case "24h":
+      return "Last 1 Day";
+    case "7d":
+      return "Last 7 Days";
+    case "30d":
+      return "Last 30 Days";
+    case "3m":
+      return "Last 3 Months";
+    case "6m":
+      return "Last 6 Months";
+    case "1y":
+      return "Last 1 Year";
+    case "year":
+      return `Year ${selectedYear ?? new Date().getFullYear()}`;
+    case "custom":
+      return customStart || customEnd
+        ? `${customStart || "Start"} → ${customEnd || "Now"}`
+        : "Custom Range";
+  }
 }
 
 export interface DocumentedRate {

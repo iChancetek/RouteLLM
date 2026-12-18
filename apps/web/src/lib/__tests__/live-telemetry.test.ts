@@ -7,8 +7,11 @@ import {
   classifyModelIdToWorkload,
   computePlatformAnalytics,
   computeTrafficShareAnalytics,
+  computeYearlyMetricsBreakdown,
   estimateDocumentedCostUsd,
+  extractAvailableYears,
   filterByTimeInterval,
+  formatTimeWindowLabel,
   formatUsdCost,
 } from "../live-telemetry";
 import {
@@ -404,6 +407,48 @@ describe("live-telemetry analytics", () => {
     expect(brokenLink.authorizedPlatforms).toHaveLength(0);
     expect(brokenLink.boundApiKeys).toHaveLength(0);
     expect(brokenLink.errorSummary).toContain("401");
+  });
+
+  it("filters 1h, 1d, 30d, 3m, 6m, 1y, and specific calendar years and computes annual breakdowns", () => {
+    const nowMs = Date.parse("2026-12-17T12:00:00Z");
+    const multiYearUsage: UsageMeteringRecord[] = [
+      { ...SAMPLE_USAGE[0], usageId: "y1", requestId: "ry1", createdAt: "2026-12-17T11:30:00Z" }, // within 1h
+      { ...SAMPLE_USAGE[0], usageId: "y2", requestId: "ry2", createdAt: "2026-12-16T20:00:00Z" }, // within 1d
+      { ...SAMPLE_USAGE[0], usageId: "y3", requestId: "ry3", createdAt: "2026-11-25T12:00:00Z" }, // within 30d
+      { ...SAMPLE_USAGE[0], usageId: "y4", requestId: "ry4", createdAt: "2026-10-05T12:00:00Z" }, // within 3m (90d)
+      { ...SAMPLE_USAGE[0], usageId: "y5", requestId: "ry5", createdAt: "2026-07-15T12:00:00Z" }, // within 6m (180d)
+      { ...SAMPLE_USAGE[1], usageId: "y6", requestId: "ry6", createdAt: "2026-02-01T12:00:00Z" }, // within 1y (365d)
+      { ...SAMPLE_USAGE[1], usageId: "y7", requestId: "ry7", createdAt: "2025-06-10T12:00:00Z" }, // 2025
+      { ...SAMPLE_USAGE[0], usageId: "y8", requestId: "ry8", createdAt: "2024-03-15T12:00:00Z" }, // 2024
+    ];
+
+    expect(filterByTimeInterval(multiYearUsage, "1h", undefined, undefined, nowMs)).toHaveLength(1);
+    expect(filterByTimeInterval(multiYearUsage, "24h", undefined, undefined, nowMs)).toHaveLength(2);
+    expect(filterByTimeInterval(multiYearUsage, "30d", undefined, undefined, nowMs)).toHaveLength(3);
+    expect(filterByTimeInterval(multiYearUsage, "3m", undefined, undefined, nowMs)).toHaveLength(4);
+    expect(filterByTimeInterval(multiYearUsage, "6m", undefined, undefined, nowMs)).toHaveLength(5);
+    expect(filterByTimeInterval(multiYearUsage, "1y", undefined, undefined, nowMs)).toHaveLength(6);
+    expect(
+      filterByTimeInterval(multiYearUsage, "year", undefined, undefined, nowMs, 2026)
+    ).toHaveLength(6);
+    expect(
+      filterByTimeInterval(multiYearUsage, "year", undefined, undefined, nowMs, 2025)
+    ).toHaveLength(1);
+    expect(
+      filterByTimeInterval(multiYearUsage, "year", undefined, undefined, nowMs, 2024)
+    ).toHaveLength(1);
+
+    const years = extractAvailableYears(multiYearUsage, 2026);
+    expect(years).toEqual([2026, 2025, 2024]);
+
+    const yearly = computeYearlyMetricsBreakdown(multiYearUsage, 2026);
+    expect(yearly.find((r) => r.year === 2026)?.requests).toBe(6);
+    expect(yearly.find((r) => r.year === 2025)?.requests).toBe(1);
+    expect(yearly.find((r) => r.year === 2024)?.requests).toBe(1);
+    expect(formatTimeWindowLabel("3m")).toBe("Last 3 Months");
+    expect(formatTimeWindowLabel("6m")).toBe("Last 6 Months");
+    expect(formatTimeWindowLabel("1y")).toBe("Last 1 Year");
+    expect(formatTimeWindowLabel("year", 2025)).toBe("Year 2025");
   });
 });
 
