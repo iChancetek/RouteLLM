@@ -74,11 +74,14 @@ def get_provider_presets(
 
 @router.get("", response_model=List[ProviderConnectionRecord])
 def list_providers(
+    application_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
     ctx: TenantContext = Depends(require_permission(Permission.PROVIDERS_READ)),
     repo: RouteLLMRepository = Depends(get_repository),
 ) -> List[ProviderConnectionRecord]:
-    return repo.list_provider_connections(ctx.tenant_id, limit=limit)
+    return repo.list_provider_connections(
+        ctx.tenant_id, limit=limit, application_id=application_id
+    )
 
 
 @router.get("/health", response_model=List[ProviderConnectionRecord])
@@ -181,6 +184,18 @@ async def create_provider_connection(
     base_url = _resolve_base_url(req)
     connection_id = f"prov_{uuid.uuid4().hex[:14]}"
 
+    resolved_app_id: Optional[str] = None
+    resolved_app_name: Optional[str] = None
+    if req.application_id and req.application_id.strip():
+        app_rec = repo.get_application(ctx.tenant_id, req.application_id.strip())
+        if app_rec is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Target applicationId not found in this tenant.",
+            )
+        resolved_app_id = app_rec.application_id
+        resolved_app_name = app_rec.name
+
     cleaned_api_key: Optional[str] = None
     if req.api_key and req.api_key.strip():
         cleaned_api_key = _validate_api_key_format(req.api_key)
@@ -249,6 +264,8 @@ async def create_provider_connection(
     record = ProviderConnectionRecord(
         connectionId=connection_id,
         tenantId=ctx.tenant_id,
+        applicationId=resolved_app_id,
+        applicationName=resolved_app_name,
         name=req.name.strip(),
         servingProvider=req.serving_provider,
         protocol=preset.protocol,
@@ -285,6 +302,20 @@ def update_provider_connection(
     repo: RouteLLMRepository = Depends(get_repository),
 ) -> ProviderConnectionRecord:
     patch = req.model_dump(exclude_none=True)
+    if "application_id" in patch:
+        raw_app_id = str(patch["application_id"]).strip()
+        if not raw_app_id:
+            patch["application_id"] = None
+            patch["application_name"] = None
+        else:
+            app_rec = repo.get_application(ctx.tenant_id, raw_app_id)
+            if app_rec is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Target applicationId not found in this tenant.",
+                )
+            patch["application_id"] = app_rec.application_id
+            patch["application_name"] = app_rec.name
     updated = repo.update_provider_connection(ctx.tenant_id, ctx.user.uid, connection_id, patch)
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found.")

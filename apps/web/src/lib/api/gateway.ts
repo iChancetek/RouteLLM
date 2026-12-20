@@ -320,8 +320,9 @@ export const gatewayApi = {
   listProviderPresets(token: string) {
     return request<ProviderPresetDescriptor[]>("/v1/providers/presets", { token });
   },
-  listProviders(token: string, tenantId: string) {
-    return request<ProviderConnectionRecord[]>("/v1/providers", { token, tenantId });
+  listProviders(token: string, tenantId: string, applicationId?: string) {
+    const qs = applicationId ? `?application_id=${encodeURIComponent(applicationId)}` : "";
+    return request<ProviderConnectionRecord[]>(`/v1/providers${qs}`, { token, tenantId });
   },
   verifyProviderCredentials(
     token: string,
@@ -329,6 +330,7 @@ export const gatewayApi = {
     payload: {
       name: string;
       servingProvider: ServingProvider;
+      applicationId?: string;
       baseUrl?: string;
       region?: string;
       apiKey?: string;
@@ -348,6 +350,7 @@ export const gatewayApi = {
     payload: {
       name: string;
       servingProvider: ServingProvider;
+      applicationId?: string;
       baseUrl?: string;
       region?: string;
       apiKey?: string;
@@ -367,7 +370,7 @@ export const gatewayApi = {
     token: string,
     tenantId: string,
     connectionId: string,
-    payload: { enabled?: boolean; priority?: number; name?: string }
+    payload: { enabled?: boolean; priority?: number; name?: string; applicationId?: string }
   ) {
     return request<ProviderConnectionRecord>(`/v1/providers/${connectionId}`, {
       method: "PATCH",
@@ -417,12 +420,14 @@ export const gatewayApi = {
       servingProvider?: ServingProvider | "";
       modelFamily?: ModelFamily | "";
       modality?: string;
+      applicationId?: string;
     }
   ) {
     const params = new URLSearchParams();
     if (filters?.servingProvider) params.set("serving_provider", filters.servingProvider);
     if (filters?.modelFamily) params.set("model_family", filters.modelFamily);
     if (filters?.modality) params.set("modality", filters.modality);
+    if (filters?.applicationId) params.set("application_id", filters.applicationId);
     const qs = params.toString() ? `?${params.toString()}` : "";
     return request<ModelRegistryEntry[]>(`/v1/models${qs}`, { token, tenantId });
   },
@@ -469,6 +474,7 @@ export const gatewayApi = {
       temperature?: number;
       max_tokens?: number;
       provider_connection_id?: string;
+      application_id?: string;
       routing_profile?: RoutingProfile;
       routing_strategy?: RoutingStrategy;
       policy_id?: string;
@@ -490,6 +496,7 @@ export const gatewayApi = {
       temperature?: number;
       max_tokens?: number;
       provider_connection_id?: string;
+      application_id?: string;
     }
   ): AsyncGenerator<Record<string, unknown>, void, unknown> {
     const res = await fetch(`${GATEWAY_BASE_URL}/v1/chat/completions`, {

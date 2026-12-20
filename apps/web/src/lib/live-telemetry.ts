@@ -1908,13 +1908,18 @@ export function buildProviderConnectionLinks(
     .map(([modelId, requests]) => ({ modelId, requests }));
 
   // 2. Active virtual keys & platforms authorized to route through this connection
+  const ownerAppId = provider.applicationId || null;
+  const ownerApp = ownerAppId ? appById.get(ownerAppId) ?? null : null;
+  const ownerAppLabel = ownerApp?.name ?? provider.applicationName ?? ownerAppId;
+
   const boundApiKeys = isServing
     ? apiKeys
       .filter(
         (k) =>
           k.status === "active" &&
           (k.allowedProviders.length === 0 ||
-            k.allowedProviders.includes(provider.servingProvider))
+            k.allowedProviders.includes(provider.servingProvider)) &&
+          (!ownerAppId || (k.applicationIds ?? []).includes(ownerAppId))
       )
       .map((k) => ({
         keyId: k.keyId,
@@ -1925,9 +1930,13 @@ export function buildProviderConnectionLinks(
 
   const livePlatformIds = new Set(livePlatforms.map((p) => p.id));
   const authorizedPlatforms = isServing
-    ? applications
-      .filter((a) => a.status === "active" && !livePlatformIds.has(a.applicationId))
-      .map((a) => ({ id: a.applicationId, name: a.name }))
+    ? ownerAppId
+      ? ownerApp && ownerApp.status === "active" && !livePlatformIds.has(ownerApp.applicationId)
+        ? [{ id: ownerApp.applicationId, name: ownerApp.name }]
+        : []
+      : applications
+        .filter((a) => a.status === "active" && !livePlatformIds.has(a.applicationId))
+        .map((a) => ({ id: a.applicationId, name: a.name }))
     : [];
 
   // 3. Agents linked via live usage or configured default/preferred provider
@@ -1936,7 +1945,7 @@ export function buildProviderConnectionLinks(
       .filter(
         (ag) =>
           liveAgentIds.has(ag.agentId) ||
-          ag.status === "active"
+          (!ownerAppId && ag.status === "active")
       )
       .map((ag) => ({ agentId: ag.agentId, name: ag.name }))
     : agents
@@ -1953,6 +1962,12 @@ export function buildProviderConnectionLinks(
       connUsage.length > 0
         ? `Unhealthy — ${connUsage.length} historical req, currently bypassed by router`
         : "Unhealthy — 0 platforms or requests connected (safe to fix key or remove)";
+  } else if (ownerAppId) {
+    const ownerReqs = platformReqCounts.get(ownerAppId)?.requests ?? 0;
+    connectionSummary =
+      ownerReqs > 0
+        ? `Dedicated exclusively to ${ownerAppLabel} (${ownerReqs} live req · never shared)`
+        : `Dedicated exclusively to ${ownerAppLabel} (ready · never shared with other apps)`;
   } else if (livePlatforms.length > 0) {
     const names = livePlatforms
       .slice(0, 3)

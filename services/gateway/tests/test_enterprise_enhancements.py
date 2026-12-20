@@ -181,19 +181,7 @@ def test_economical_openai_selection_and_multiple_platform_request_attribution()
         ha = {"Authorization": "Bearer tok-alice", "X-Tenant-Id": tid}
         hb = {"Authorization": "Bearer tok-bob", "X-Tenant-Id": bob_tid}
 
-        conn_id = c.post(
-            "/v1/providers",
-            headers=ha,
-            json={
-                "name": "OpenAI",
-                "servingProvider": "openai",
-                "baseUrl": "https://api.openai.com/v1",
-                "apiKey": "sk-test-openai",
-            },
-        ).json()["connectionId"]
-        c.post(f"/v1/providers/{conn_id}/discover", headers=ha)
-
-        # Register multiple independent connected platforms
+        # Register multiple independent connected platforms, each with its own dedicated AI provider key
         p1 = c.post(
             "/v1/applications",
             headers=ha,
@@ -204,6 +192,32 @@ def test_economical_openai_selection_and_multiple_platform_request_attribution()
             headers=ha,
             json={"name": "EliteBooks Finance", "defaultRoutingProfile": "lowest_cost"},
         ).json()
+
+        conn_p1 = c.post(
+            "/v1/providers",
+            headers=ha,
+            json={
+                "name": "ichancetek OpenAI",
+                "servingProvider": "openai",
+                "applicationId": p1["applicationId"],
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-test-openai-p1",
+            },
+        ).json()["connectionId"]
+        c.post(f"/v1/providers/{conn_p1}/discover", headers=ha)
+
+        conn_p2 = c.post(
+            "/v1/providers",
+            headers=ha,
+            json={
+                "name": "EliteBooks OpenAI",
+                "servingProvider": "openai",
+                "applicationId": p2["applicationId"],
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-test-openai-p2",
+            },
+        ).json()["connectionId"]
+        c.post(f"/v1/providers/{conn_p2}/discover", headers=ha)
 
         k1 = c.post(
             "/v1/api-keys",

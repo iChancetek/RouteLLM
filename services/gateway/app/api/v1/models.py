@@ -31,18 +31,29 @@ def list_tenant_models(
     model_family: Optional[ModelFamily] = Query(default=None),
     modality: Optional[str] = Query(default=None),
     connection_id: Optional[str] = Query(default=None),
+    application_id: Optional[str] = Query(default=None),
     enabled_only: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=250),
     principal: GatewayPrincipal = Depends(get_readable_principal),
     repo: RouteLLMRepository = Depends(get_repository),
 ) -> List[ModelRegistryEntry]:
     """List distinct route candidates for the authenticated tenant (Firebase Auth or API key)."""
+    effective_app_id = application_id
+    if not effective_app_id and len(principal.application_ids) == 1:
+        effective_app_id = principal.application_ids[0]
+    if principal.application_ids and effective_app_id and effective_app_id not in principal.application_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API key is not authorized for the requested application.",
+        )
+
     items = repo.list_models(
         principal.tenant_id,
         serving_provider=serving_provider,
         model_family=model_family,
         modality=modality,
         connection_id=connection_id,
+        application_id=effective_app_id,
         enabled_only=enabled_only,
         limit=limit,
     )

@@ -49,6 +49,9 @@ export function ProvidersView() {
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ServingProvider>("openai");
+  const [selectedAppId, setSelectedAppId] = useState<string>("");
+  const [appFilterId, setAppFilterId] = useState<string>("");
+  const [assignDraftByConn, setAssignDraftByConn] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [region, setRegion] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -92,6 +95,9 @@ export function ProvidersView() {
       setApplications(appList);
       setApiKeys(keyList);
       setAgents(agentList);
+      if (!selectedAppId && appList.length > 0) {
+        setSelectedAppId(appList[0].applicationId);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load providers.");
     }
@@ -139,10 +145,47 @@ export function ProvidersView() {
   );
 
   const displayedConnections = useMemo(() => {
-    if (filterMode === "active_healthy") return healthyActiveConnections;
-    if (filterMode === "attention") return attentionConnections;
-    return connections;
-  }, [connections, healthyActiveConnections, attentionConnections, filterMode]);
+    let base = connections;
+    if (filterMode === "active_healthy") base = healthyActiveConnections;
+    else if (filterMode === "attention") base = attentionConnections;
+
+    if (appFilterId === "__unassigned__") {
+      return base.filter((c) => !c.applicationId);
+    }
+    if (appFilterId) {
+      return base.filter((c) => c.applicationId === appFilterId);
+    }
+    return base;
+  }, [connections, healthyActiveConnections, attentionConnections, filterMode, appFilterId]);
+
+  const appNameById = useMemo(
+    () => new Map(applications.map((a) => [a.applicationId, a.name])),
+    [applications]
+  );
+
+  async function handleAssignApplication(connectionId: string, targetAppId: string) {
+    if (!activeTenantId) return;
+    setBusyId(connectionId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.updateProvider(token, activeTenantId, connectionId, {
+        applicationId: targetAppId,
+      });
+      const targetName = targetAppId
+        ? (appNameById.get(targetAppId) ?? targetAppId)
+        : "Unassigned (Workspace / Playground Only)";
+      setFeedback(
+        `Provider connection assigned exclusively to ${targetName}. Applications never share provider API keys.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to assign provider to application.");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   function handleSelectPreset(provider: ServingProvider) {
     setSelectedProvider(provider);
@@ -168,9 +211,12 @@ export function ProvidersView() {
     try {
       const token = await getIdToken();
       const sanitized = sanitizeProviderApiKey(apiKey);
+      const resolvedAppId =
+        selectedAppId && selectedAppId !== "__workspace__" ? selectedAppId : undefined;
       const res = await gatewayApi.verifyProviderCredentials(token, activeTenantId, {
         name: name.trim() || activePreset?.displayName || selectedProvider,
         servingProvider: selectedProvider,
+        applicationId: resolvedAppId,
         baseUrl: baseUrl.trim() || undefined,
         region: region.trim() || undefined,
         apiKey: sanitized.cleaned || undefined,
@@ -232,9 +278,16 @@ export function ProvidersView() {
       const token = await getIdToken();
       const sanitized = sanitizeProviderApiKey(apiKey);
       const shouldVerifyBeforeSave = verifyOnCreate && !activePreset?.isSelfHosted;
+      const resolvedAppId =
+        selectedAppId && selectedAppId !== "__workspace__" ? selectedAppId : undefined;
+      const ownerAppLabel = resolvedAppId ? appNameById.get(resolvedAppId) : null;
+      const defaultConnName = ownerAppLabel
+        ? `${ownerAppLabel} — ${activePreset?.displayName || selectedProvider}`
+        : activePreset?.displayName || selectedProvider;
       const created = await gatewayApi.createProvider(token, activeTenantId, {
-        name: name.trim() || activePreset?.displayName || selectedProvider,
+        name: name.trim() || defaultConnName,
         servingProvider: selectedProvider,
+        applicationId: resolvedAppId,
         baseUrl: baseUrl.trim() || undefined,
         region: region.trim() || undefined,
         apiKey: sanitized.cleaned || undefined,
@@ -509,6 +562,29 @@ export function ProvidersView() {
           </div>
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-xs font-semibold text-indigo-700 dark:text-cyan-300 mb-1.5">
+                Owner Application (Strict Key Isolation — Never Shared Across Apps)
+              </label>
+              <select
+                value={selectedAppId}
+                onChange={(e) => setSelectedAppId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-obsidian-950 border border-indigo-300 dark:border-cyan-500/40 text-sm text-slate-950 dark:text-white font-medium"
+              >
+                {applications.map((app) => (
+                  <option key={app.applicationId} value={app.applicationId}>
+                    Dedicated to Application: {app.name} ({app.applicationId})
+                  </option>
+                ))}
+                <option value="__workspace__">
+                  Workspace / Console Playground Only (Not accessible to applications)
+                </option>
+              </select>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Every application uses strictly its own OpenAI, Anthropic Claude, Gemini, DeepSeek, or xAI API keys. RouteLLM blocks cross-application provider key sharing at the gateway layer.
+              </p>
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Serving Provider
@@ -711,7 +787,26 @@ export function ProvidersView() {
             </h2>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={appFilterId}
+              onChange={(e) => setAppFilterId(e.target.value)}
+              aria-label="Filter provider connections by application"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold border bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+            >
+              <option value="">All Applications ({connections.length})</option>
+              {applications.map((app) => {
+                const count = connections.filter((c) => c.applicationId === app.applicationId).length;
+                return (
+                  <option key={app.applicationId} value={app.applicationId}>
+                    App: {app.name} ({count})
+                  </option>
+                );
+              })}
+              <option value="__unassigned__">
+                Unassigned / Legacy ({connections.filter((c) => !c.applicationId).length})
+              </option>
+            </select>
             <button
               type="button"
               onClick={() => setFilterMode("all")}
@@ -809,6 +904,16 @@ export function ProvidersView() {
                         <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-mono text-xs uppercase">
                           {conn.servingProvider}
                         </span>
+                        {conn.applicationId ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/35 text-indigo-700 dark:text-indigo-200 text-xs font-semibold inline-flex items-center gap-1">
+                            <Box className="w-3 h-3" />
+                            Dedicated App: {appNameById.get(conn.applicationId) ?? conn.applicationName ?? conn.applicationId}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-800 dark:text-amber-300 text-xs font-semibold">
+                            Unassigned (Not Used By Apps)
+                          </span>
+                        )}
                         <span
                           className={`px-2.5 py-0.5 rounded-full border font-mono text-xs uppercase ${healthColor(
                             conn.healthStatus
@@ -841,6 +946,42 @@ export function ProvidersView() {
                         <p className="text-xs text-rose-600 dark:text-rose-400">
                           Last error: {conn.lastError}
                         </p>
+                      )}
+                      {canWrite && !conn.applicationId && applications.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 p-2 rounded-lg bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30">
+                          <span className="text-xs text-amber-900 dark:text-amber-200 font-medium">
+                            Assign this key exclusively to an application:
+                          </span>
+                          <select
+                            value={assignDraftByConn[conn.connectionId] ?? applications[0].applicationId}
+                            onChange={(e) =>
+                              setAssignDraftByConn((prev) => ({
+                                ...prev,
+                                [conn.connectionId]: e.target.value,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-obsidian-950 border border-amber-300 dark:border-amber-500/40 text-xs text-slate-900 dark:text-white"
+                          >
+                            {applications.map((a) => (
+                              <option key={a.applicationId} value={a.applicationId}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busyId === conn.connectionId}
+                            onClick={() =>
+                              void handleAssignApplication(
+                                conn.connectionId,
+                                assignDraftByConn[conn.connectionId] ?? applications[0].applicationId
+                              )
+                            }
+                            className="keep-white px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-60"
+                          >
+                            Assign to App
+                          </button>
+                        </div>
                       )}
                     </div>
 

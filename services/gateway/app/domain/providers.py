@@ -221,6 +221,7 @@ class ProviderConnectionCreateRequest(BaseModel):
 
     name: str = Field(min_length=2, max_length=100)
     serving_provider: ServingProvider = Field(alias="servingProvider")
+    application_id: Optional[str] = Field(default=None, alias="applicationId")
     base_url: Optional[str] = Field(default=None, alias="baseUrl")
     region: Optional[str] = None
     auth_type: Literal["bearer", "x_api_key", "query_or_header", "custom_header", "none"] = Field(
@@ -239,6 +240,7 @@ class ProviderConnectionUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    application_id: Optional[str] = Field(default=None, alias="applicationId")
     base_url: Optional[str] = Field(default=None, alias="baseUrl")
     region: Optional[str] = None
     priority: Optional[int] = Field(default=None, ge=1, le=1000)
@@ -259,6 +261,8 @@ class ProviderConnectionRecord(BaseModel):
 
     connection_id: str = Field(alias="connectionId")
     tenant_id: str = Field(alias="tenantId")
+    application_id: Optional[str] = Field(default=None, alias="applicationId")
+    application_name: Optional[str] = Field(default=None, alias="applicationName")
     name: str
     serving_provider: ServingProvider = Field(alias="servingProvider")
     protocol: ProviderProtocol
@@ -341,6 +345,7 @@ class ModelRegistryEntry(BaseModel):
 
     entry_id: str = Field(alias="entryId")
     tenant_id: str = Field(alias="tenantId")
+    application_id: Optional[str] = Field(default=None, alias="applicationId")
     connection_id: str = Field(alias="connectionId")
     connection_name: str = Field(alias="connectionName")
     serving_provider: ServingProvider = Field(alias="servingProvider")

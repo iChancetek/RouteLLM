@@ -158,12 +158,35 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const [togglingStatusAppId, setTogglingStatusAppId] = useState<string | null>(null);
   const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
 
-  // Inline Quick-Connect Provider inside Step 2 (when 0 providers connected)
-  const [quickProvider, setQuickProvider] = useState<ServingProvider>("openai");
-  const [quickProviderUrl, setQuickProviderUrl] = useState("https://api.openai.com/v1");
-  const [quickProviderKey, setQuickProviderKey] = useState("");
-  const [quickKeyNote, setQuickKeyNote] = useState<string | null>(null);
-  const [connectingProvider, setConnectingProvider] = useState(false);
+  // Dedicated Per-Application AI Provider Keys during Wizard Setup (strictly isolated, never shared)
+  const [wizardProviders, setWizardProviders] = useState<
+    Array<{
+      rowId: string;
+      servingProvider: ServingProvider;
+      baseUrl: string;
+      apiKey: string;
+      keyNote: string | null;
+    }>
+  >([
+    {
+      rowId: "wprov_0",
+      servingProvider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "",
+      keyNote: null,
+    },
+  ]);
+  const [wizardVerifyKeys, setWizardVerifyKeys] = useState(true);
+
+  // Per-Application Dedicated Provider Key Management inside each Application Card
+  const [addProviderForAppId, setAddProviderForAppId] = useState<string | null>(null);
+  const [appProvType, setAppProvType] = useState<ServingProvider>("openai");
+  const [appProvUrl, setAppProvUrl] = useState("https://api.openai.com/v1");
+  const [appProvKey, setAppProvKey] = useState("");
+  const [appProvKeyNote, setAppProvKeyNote] = useState<string | null>(null);
+  const [appProvVerifyOnCreate, setAppProvVerifyOnCreate] = useState(true);
+  const [savingAppProvider, setSavingAppProvider] = useState(false);
+  const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
 
   // Provisioned / Active App Integration Studio state
   const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
@@ -188,19 +211,29 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
   const canWriteKeys = permissions.includes("api_keys:write");
   const canWriteProviders = permissions.includes("providers:write");
 
-  const healthyProviders = useMemo(
-    () => providers.filter((p) => p.enabled && p.healthStatus !== "unhealthy"),
+  const unassignedProviders = useMemo(
+    () => providers.filter((p) => !p.applicationId && p.healthStatus !== "unhealthy"),
     [providers]
   );
 
-  const activePreset = useMemo(
-    () => providerPresets.find((p) => p.servingProvider === quickProvider) ?? null,
-    [providerPresets, quickProvider]
+  const dedicatedHealthyProviders = useMemo(
+    () => providers.filter((p) => Boolean(p.applicationId) && p.enabled && p.healthStatus !== "unhealthy"),
+    [providers]
   );
 
-  const quickUrlWarning = useMemo(
-    () => detectProviderUrlMismatch(quickProviderUrl, activePreset),
-    [quickProviderUrl, activePreset]
+  const appsWithOwnProvidersCount = useMemo(
+    () => new Set(dedicatedHealthyProviders.map((p) => p.applicationId)).size,
+    [dedicatedHealthyProviders]
+  );
+
+  const activeAppProvPreset = useMemo(
+    () => providerPresets.find((p) => p.servingProvider === appProvType) ?? null,
+    [providerPresets, appProvType]
+  );
+
+  const appProvUrlWarning = useMemo(
+    () => detectProviderUrlMismatch(appProvUrl, activeAppProvPreset),
+    [appProvUrl, activeAppProvPreset]
   );
 
   async function load() {
@@ -309,35 +342,102 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
     }
   }
 
-  function handleSelectQuickProvider(provider: ServingProvider) {
-    setQuickProvider(provider);
+  function defaultBaseUrlFor(provider: ServingProvider): string {
     const preset = providerPresets.find((p) => p.servingProvider === provider);
-    setQuickProviderUrl(preset?.defaultBaseUrl ?? "");
+    if (preset?.defaultBaseUrl) return preset.defaultBaseUrl;
+    const fallbacks: Partial<Record<ServingProvider, string>> = {
+      openai: "https://api.openai.com/v1",
+      anthropic: "https://api.anthropic.com/v1",
+      gemini: "https://generativelanguage.googleapis.com/v1beta",
+      deepseek: "https://api.deepseek.com/v1",
+      xai: "https://api.x.ai/v1",
+      groq: "https://api.groq.com/openai/v1",
+      together: "https://api.together.xyz/v1",
+      fireworks: "https://api.fireworks.ai/inference/v1",
+      moonshot: "https://api.moonshot.ai/v1",
+      zhipu: "https://api.z.ai/api/paas/v4",
+    };
+    return fallbacks[provider] ?? "";
   }
 
-  async function handleQuickConnectProvider(e: React.FormEvent) {
+  function handleSelectAppProvType(provider: ServingProvider) {
+    setAppProvType(provider);
+    setAppProvUrl(defaultBaseUrlFor(provider));
+    const preset = providerPresets.find((p) => p.servingProvider === provider);
+    if (preset) setAppProvVerifyOnCreate(!preset.isSelfHosted);
+  }
+
+  function addWizardProviderRow() {
+    const used = new Set(wizardProviders.map((r) => r.servingProvider));
+    const nextProv: ServingProvider = !used.has("anthropic")
+      ? "anthropic"
+      : !used.has("gemini")
+        ? "gemini"
+        : !used.has("deepseek")
+          ? "deepseek"
+          : !used.has("xai")
+            ? "xai"
+            : "openai";
+    setWizardProviders((prev) => [
+      ...prev,
+      {
+        rowId: `wprov_${Date.now()}_${prev.length}`,
+        servingProvider: nextProv,
+        baseUrl: defaultBaseUrlFor(nextProv),
+        apiKey: "",
+        keyNote: null,
+      },
+    ]);
+  }
+
+  function updateWizardProviderRow(
+    rowId: string,
+    patch: Partial<{
+      servingProvider: ServingProvider;
+      baseUrl: string;
+      apiKey: string;
+      keyNote: string | null;
+    }>
+  ) {
+    setWizardProviders((prev) =>
+      prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row))
+    );
+  }
+
+  function removeWizardProviderRow(rowId: string) {
+    setWizardProviders((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.rowId !== rowId)));
+  }
+
+  async function handleAddDedicatedProviderForApp(e: React.FormEvent, app: ApplicationRecord) {
     e.preventDefault();
     if (!activeTenantId) return;
     setError(null);
     setFeedback(null);
-    setConnectingProvider(true);
+    setSavingAppProvider(true);
     try {
       const token = await getIdToken();
-      const sanitized = sanitizeProviderApiKey(quickProviderKey);
-      if (sanitized.wasSanitized && sanitized.note) {
-        setQuickKeyNote(sanitized.note);
-      }
+      const sanitized = sanitizeProviderApiKey(appProvKey);
+      const preset = providerPresets.find((p) => p.servingProvider === appProvType);
+      const shouldVerify = appProvVerifyOnCreate && !preset?.isSelfHosted;
       const created = await gatewayApi.createProvider(token, activeTenantId, {
-        name: activePreset?.displayName ?? quickProvider,
-        servingProvider: quickProvider,
-        baseUrl: quickProviderUrl.trim() || activePreset?.defaultBaseUrl || undefined,
+        name: `${app.name} — ${preset?.displayName ?? appProvType}`,
+        servingProvider: appProvType,
+        applicationId: app.applicationId,
+        baseUrl: appProvUrl.trim() || preset?.defaultBaseUrl || undefined,
         apiKey: sanitized.cleaned || undefined,
         priority: 100,
+        verifyOnCreate: shouldVerify,
       });
 
-      const testRes = await gatewayApi.testProvider(token, activeTenantId, created.connectionId);
-      let discovered = 0;
-      if (testRes.status === "healthy") {
+      let healthStatus = created.healthStatus;
+      let latencyMs = created.lastLatencyMs ?? 0;
+      let discovered = created.discoveredModelsCount ?? 0;
+      if (!shouldVerify || healthStatus === "unverified") {
+        const testRes = await gatewayApi.testProvider(token, activeTenantId, created.connectionId);
+        healthStatus = testRes.status;
+        latencyMs = testRes.latencyMs ?? 0;
+      }
+      if (healthStatus === "healthy" && discovered === 0) {
         try {
           const disc = await gatewayApi.discoverProviderModels(
             token,
@@ -346,21 +446,86 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
           );
           discovered = disc.discoveredCount;
         } catch {
-          // provider connected & healthy even if discovery endpoint differs
+          // healthy even if model listing differs
         }
       }
 
-      setQuickProviderKey("");
+      setAppProvKey("");
+      setAppProvKeyNote(null);
+      setAddProviderForAppId(null);
       setFeedback(
-        testRes.status === "healthy"
-          ? `${created.name} connected & verified healthy (${testRes.latencyMs ?? 0} ms, ${discovered} models synced). Ready to launch your app!`
-          : `${created.name} saved, but health check returned "${testRes.status}": ${testRes.errorMessage ?? "verify API key & endpoint URL."}`
+        healthStatus === "healthy"
+          ? `Connected ${preset?.displayName ?? appProvType} exclusively to "${app.name}" (${Math.round(latencyMs)} ms · ${discovered} models discovered).`
+          : `Saved ${preset?.displayName ?? appProvType} for "${app.name}" (status: ${healthStatus}).`
       );
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to connect provider.");
+      setError(err instanceof Error ? err.message : "Failed to connect dedicated provider key.");
     } finally {
-      setConnectingProvider(false);
+      setSavingAppProvider(false);
+    }
+  }
+
+  async function handleAssignExistingProviderToApp(
+    connectionId: string,
+    connName: string,
+    app: ApplicationRecord
+  ) {
+    if (!activeTenantId) return;
+    setBusyProviderId(connectionId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.updateProvider(token, activeTenantId, connectionId, {
+        applicationId: app.applicationId,
+      });
+      setFeedback(
+        `Assigned "${connName}" exclusively to "${app.name}". Other applications can no longer access this key.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to assign provider key.");
+    } finally {
+      setBusyProviderId(null);
+    }
+  }
+
+  async function handleDeleteAppProvider(connectionId: string, connName: string) {
+    if (!activeTenantId) return;
+    setBusyProviderId(connectionId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      await gatewayApi.deleteProvider(token, activeTenantId, connectionId);
+      setFeedback(`Removed dedicated provider key "${connName}" and purged its secret.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove provider key.");
+    } finally {
+      setBusyProviderId(null);
+    }
+  }
+
+  async function handleTestAppProvider(connectionId: string) {
+    if (!activeTenantId) return;
+    setBusyProviderId(connectionId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const token = await getIdToken();
+      const res = await gatewayApi.testProvider(token, activeTenantId, connectionId);
+      setFeedback(
+        res.status === "healthy"
+          ? `Dedicated provider key verified healthy (${res.latencyMs ?? 0} ms · ${res.modelsAccessible ?? 0} models accessible).`
+          : `Health check status: ${res.status} — ${res.errorMessage ?? "verify API key."}`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to test provider key.");
+    } finally {
+      setBusyProviderId(null);
     }
   }
 
@@ -401,6 +566,51 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         monthlyBudgetUsd: budget ? Number(budget) : undefined,
       });
 
+      // Connect each dedicated AI provider API key strictly bound to THIS new application
+      const configuredRows = wizardProviders.filter((r) => r.apiKey.trim().length > 0);
+      let connectedProvidersCount = 0;
+      let totalDiscoveredModels = 0;
+      const providerErrors: string[] = [];
+      if (canWriteProviders && configuredRows.length > 0) {
+        for (const row of configuredRows) {
+          const preset = providerPresets.find((p) => p.servingProvider === row.servingProvider);
+          const sanitized = sanitizeProviderApiKey(row.apiKey);
+          const shouldVerify = wizardVerifyKeys && !preset?.isSelfHosted;
+          try {
+            const createdConn = await gatewayApi.createProvider(token, activeTenantId, {
+              name: `${createdApp.name} — ${preset?.displayName ?? row.servingProvider}`,
+              servingProvider: row.servingProvider,
+              applicationId: createdApp.applicationId,
+              baseUrl: row.baseUrl.trim() || preset?.defaultBaseUrl || undefined,
+              apiKey: sanitized.cleaned,
+              priority: 100,
+              verifyOnCreate: shouldVerify,
+            });
+            connectedProvidersCount += 1;
+            let discCount = createdConn.discoveredModelsCount ?? 0;
+            if (createdConn.healthStatus === "healthy" && discCount === 0) {
+              try {
+                const disc = await gatewayApi.discoverProviderModels(
+                  token,
+                  activeTenantId,
+                  createdConn.connectionId
+                );
+                discCount = disc.discoveredCount;
+              } catch {
+                // healthy even if model listing differs
+              }
+            }
+            totalDiscoveredModels += discCount;
+          } catch (provErr) {
+            providerErrors.push(
+              `${preset?.displayName ?? row.servingProvider}: ${
+                provErr instanceof Error ? provErr.message : "failed to connect"
+              }`
+            );
+          }
+        }
+      }
+
       let issuedSecret: string | null = null;
       if (autoIssueKey && canWriteKeys) {
         const expDays: 1 | 30 | 90 | null =
@@ -429,12 +639,26 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
 
       setAppName("");
       setAppDescription("");
+      setWizardProviders([
+        {
+          rowId: `wprov_${Date.now()}`,
+          servingProvider: "openai",
+          baseUrl: defaultBaseUrlFor("openai") || "https://api.openai.com/v1",
+          apiKey: "",
+          keyNote: null,
+        },
+      ]);
       setExpandedAppId(createdApp.applicationId);
       setWizardOpen(false);
+      if (providerErrors.length > 0) {
+        setError(
+          `Application "${createdApp.name}" was created, but some provider keys failed verification: ${providerErrors.join(" | ")}. Add or fix them inside the application's Studio below.`
+        );
+      }
       setFeedback(
         issuedSecret
-          ? `Application "${createdApp.name}" registered and scoped virtual API key minted! Copy your .env snippet below and click "Verify Connection Live".`
-          : `Application "${createdApp.name}" registered in Firestore.`
+          ? `Application "${createdApp.name}" registered with ${connectedProvidersCount} dedicated AI provider key${connectedProvidersCount === 1 ? "" : "s"} (${totalDiscoveredModels} models) and scoped virtual API key minted!`
+          : `Application "${createdApp.name}" registered with ${connectedProvidersCount} dedicated AI provider key${connectedProvidersCount === 1 ? "" : "s"}.`
       );
       await load();
     } catch (err) {
@@ -620,6 +844,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         const token = await getIdToken();
         const chatRes = await gatewayApi.invokeChatCompletion(token, activeTenantId, {
           model: "auto",
+          application_id: app.applicationId,
           routing_profile: (app.defaultRoutingProfile as RoutingProfile) || "balanced",
           messages: [
             {
@@ -781,7 +1006,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
         <div className="future-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${healthyProviders.length > 0
+              className={`w-8 h-8 rounded-xl border flex items-center justify-center ${dedicatedHealthyProviders.length > 0
                 ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-600 dark:text-emerald-300"
                 : "bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-600 dark:text-amber-300"
                 }`}
@@ -790,19 +1015,16 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-900 dark:text-white">
-                1. AI Providers
+                1. Dedicated App AI Keys
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {healthyProviders.length > 0
-                  ? `${healthyProviders.length} ready (${healthyProviders
-                    .map((p) => p.name)
-                    .slice(0, 2)
-                    .join(", ")})`
-                  : "Connect OpenAI, Claude, or Gemini"}
+                {dedicatedHealthyProviders.length > 0
+                  ? `${dedicatedHealthyProviders.length} isolated key${dedicatedHealthyProviders.length === 1 ? "" : "s"} across ${appsWithOwnProvidersCount}/${apps.length || 1} app${apps.length === 1 ? "" : "s"}`
+                  : "Each app uses its own AI keys (never shared)"}
               </p>
             </div>
           </div>
-          {healthyProviders.length > 0 ? (
+          {dedicatedHealthyProviders.length > 0 ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
           ) : (
             <button
@@ -810,7 +1032,7 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
               onClick={() => onNavigate?.("providers")}
               className="text-[11px] font-semibold text-indigo-600 dark:text-cyan-300 hover:underline shrink-0"
             >
-              Connect →
+              Manage →
             </button>
           )}
         </div>
@@ -979,201 +1201,181 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
             )}
           </div>
 
-          {/* Step 2: Provider Check (or inline Quick Connect if 0 providers) */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+          {/* Step 2: Dedicated Per-Application AI Provider API Keys (Strictly Isolated — Never Shared) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
                   2
                 </span>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                  AI Provider Backing Your Application
+                  This Application&apos;s Own AI Provider API Keys (Strictly Isolated · Never Shared)
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate?.("providers")}
-                className="text-[11px] text-indigo-600 dark:text-cyan-300 hover:underline font-medium"
-              >
-                Manage All Providers →
-              </button>
+              {canWriteProviders && (
+                <button
+                  type="button"
+                  onClick={addWizardProviderRow}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border border-indigo-200 dark:border-cyan-400/30 text-[11px] font-semibold text-indigo-700 dark:text-cyan-200 inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Another Provider (Claude, Gemini, Grok...)
+                </button>
+              )}
             </div>
 
-            {healthyProviders.length > 0 ? (
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300 font-medium">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>
-                      {healthyProviders.length} AI provider
-                      {healthyProviders.length === 1 ? " is" : "s are"} connected and ready to serve
-                      this application.
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-emerald-700 dark:text-emerald-300/80 font-mono">
-                    {allowedProviders.length === 0
-                      ? "Auto-routing across all providers"
-                      : `Restricted to: ${allowedProviders.join(", ")}`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setAllowedProviders([])}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${allowedProviders.length === 0
-                      ? "bg-emerald-600 text-white border-emerald-600"
-                      : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                      }`}
-                  >
-                    All Connected Providers (Auto-Route)
-                  </button>
-                  {healthyProviders.map((prov) => {
-                    const active = allowedProviders.includes(prov.servingProvider);
-                    return (
-                      <button
-                        key={prov.connectionId}
-                        type="button"
-                        onClick={() =>
-                          setAllowedProviders((prev) =>
-                            prev.includes(prov.servingProvider)
-                              ? prev.filter((x) => x !== prov.servingProvider)
-                              : [...prev, prov.servingProvider]
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${active
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-white dark:bg-obsidian-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                          }`}
-                      >
-                        {prov.name} ({prov.healthStatus})
-                      </button>
-                    );
-                  })}
+            <div className="p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-400/25 space-y-3">
+              <div className="flex items-start gap-2 text-xs text-indigo-950 dark:text-indigo-200">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-cyan-400" />
+                <div>
+                  <p className="font-semibold">
+                    Every application uses strictly its own AI API keys (OpenAI, Claude, Gemini, DeepSeek, xAI...)
+                  </p>
+                  <p className="text-[11px] opacity-85 mt-0.5">
+                    Keys entered here are stored encrypted in Secret Manager and bound exclusively to
+                    this application. Other applications in your workspace can never use or share
+                    these keys.
+                  </p>
                 </div>
               </div>
-            ) : canWriteProviders ? (
-              <form
-                onSubmit={handleQuickConnectProvider}
-                className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-3"
-              >
-                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <div>
-                    <p className="font-semibold">
-                      Connect at least one AI provider (takes 10 seconds)
-                    </p>
-                    <p className="text-[11px] opacity-90 mt-0.5">
-                      Paste your OpenAI, Anthropic, Gemini, or Groq API key below. Keep the default
-                      AI provider API URL — do not enter your own website domain here.
-                    </p>
+
+              {canWriteProviders ? (
+                <div className="space-y-2.5">
+                  {wizardProviders.map((row, idx) => {
+                    const rowPreset =
+                      providerPresets.find((p) => p.servingProvider === row.servingProvider) ?? null;
+                    const rowUrlWarn = detectProviderUrlMismatch(row.baseUrl, rowPreset);
+                    return (
+                      <div
+                        key={row.rowId}
+                        className="p-3 rounded-xl bg-white dark:bg-obsidian-950 border border-slate-200 dark:border-slate-800 space-y-2"
+                      >
+                        <div className="grid sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              AI Provider #{idx + 1}
+                            </label>
+                            <select
+                              value={row.servingProvider}
+                              onChange={(e) => {
+                                const prov = e.target.value as ServingProvider;
+                                updateWizardProviderRow(row.rowId, {
+                                  servingProvider: prov,
+                                  baseUrl: defaultBaseUrlFor(prov),
+                                });
+                              }}
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                            >
+                              {(providerPresets.length > 0
+                                ? providerPresets
+                                : [
+                                    { servingProvider: "openai" as ServingProvider, displayName: "OpenAI" },
+                                    { servingProvider: "anthropic" as ServingProvider, displayName: "Anthropic Claude" },
+                                    { servingProvider: "gemini" as ServingProvider, displayName: "Google Gemini" },
+                                    { servingProvider: "deepseek" as ServingProvider, displayName: "DeepSeek" },
+                                    { servingProvider: "xai" as ServingProvider, displayName: "xAI (Grok)" },
+                                  ]
+                              ).map((p) => (
+                                <option key={p.servingProvider} value={p.servingProvider}>
+                                  {p.displayName}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Provider API URL (Keep Default)
+                            </label>
+                            <input
+                              type="url"
+                              value={row.baseUrl}
+                              onChange={(e) =>
+                                updateWizardProviderRow(row.rowId, { baseUrl: e.target.value })
+                              }
+                              placeholder="https://api.openai.com/v1"
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div className={wizardProviders.length > 1 ? "sm:col-span-4" : "sm:col-span-5"}>
+                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              App&apos;s {rowPreset?.displayName ?? row.servingProvider} API Key (BYOK)
+                            </label>
+                            <input
+                              type="password"
+                              value={row.apiKey}
+                              onChange={(e) => {
+                                const res = sanitizeProviderApiKey(e.target.value);
+                                updateWizardProviderRow(row.rowId, {
+                                  apiKey: res.cleaned,
+                                  keyNote: res.wasSanitized ? (res.note ?? null) : null,
+                                });
+                              }}
+                              placeholder="sk-... / sk-ant-... (paste raw key)"
+                              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-obsidian-900 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          {wizardProviders.length > 1 && (
+                            <div className="sm:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => removeWizardProviderRow(row.rowId)}
+                                title="Remove provider row"
+                                className="p-2 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {row.keyNote && (
+                          <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                            {row.keyNote}
+                          </p>
+                        )}
+                        {rowUrlWarn && (
+                          <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
+                            <span>{rowUrlWarn.message}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateWizardProviderRow(row.rowId, { baseUrl: rowUrlWarn.expectedUrl })
+                              }
+                              className="px-2 py-0.5 rounded bg-rose-600 text-white font-semibold shrink-0"
+                            >
+                              Reset URL
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={wizardVerifyKeys}
+                        onChange={(e) => setWizardVerifyKeys(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Pre-flight verify each API key live before saving (blocks 401 keys)</span>
+                    </label>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      You can also add or rotate this app&apos;s AI keys anytime inside its Studio card.
+                    </span>
                   </div>
                 </div>
-
-                <div className="grid sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      AI Provider
-                    </label>
-                    <select
-                      value={quickProvider}
-                      onChange={(e) => handleSelectQuickProvider(e.target.value as ServingProvider)}
-                      className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-                    >
-                      {(providerPresets.length > 0
-                        ? providerPresets
-                        : [
-                          {
-                            servingProvider: "openai" as ServingProvider,
-                            displayName: "OpenAI",
-                          },
-                          {
-                            servingProvider: "anthropic" as ServingProvider,
-                            displayName: "Anthropic Claude",
-                          },
-                          {
-                            servingProvider: "gemini" as ServingProvider,
-                            displayName: "Google Gemini",
-                          },
-                        ]
-                      ).map((p) => (
-                        <option key={p.servingProvider} value={p.servingProvider}>
-                          {p.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Provider API Base URL (Keep Default)
-                    </label>
-                    <input
-                      type="url"
-                      value={quickProviderUrl}
-                      onChange={(e) => setQuickProviderUrl(e.target.value)}
-                      placeholder="https://api.openai.com/v1"
-                      className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Provider API Key (BYOK → Secret Store)
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      value={quickProviderKey}
-                      onChange={(e) => {
-                        const res = sanitizeProviderApiKey(e.target.value);
-                        setQuickProviderKey(res.cleaned);
-                        setQuickKeyNote(res.wasSanitized ? (res.note ?? null) : null);
-                      }}
-                      placeholder="sk-... (paste raw key)"
-                      className="w-full px-3 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                {quickKeyNote && (
-                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                    {quickKeyNote}
-                  </p>
-                )}
-
-                {quickUrlWarning && (
-                  <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
-                    <span>{quickUrlWarning.message}</span>
-                    <button
-                      type="button"
-                      onClick={() => setQuickProviderUrl(quickUrlWarning.expectedUrl)}
-                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-semibold"
-                    >
-                      Reset to {quickUrlWarning.expectedUrl}
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={connectingProvider}
-                    className="keep-white px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
-                  >
-                    {connectingProvider ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Plug className="w-3.5 h-3.5" />
-                    )}
-                    Connect, Test & Discover Models
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <p className="text-xs text-slate-500">
-                No providers connected yet. Ask a workspace admin to connect a provider in Providers.
-              </p>
-            )}
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Ask a workspace admin with provider permissions to attach this application&apos;s
+                  dedicated OpenAI / Claude / Gemini keys.
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Step 3: Name App, Policies & Provision */}
@@ -1462,6 +1664,10 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
               const isEditing = editingAppId === app.applicationId;
               const appScopedKeys = keysForApp(app.applicationId);
               const activeScopedCount = appScopedKeys.filter((k) => k.status === "active").length;
+              const appProviders = providers.filter((p) => p.applicationId === app.applicationId);
+              const healthyAppProviders = appProviders.filter(
+                (p) => p.enabled && p.healthStatus !== "unhealthy"
+              );
               const mintedSecret = mintedSecretsByApp[app.applicationId] ?? null;
               const showSecret = Boolean(revealSecretByApp[app.applicationId]);
               const projectObj = projects.find((p) => p.projectId === app.projectId);
@@ -1512,6 +1718,22 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                           <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-400/30 text-blue-700 dark:text-blue-300 text-xs font-mono">
                             profile: {app.defaultRoutingProfile}
                           </span>
+                          {healthyAppProviders.length > 0 ? (
+                            <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/35 text-indigo-700 dark:text-indigo-200 text-xs font-mono font-semibold inline-flex items-center gap-1">
+                              <Plug className="w-3 h-3" />
+                              {healthyAppProviders.length} own AI key
+                              {healthyAppProviders.length === 1 ? "" : "s"} (
+                              {Array.from(
+                                new Set(healthyAppProviders.map((p) => p.servingProvider))
+                              ).join(", ")}
+                              )
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/40 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              No own AI keys yet
+                            </span>
+                          )}
                           {projectObj && (
                             <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 text-xs font-mono">
                               {projectObj.name}
@@ -1812,6 +2034,242 @@ export function ApplicationsView({ onNavigate }: ApplicationsViewProps) {
                   {/* Expanded Integration & Verification Studio */}
                   {isExpanded && (
                     <div className="px-4 sm:px-5 pb-5 pt-4 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-black/20 space-y-5">
+                      {/* Dedicated Per-Application AI Provider Keys (Strict Isolation — Never Shared) */}
+                      <div className="p-4 rounded-xl bg-white dark:bg-obsidian-950 border border-indigo-200/80 dark:border-indigo-500/30 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold text-slate-950 dark:text-white flex items-center gap-1.5">
+                              <Plug className="w-4 h-4 text-indigo-600 dark:text-cyan-400" />
+                              Dedicated AI Provider API Keys for {app.name} ({appProviders.length})
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Strictly isolated to {app.name}. This application routes exclusively
+                              through its own provider API keys (OpenAI, Claude, Gemini, DeepSeek,
+                              xAI...) and never shares keys with other applications.
+                            </p>
+                          </div>
+                          {canWriteProviders && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAddProviderForAppId(
+                                  addProviderForAppId === app.applicationId
+                                    ? null
+                                    : app.applicationId
+                                )
+                              }
+                              className="keep-white px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              {addProviderForAppId === app.applicationId
+                                ? "Cancel"
+                                : "Add AI Provider Key"}
+                            </button>
+                          )}
+                        </div>
+
+                        {appProviders.length === 0 ? (
+                          <div className="p-3 rounded-lg bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                            <p className="font-medium">
+                              No dedicated AI provider API keys are attached to {app.name} yet. Add
+                              this app&apos;s own OpenAI, Anthropic Claude, Gemini, DeepSeek, or xAI
+                              key to enable routing.
+                            </p>
+                            {canWriteProviders && unassignedProviders.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <span className="text-[11px] font-semibold">
+                                  Or assign an existing unassigned workspace key exclusively to{" "}
+                                  {app.name}:
+                                </span>
+                                {unassignedProviders.map((up) => (
+                                  <button
+                                    key={`assign-${app.applicationId}-${up.connectionId}`}
+                                    type="button"
+                                    disabled={busyProviderId === up.connectionId}
+                                    onClick={() =>
+                                      void handleAssignExistingProviderToApp(
+                                        up.connectionId,
+                                        up.name,
+                                        app
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-md bg-white dark:bg-obsidian-950 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 border border-amber-300 dark:border-amber-400/40 text-indigo-700 dark:text-cyan-300 text-[11px] font-semibold"
+                                  >
+                                    Assign {up.name} ({up.servingProvider} · {up.maskedKey})
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="grid sm:grid-cols-2 gap-2.5">
+                            {appProviders.map((prov) => (
+                              <div
+                                key={prov.connectionId}
+                                className="p-3 rounded-xl bg-slate-50 dark:bg-obsidian-900/70 border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-slate-950 dark:text-white truncate">
+                                      {prov.name}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] uppercase">
+                                      {prov.servingProvider}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] uppercase ${
+                                        prov.healthStatus === "healthy"
+                                          ? "bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                          : prov.healthStatus === "unhealthy"
+                                            ? "bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                            : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                      }`}
+                                    >
+                                      {prov.healthStatus}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-mono text-slate-500 truncate">
+                                    key: {prov.maskedKey} · {prov.discoveredModelsCount} models
+                                    {prov.lastLatencyMs != null
+                                      ? ` · ${Math.round(prov.lastLatencyMs)} ms`
+                                      : ""}
+                                  </p>
+                                </div>
+                                {canWriteProviders && (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={busyProviderId === prov.connectionId}
+                                      onClick={() => void handleTestAppProvider(prov.connectionId)}
+                                      className="px-2 py-1 rounded-md bg-white dark:bg-obsidian-950 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                                    >
+                                      Test
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyProviderId === prov.connectionId}
+                                      onClick={() =>
+                                        void handleDeleteAppProvider(prov.connectionId, prov.name)
+                                      }
+                                      title="Remove dedicated provider key"
+                                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {canWriteProviders && addProviderForAppId === app.applicationId && (
+                          <form
+                            onSubmit={(e) => void handleAddDedicatedProviderForApp(e, app)}
+                            className="p-3.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/30 space-y-3"
+                          >
+                            <div className="grid sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  AI Provider
+                                </label>
+                                <select
+                                  value={appProvType}
+                                  onChange={(e) =>
+                                    handleSelectAppProvType(e.target.value as ServingProvider)
+                                  }
+                                  className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                                >
+                                  {(providerPresets.length > 0
+                                    ? providerPresets
+                                    : [
+                                        { servingProvider: "openai" as ServingProvider, displayName: "OpenAI" },
+                                        { servingProvider: "anthropic" as ServingProvider, displayName: "Anthropic Claude" },
+                                        { servingProvider: "gemini" as ServingProvider, displayName: "Google Gemini" },
+                                        { servingProvider: "deepseek" as ServingProvider, displayName: "DeepSeek" },
+                                        { servingProvider: "xai" as ServingProvider, displayName: "xAI (Grok)" },
+                                      ]
+                                  ).map((p) => (
+                                    <option key={p.servingProvider} value={p.servingProvider}>
+                                      {p.displayName}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Provider API Base URL (Keep Default)
+                                </label>
+                                <input
+                                  type="url"
+                                  value={appProvUrl}
+                                  onChange={(e) => setAppProvUrl(e.target.value)}
+                                  placeholder="https://api.openai.com/v1"
+                                  className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  {app.name}&apos;s API Key (BYOK → Secret Store)
+                                </label>
+                                <input
+                                  type="password"
+                                  required={Boolean(activeAppProvPreset?.requiresApiKey ?? true)}
+                                  value={appProvKey}
+                                  onChange={(e) => {
+                                    const res = sanitizeProviderApiKey(e.target.value);
+                                    setAppProvKey(res.cleaned);
+                                    setAppProvKeyNote(res.wasSanitized ? (res.note ?? null) : null);
+                                  }}
+                                  placeholder="sk-... / sk-ant-... (paste raw key)"
+                                  className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-obsidian-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white"
+                                />
+                              </div>
+                            </div>
+                            {appProvKeyNote && (
+                              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                                {appProvKeyNote}
+                              </p>
+                            )}
+                            {appProvUrlWarning && (
+                              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
+                                <span>{appProvUrlWarning.message}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAppProvUrl(appProvUrlWarning.expectedUrl)}
+                                  className="px-2 py-0.5 rounded bg-rose-600 text-white font-semibold"
+                                >
+                                  Reset URL
+                                </button>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={appProvVerifyOnCreate}
+                                  onChange={(e) => setAppProvVerifyOnCreate(e.target.checked)}
+                                  className="rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>Pre-flight verify API key before saving</span>
+                              </label>
+                              <button
+                                type="submit"
+                                disabled={savingAppProvider}
+                                className="keep-white px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                              >
+                                {savingAppProvider ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                )}
+                                Save &amp; Verify for {app.name}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+
                       {/* One-Time Newly Minted Secret Banner */}
                       {mintedSecret && (
                         <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-400/40 space-y-2.5">

@@ -155,6 +155,12 @@ class RouteLLMRepository(ABC):
         ...
 
     @abstractmethod
+    def get_application(
+        self, tenant_id: str, application_id: str
+    ) -> Optional[ApplicationRecord]:
+        ...
+
+    @abstractmethod
     def create_application(
         self, tenant_id: str, actor_uid: str, req: ApplicationCreateRequest
     ) -> ApplicationRecord:
@@ -265,7 +271,7 @@ class RouteLLMRepository(ABC):
 
     @abstractmethod
     def list_provider_connections(
-        self, tenant_id: str, limit: int = 50
+        self, tenant_id: str, limit: int = 50, *, application_id: Optional[str] = None
     ) -> List[ProviderConnectionRecord]:
         ...
 
@@ -318,6 +324,7 @@ class RouteLLMRepository(ABC):
         model_family: Optional[ModelFamily] = None,
         modality: Optional[str] = None,
         connection_id: Optional[str] = None,
+        application_id: Optional[str] = None,
         enabled_only: bool = False,
         limit: int = 100,
     ) -> List[ModelRegistryEntry]:

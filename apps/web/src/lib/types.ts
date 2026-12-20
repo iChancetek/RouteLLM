@@ -250,6 +250,8 @@ export interface ProviderPresetDescriptor {
 export interface ProviderConnectionRecord {
   connectionId: string;
   tenantId: string;
+  applicationId?: string | null;
+  applicationName?: string | null;
   name: string;
   servingProvider: ServingProvider;
   protocol: string;
@@ -285,6 +287,7 @@ export interface ProviderHealthCheckResult {
 export interface ModelRegistryEntry {
   entryId: string;
   tenantId: string;
+  applicationId?: string | null;
   connectionId: string;
   connectionName: string;
   servingProvider: ServingProvider;

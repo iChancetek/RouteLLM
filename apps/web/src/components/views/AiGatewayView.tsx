@@ -210,6 +210,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
   // Scope & navigation
   const [activeTab, setActiveTab] = useState<GatewaySectionTab>("overview");
   const [selectedAppIds, setSelectedAppIds] = useState<string[] | null>(null);
+  const [testApplicationId, setTestApplicationId] = useState<string>("");
   const [appDropdownOpen, setAppDropdownOpen] = useState(false);
   const [appSearch, setAppSearch] = useState("");
   const appDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -1080,6 +1081,7 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       const basePayload = {
         model: targetModel,
         messages,
+        application_id: testApplicationId || undefined,
         temperature: temperature ? Number(temperature) : undefined,
         max_tokens: Number(maxTokens) || undefined,
         ...(routingMode === "auto" ? { routing_profile: routingProfile } : {}),
@@ -1369,8 +1371,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                         key={row.id}
                         onClick={() => void openRequestLifecycle(row.id)}
                         className={`cursor-pointer transition-colors ${isSelected
-                            ? "bg-blue-50/70 dark:bg-blue-500/12"
-                            : "hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
+                          ? "bg-blue-50/70 dark:bg-blue-500/12"
+                          : "hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
                           }`}
                       >
                         <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
@@ -1394,8 +1396,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                             </span>
                             <span
                               className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${row.mode === "auto"
-                                  ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                                  : "bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-400"
+                                ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                                : "bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-400"
                                 }`}
                             >
                               {row.mode === "auto" ? "Auto" : "Direct"}
@@ -1505,12 +1507,12 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
                 <span
                   className={`w-2 h-2 rounded-full ${operationalStatus.tone === "emerald"
-                      ? "bg-emerald-500"
-                      : operationalStatus.tone === "amber"
-                        ? "bg-amber-500"
-                        : operationalStatus.tone === "red"
-                          ? "bg-red-500"
-                          : "bg-slate-400"
+                    ? "bg-emerald-500"
+                    : operationalStatus.tone === "amber"
+                      ? "bg-amber-500"
+                      : operationalStatus.tone === "red"
+                        ? "bg-red-500"
+                        : "bg-slate-400"
                     }`}
                 />
                 {operationalStatus.label}
@@ -1522,10 +1524,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
               <span className="inline-flex items-center gap-1.5">
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${feedPaused
-                      ? "bg-amber-500"
-                      : realtimeMode === "live_push"
-                        ? "bg-blue-500"
-                        : "bg-slate-400"
+                    ? "bg-amber-500"
+                    : realtimeMode === "live_push"
+                      ? "bg-blue-500"
+                      : "bg-slate-400"
                     }`}
                 />
                 {feedPaused
@@ -1649,8 +1651,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                       setAppDropdownOpen(false);
                     }}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${selectedAppIds === null
-                        ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium"
-                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+                      ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
                       }`}
                   >
                     <span>All Applications (Combined)</span>
@@ -1667,15 +1669,15 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                         type="button"
                         onClick={() => toggleAppSelection(opt.id)}
                         className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${checked
-                            ? "bg-blue-50/70 dark:bg-blue-500/12 text-slate-900 dark:text-white"
-                            : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+                          ? "bg-blue-50/70 dark:bg-blue-500/12 text-slate-900 dark:text-white"
+                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
                           }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${checked
-                                ? "bg-blue-600 border-blue-600 text-white"
-                                : "border-slate-300 dark:border-white/[0.2]"
+                              ? "bg-blue-600 border-blue-600 text-white"
+                              : "border-slate-300 dark:border-white/[0.2]"
                               }`}
                           >
                             {checked && <Check className="w-3 h-3" />}
@@ -1710,8 +1712,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                     setPage(1);
                   }}
                   className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${timeInterval === opt.id
-                      ? "bg-white dark:bg-white/[0.1] text-slate-950 dark:text-white shadow-xs"
-                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    ? "bg-white dark:bg-white/[0.1] text-slate-950 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                     }`}
                 >
                   {opt.label}
@@ -1767,16 +1769,16 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={`pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-2 ${active
-                    ? "border-blue-600 text-slate-950 dark:text-white dark:border-blue-400"
-                    : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                  ? "border-blue-600 text-slate-950 dark:text-white dark:border-blue-400"
+                  : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
                   }`}
               >
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
                   <span
                     className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${active
-                        ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                        : "bg-slate-100 dark:bg-white/[0.06] text-slate-500 dark:text-slate-400"
+                      ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                      : "bg-slate-100 dark:bg-white/[0.06] text-slate-500 dark:text-slate-400"
                       }`}
                   >
                     {tab.count.toLocaleString()}
@@ -1870,12 +1872,12 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
             </div>
             <span
               className={`text-xs font-medium tabular-nums truncate ${successRatePct == null
-                  ? "text-slate-400"
-                  : successRatePct >= 95
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : successRatePct >= 80
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-red-600 dark:text-red-400"
+                ? "text-slate-400"
+                : successRatePct >= 95
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : successRatePct >= 80
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-red-600 dark:text-red-400"
                 }`}
             >
               {successRatePct != null ? `${successRatePct.toFixed(1)}% success rate` : "No completed calls"}
@@ -2126,8 +2128,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                               setPage(1);
                             }}
                             className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${filterProvider === p.provider
-                                ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                                : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
+                              ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                              : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
                               }`}
                           >
                             <span className="inline-flex items-center gap-2 min-w-0">
@@ -2175,8 +2177,8 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                             setPage(1);
                           }}
                           className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${filterModel === m.key
-                              ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                              : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
+                            ? "bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                            : "hover:bg-slate-50 dark:hover:bg-white/[0.04] text-slate-700 dark:text-slate-200"
                             }`}
                         >
                           <span className="font-mono truncate">{m.modelId}</span>
@@ -2498,10 +2500,10 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
                           <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
                             <span
                               className={`font-medium ${m.successRatePct >= 95
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : m.successRatePct >= 80
-                                    ? "text-amber-600 dark:text-amber-400"
-                                    : "text-red-600 dark:text-red-400"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : m.successRatePct >= 80
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-red-600 dark:text-red-400"
                                 }`}
                             >
                               {m.successRatePct.toFixed(1)}%
@@ -2632,7 +2634,14 @@ export function AiGatewayView({ onNavigate }: AiGatewayViewProps) {
       <GatewayTestDrawer
         open={testDrawerOpen}
         gatewayUrl={GATEWAY_URL}
-        models={models}
+        models={
+          testApplicationId
+            ? models.filter((m) => m.applicationId === testApplicationId)
+            : models
+        }
+        applications={applications}
+        testApplicationId={testApplicationId}
+        onTestApplicationIdChange={setTestApplicationId}
         routingMode={routingMode}
         onRoutingModeChange={setRoutingMode}
         routingProfile={routingProfile}

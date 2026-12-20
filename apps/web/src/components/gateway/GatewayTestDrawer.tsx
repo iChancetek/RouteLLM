@@ -11,7 +11,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { ModelRegistryEntry, RoutingProfile } from "@/lib/types";
+import { ApplicationRecord, ModelRegistryEntry, RoutingProfile } from "@/lib/types";
 
 const QUICK_PROMPTS = [
   {
@@ -32,6 +32,9 @@ export interface GatewayTestDrawerProps {
   open: boolean;
   gatewayUrl: string;
   models: ModelRegistryEntry[];
+  applications?: ApplicationRecord[];
+  testApplicationId?: string;
+  onTestApplicationIdChange?: (appId: string) => void;
   routingMode: "auto" | "direct";
   onRoutingModeChange: (mode: "auto" | "direct") => void;
   routingProfile: RoutingProfile;
@@ -68,6 +71,9 @@ export function GatewayTestDrawer({
   open,
   gatewayUrl,
   models,
+  applications = [],
+  testApplicationId = "",
+  onTestApplicationIdChange,
   routingMode,
   onRoutingModeChange,
   routingProfile,
@@ -294,6 +300,27 @@ const res = await client.chatCompletions({
           {drawerTab === "console" ? (
             <>
               <form onSubmit={onInvoke} className="space-y-4">
+                {/* Target Application (Strict Per-App Provider Key Isolation) */}
+                {applications.length > 0 && onTestApplicationIdChange && (
+                  <label className="block">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Target Application (Uses That App&apos;s Own AI Provider Keys)
+                    </span>
+                    <select
+                      value={testApplicationId}
+                      onChange={(e) => onTestApplicationIdChange(e.target.value)}
+                      className="mt-1.5 w-full h-10 px-3 rounded-lg border border-indigo-300 dark:border-cyan-500/35 bg-white dark:bg-[#0D121F] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    >
+                      <option value="">Workspace / Console Playground Keys</option>
+                      {applications.map((a) => (
+                        <option key={a.applicationId} value={a.applicationId}>
+                          {a.name} ({a.applicationId})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
                 {/* Auto vs Direct Toggle */}
                 <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-slate-100 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.06]">
                   {(

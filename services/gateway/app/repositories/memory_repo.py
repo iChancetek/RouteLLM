@@ -347,6 +347,11 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         items.sort(key=lambda x: x.created_at, reverse=True)
         return items[:limit]
 
+    def get_application(
+        self, tenant_id: str, application_id: str
+    ) -> Optional[ApplicationRecord]:
+        return self.applications.get(tenant_id, {}).get(application_id)
+
     def create_application(
         self, tenant_id: str, actor_uid: str, req: ApplicationCreateRequest
     ) -> ApplicationRecord:
@@ -732,9 +737,11 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
     # --- Provider Connections & Model Registry ---
 
     def list_provider_connections(
-        self, tenant_id: str, limit: int = 50
+        self, tenant_id: str, limit: int = 50, *, application_id: Optional[str] = None
     ) -> List[ProviderConnectionRecord]:
         items = list(self.providers.get(tenant_id, {}).values())
+        if application_id is not None:
+            items = [c for c in items if c.application_id == application_id]
         items.sort(key=lambda x: x.created_at, reverse=True)
         return items[:limit]
 
@@ -767,6 +774,13 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         upd["updated_at"] = utc_now()
         updated = existing.model_copy(update=upd)
         self.providers[tenant_id][connection_id] = updated
+        if "application_id" in patch:
+            model_bucket = self.models.get(tenant_id, {})
+            for eid, m in list(model_bucket.items()):
+                if m.connection_id == connection_id:
+                    model_bucket[eid] = m.model_copy(
+                        update={"application_id": updated.application_id, "updated_at": upd["updated_at"]}
+                    )
         self.write_audit_log(
             tenant_id, actor_uid, "provider.connection.updated", "provider", connection_id
         )
@@ -837,6 +851,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             entry = ModelRegistryEntry(
                 entryId=eid,
                 tenantId=tenant_id,
+                applicationId=connection.application_id,
                 connectionId=connection.connection_id,
                 connectionName=connection.name,
                 servingProvider=connection.serving_provider,
@@ -899,6 +914,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         model_family: Optional[ModelFamily] = None,
         modality: Optional[str] = None,
         connection_id: Optional[str] = None,
+        application_id: Optional[str] = None,
         enabled_only: bool = False,
         limit: int = 100,
     ) -> List[ModelRegistryEntry]:
@@ -911,6 +927,14 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
             items = [m for m in items if modality in m.modalities]
         if connection_id is not None:
             items = [m for m in items if m.connection_id == connection_id]
+        if application_id is not None:
+            conn_map = self.providers.get(tenant_id, {})
+            items = [
+                m
+                for m in items
+                if (m.application_id or (conn_map.get(m.connection_id).application_id if m.connection_id in conn_map else None))
+                == application_id
+            ]
         if enabled_only:
             items = [m for m in items if m.enabled]
         return items[:limit]
@@ -936,6 +960,7 @@ class InMemoryRouteLLMRepository(RouteLLMRepository):
         entry = ModelRegistryEntry(
             entryId=eid,
             tenantId=tenant_id,
+            applicationId=connection.application_id,
             connectionId=connection.connection_id,
             connectionName=connection.name,
             servingProvider=connection.serving_provider,

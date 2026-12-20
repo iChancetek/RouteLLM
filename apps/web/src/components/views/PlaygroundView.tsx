@@ -4,11 +4,13 @@ import React, { useEffect, useState } from "react";
 import { MessageSquare, Save, Send, Trash2 } from "lucide-react";
 import { useAuthTenant } from "@/context/AuthTenantContext";
 import { gatewayApi } from "@/lib/api/gateway";
-import { ConversationMessageItem, ConversationRecord, ModelRegistryEntry } from "@/lib/types";
+import { ApplicationRecord, ConversationMessageItem, ConversationRecord, ModelRegistryEntry } from "@/lib/types";
 
 export function PlaygroundView() {
   const { activeTenantId, getIdToken } = useAuthTenant();
   const [models, setModels] = useState<ModelRegistryEntry[]>([]);
+  const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [selectedAppId, setSelectedAppId] = useState<string>("");
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [mode, setMode] = useState<"direct" | "auto">("auto");
   const [modelOrAlias, setModelOrAlias] = useState("auto");
@@ -23,12 +25,14 @@ export function PlaygroundView() {
     if (!activeTenantId) return;
     try {
       const token = await getIdToken();
-      const [mList, cList] = await Promise.all([
-        gatewayApi.listModels(token, activeTenantId),
+      const [mList, cList, appList] = await Promise.all([
+        gatewayApi.listModels(token, activeTenantId, selectedAppId ? { applicationId: selectedAppId } : undefined),
         gatewayApi.listConversations(token, activeTenantId),
+        gatewayApi.listApplications(token, activeTenantId, 100).catch(() => [] as ApplicationRecord[]),
       ]);
       setModels(mList.filter((m) => m.enabled));
       setConversations(cList);
+      setApplications(appList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load playground.");
     }
@@ -37,7 +41,7 @@ export function PlaygroundView() {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenantId]);
+  }, [activeTenantId, selectedAppId]);
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
@@ -58,6 +62,7 @@ export function PlaygroundView() {
       }
       const resp = await gatewayApi.invokeChatCompletion(token, activeTenantId, {
         model: modelOrAlias,
+        application_id: selectedAppId || undefined,
         messages: wireMessages,
       });
       const assistantMsg: ConversationMessageItem = {
@@ -180,7 +185,20 @@ export function PlaygroundView() {
 
         {/* Interactive Multi-Turn Chat */}
         <div className="lg:col-span-3 p-5 rounded-2xl bg-obsidian-900 border border-slate-800 space-y-4">
-          <div className="grid sm:grid-cols-3 gap-2.5">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <select
+              value={selectedAppId}
+              onChange={(e) => setSelectedAppId(e.target.value)}
+              aria-label="Target application for isolated AI provider keys"
+              className="px-3 py-2 rounded-lg bg-obsidian-950 border border-indigo-500/40 text-xs text-white"
+            >
+              <option value="">Workspace Playground Keys</option>
+              {applications.map((a) => (
+                <option key={a.applicationId} value={a.applicationId}>
+                  App Keys: {a.name}
+                </option>
+              ))}
+            </select>
             <input
               type="text"
               value={title}

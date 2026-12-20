@@ -412,6 +412,24 @@ describe("live-telemetry analytics", () => {
     expect(brokenLink.authorizedPlatforms).toHaveLength(0);
     expect(brokenLink.boundApiKeys).toHaveLength(0);
     expect(brokenLink.errorSummary).toContain("401");
+
+    // Dedicated per-application provider connection must NEVER show other apps as authorized
+    const dedicatedConn: ProviderConnectionRecord = {
+      ...healthyConn,
+      connectionId: "conn_dedicated_ichance",
+      applicationId: "app_ichancetek",
+      applicationName: "ichancetek.com",
+    };
+    const dedicatedLink = buildProviderConnectionLinks(dedicatedConn, {
+      applications: apps,
+      apiKeys: keys,
+      usage: [],
+    });
+    expect(dedicatedLink.authorizedPlatforms).toEqual([
+      { id: "app_ichancetek", name: "ichancetek.com" },
+    ]);
+    expect(dedicatedLink.boundApiKeys).toHaveLength(1);
+    expect(dedicatedLink.connectionSummary).toContain("Dedicated exclusively to ichancetek.com");
   });
 
   it("filters 1h, 1d, 30d, 3m, 6m, 1y, and specific calendar years and computes annual breakdowns", () => {

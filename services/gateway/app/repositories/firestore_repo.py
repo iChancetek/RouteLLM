@@ -472,6 +472,19 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         )
         return [ApplicationRecord.model_validate(d.to_dict()) for d in docs if d.to_dict()]
 
+    def get_application(
+        self, tenant_id: str, application_id: str
+    ) -> Optional[ApplicationRecord]:
+        snap = (
+            self._tenant_ref(tenant_id)
+            .collection("applications")
+            .document(application_id)
+            .get()
+        )
+        if not snap.exists:
+            return None
+        return ApplicationRecord.model_validate(snap.to_dict())
+
     def create_application(
         self, tenant_id: str, actor_uid: str, req: ApplicationCreateRequest
     ) -> ApplicationRecord:
@@ -1039,20 +1052,23 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
     # --- Provider Connections & Model Registry ---
 
     def list_provider_connections(
-        self, tenant_id: str, limit: int = 50
+        self, tenant_id: str, limit: int = 50, *, application_id: Optional[str] = None
     ) -> List[ProviderConnectionRecord]:
         docs = (
             self._tenant_ref(tenant_id)
             .collection("providers")
             .order_by("createdAt", direction=firestore.Query.DESCENDING)
-            .limit(_clamp_limit(limit))
+            .limit(_clamp_limit(100 if application_id is not None else limit))
             .stream()
         )
-        return [
+        items = [
             ProviderConnectionRecord.model_validate(d.to_dict())
             for d in docs
             if d.to_dict()
         ]
+        if application_id is not None:
+            items = [c for c in items if c.application_id == application_id]
+        return items[: _clamp_limit(limit)]
 
     def get_provider_connection(
         self, tenant_id: str, connection_id: str
@@ -1089,10 +1105,29 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         if not snap.exists:
             return None
         existing = ProviderConnectionRecord.model_validate(snap.to_dict())
+        now = utc_now()
         patch_with_ts = dict(patch)
-        patch_with_ts["updated_at"] = utc_now()
+        patch_with_ts["updated_at"] = now
         updated = existing.model_copy(update=patch_with_ts)
         ref.set(updated.model_dump(by_alias=True))
+        if "application_id" in patch:
+            dep_models = (
+                self._tenant_ref(tenant_id)
+                .collection("modelConfigurations")
+                .where(filter=firestore.FieldFilter("connectionId", "==", connection_id))
+                .limit(450)
+                .stream()
+            )
+            batch = self._db.batch()
+            count = 0
+            for doc in dep_models:
+                batch.update(
+                    doc.reference,
+                    {"applicationId": updated.application_id, "updatedAt": now},
+                )
+                count += 1
+            if count > 0:
+                batch.commit()
         self.write_audit_log(
             tenant_id=tenant_id,
             actor_uid=actor_uid,
@@ -1196,6 +1231,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
                 entry = ModelRegistryEntry(
                     entryId=entry_id,
                     tenantId=tenant_id,
+                    applicationId=connection.application_id,
                     connectionId=connection.connection_id,
                     connectionName=connection.name,
                     servingProvider=connection.serving_provider,
@@ -1258,6 +1294,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         model_family: Optional[ModelFamily] = None,
         modality: Optional[str] = None,
         connection_id: Optional[str] = None,
+        application_id: Optional[str] = None,
         enabled_only: bool = False,
         limit: int = 100,
     ) -> List[ModelRegistryEntry]:
@@ -1285,6 +1322,8 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         ]
         if modality:
             results = [m for m in results if modality in m.modalities]
+        if application_id is not None:
+            results = [m for m in results if m.application_id == application_id]
         return results
 
     def register_manual_model(
@@ -1308,6 +1347,7 @@ class FirestoreRouteLLMRepository(RouteLLMRepository):
         entry = ModelRegistryEntry(
             entryId=entry_id,
             tenantId=tenant_id,
+            applicationId=connection.application_id,
             connectionId=connection.connection_id,
             connectionName=connection.name,
             servingProvider=connection.serving_provider,

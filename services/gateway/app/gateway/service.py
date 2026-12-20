@@ -473,21 +473,80 @@ class UnifiedGatewayService:
                 if effective_profile is None and effective_model == "auto":
                     effective_profile = agent.routing_profile
 
-        connections = self._repo.list_provider_connections(principal.tenant_id, limit=100)
-        enabled_connections = [c for c in connections if c.enabled]
-        if not enabled_connections:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No enabled provider connections exist in this tenant. Connect a provider first.",
-            )
-
+        all_connections = self._repo.list_provider_connections(principal.tenant_id, limit=100)
         effective_app_id = application_id or (
             principal.application_ids[0] if len(principal.application_ids) == 1 else None
         )
         effective_proj_id = project_id or (
             principal.project_ids[0] if len(principal.project_ids) == 1 else None
         )
-        models = self._repo.list_models(principal.tenant_id, limit=250)
+
+        # Strict per-application provider API key isolation:
+        # Applications NEVER share provider API keys with other applications or a shared pool.
+        if effective_app_id is not None:
+            if provider_connection_id:
+                explicit_conn = next(
+                    (c for c in all_connections if c.connection_id == provider_connection_id),
+                    None,
+                )
+                if explicit_conn is not None and explicit_conn.application_id != effective_app_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=(
+                            "Requested provider connection does not belong to this application. "
+                            "RouteLLM enforces strict per-application provider API key isolation."
+                        ),
+                    )
+            connections = [c for c in all_connections if c.application_id == effective_app_id]
+            enabled_connections = [c for c in connections if c.enabled]
+            if not enabled_connections:
+                app_rec = self._repo.get_application(principal.tenant_id, effective_app_id)
+                app_label = app_rec.name if app_rec is not None else effective_app_id
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Application '{app_label}' has no dedicated AI provider API keys configured. "
+                        "Each application must use its own provider API keys (OpenAI, Anthropic, Gemini, etc.) — "
+                        "applications never share provider keys. Add this application's API keys in Applications or Providers."
+                    ),
+                )
+        else:
+            if len(principal.application_ids) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "This virtual API key is scoped to multiple applications. "
+                        "Pass 'application_id' in your request so RouteLLM routes strictly through that application's dedicated AI provider keys."
+                    ),
+                )
+            # Console / workspace admin call without an application_id:
+            # Never silently borrow an application's dedicated key unless explicitly targeted by admin connectionId.
+            if provider_connection_id and principal.auth_mode == "firebase":
+                connections = [c for c in all_connections if c.connection_id == provider_connection_id]
+            else:
+                connections = [c for c in all_connections if c.application_id is None]
+            enabled_connections = [c for c in connections if c.enabled]
+            if not enabled_connections:
+                if any(c.enabled and c.application_id is not None for c in all_connections):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            "All enabled AI provider keys are dedicated to specific applications. "
+                            "Select an Application (or pass application_id) to route using that application's own provider keys, "
+                            "or connect a separate Workspace/Playground key."
+                        ),
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No enabled provider connections exist in this tenant. Connect a provider first.",
+                )
+
+        allowed_conn_ids = {c.connection_id for c in enabled_connections}
+        models = [
+            m
+            for m in self._repo.list_models(principal.tenant_id, limit=250)
+            if m.connection_id in allowed_conn_ids
+        ]
         policy = self._resolve_active_policy(
             principal.tenant_id,
             policy_id=policy_id,
@@ -545,6 +604,7 @@ class UnifiedGatewayService:
                         ModelRegistryEntry(
                             entryId=f"autoboot__{conn.connection_id}__{boot_model}",
                             tenantId=principal.tenant_id,
+                            applicationId=conn.application_id,
                             connectionId=conn.connection_id,
                             connectionName=conn.name,
                             servingProvider=conn.serving_provider,
@@ -620,6 +680,7 @@ class UnifiedGatewayService:
                             ModelRegistryEntry(
                                 entryId=f"direct__{cand_c.connection_id}__{model_id}",
                                 tenantId=principal.tenant_id,
+                                applicationId=cand_c.application_id,
                                 connectionId=cand_c.connection_id,
                                 connectionName=cand_c.name,
                                 servingProvider=cand_c.serving_provider,
