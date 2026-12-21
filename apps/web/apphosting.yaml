@@ -55,3 +55,7 @@ env:
     value: "https://wyres.us/v1/traces"
     availability:
       - RUNTIME
+  - variable: WYRES_API_KEY
+    secret: WYRES_API_KEY
+    availability:
+      - RUNTIME
