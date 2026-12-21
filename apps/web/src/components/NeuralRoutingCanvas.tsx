@@ -399,18 +399,18 @@ export function NeuralRoutingCanvas({
     return null;
   }, [hoveredKey, ingressNodes, targetNodes]);
 
-  // Theme-calibrated crisp 3D surface palette (Porcelain Studio Light vs Volumetric Obsidian Dark)
-  const cardTopFill = isLight ? "rgba(255,255,255,0.98)" : "rgba(13,20,38,0.94)";
-  const cardStroke = isLight ? "rgba(15,23,42,0.12)" : "rgba(148,163,184,0.22)";
-  const titleFill = isLight ? "#0f172a" : "#f8fafc";
-  const subFill = isLight ? "#475569" : "#94a3b8";
-  const trackStroke = isLight ? "rgba(30,41,59,0.11)" : "rgba(148,163,184,0.16)";
-  const coreChassisBg = isLight ? "rgba(255,255,255,0.96)" : "rgba(8,13,26,0.95)";
-  const coreBladeBg = isLight ? "rgba(241,245,249,0.96)" : "rgba(255,255,255,0.045)";
-  const coreBladeStroke = isLight ? "rgba(15,23,42,0.1)" : "rgba(255,255,255,0.11)";
-  const chipBg = isLight ? "rgba(239,246,255,0.95)" : "rgba(56,189,248,0.12)";
-  const chipStroke = isLight ? "rgba(37,99,235,0.24)" : "rgba(56,189,248,0.32)";
-  const chipText = isLight ? "#1d4ed8" : "#7dd3fc";
+  // Theme-calibrated HIGH-CONTRAST 3D surface palette (Crisp Daylight Studio vs Volumetric Obsidian Dark)
+  const cardTopFill = isLight ? "#ffffff" : "rgba(13,20,38,0.96)";
+  const cardStroke = isLight ? "rgba(15,23,42,0.28)" : "rgba(148,163,184,0.34)";
+  const titleFill = isLight ? "#020617" : "#f8fafc";
+  const subFill = isLight ? "#334155" : "#cbd5e1";
+  const trackStroke = isLight ? "rgba(15,23,42,0.22)" : "rgba(148,163,184,0.24)";
+  const coreChassisBg = isLight ? "#ffffff" : "rgba(8,13,26,0.97)";
+  const coreBladeBg = isLight ? "#f1f5f9" : "rgba(255,255,255,0.065)";
+  const coreBladeStroke = isLight ? "rgba(15,23,42,0.22)" : "rgba(255,255,255,0.16)";
+  const chipBg = isLight ? "#dbeafe" : "rgba(56,189,248,0.18)";
+  const chipStroke = isLight ? "#3b82f6" : "rgba(56,189,248,0.45)";
+  const chipText = isLight ? "#1e3a8a" : "#bae6fd";
 
   const modeBadgeLabel =
     activeMode === "auto"
@@ -421,18 +421,18 @@ export function NeuralRoutingCanvas({
 
   return (
     <div
-      className="relative rounded-3xl future-glass overflow-hidden p-5 sm:p-6 h-full flex flex-col justify-between border border-blue-200/80 dark:border-cyan-400/25 shadow-xl shadow-blue-950/[0.06] dark:shadow-black/50"
+      className="relative rounded-3xl overflow-hidden p-5 sm:p-6 h-full flex flex-col justify-between bg-gradient-to-br from-slate-200/95 via-slate-100 to-blue-100/90 dark:from-[#070D1D] dark:via-[#0A1328] dark:to-[#060B18] border border-slate-300 dark:border-cyan-400/35 shadow-xl shadow-slate-900/10 dark:shadow-black/60"
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
     >
       {/* Volumetric Ambient Aurora Backlights */}
       <div className="pointer-events-none absolute -top-28 left-1/4 w-[420px] h-[240px] rounded-full bg-gradient-to-r from-blue-500/20 via-violet-500/15 to-cyan-400/20 blur-3xl pipeline-aura-pulse" />
-      <div className="pointer-events-none absolute -bottom-24 right-1/4 w-[380px] h-[220px] rounded-full bg-gradient-to-r from-emerald-500/15 via-amber-400/12 to-rose-500/15 blur-3xl pipeline-aura-pulse" />
+      <div className="pointer-events-none absolute -bottom-24 right-1/4 w-[380px] h-[220px] rounded-full bg-gradient-to-r from-emerald-500/15 via-amber-400/15 to-rose-500/15 blur-3xl pipeline-aura-pulse" />
 
       {/* Recessed 3D Spatial Perspective Floor Grid */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-44 pipeline-3d-floor opacity-75 dark:opacity-90"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-44 pipeline-3d-floor opacity-90"
       />
 
       {/* Interactive Pointer Specular Light Glare (3D Tilt mode) */}
@@ -442,34 +442,34 @@ export function NeuralRoutingCanvas({
           className="pointer-events-none absolute inset-0 transition-opacity duration-300"
           style={{
             background: `radial-gradient(480px circle at ${tilt.gx}% ${tilt.gy}%, ${
-              isLight ? "rgba(37,99,235,0.07)" : "rgba(56,189,248,0.11)"
+              isLight ? "rgba(37,99,235,0.09)" : "rgba(56,189,248,0.12)"
             }, transparent 62%)`,
           }}
         />
       )}
 
-      {/* Top Control Header */}
-      <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-3">
+      {/* Top Control Header — High-Contrast Bar */}
+      <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-3 p-3 rounded-2xl bg-white/95 dark:bg-slate-950/75 border border-slate-300/90 dark:border-white/15 shadow-sm">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="relative flex h-3 w-3 shrink-0">
             {isFlowRunning && (
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
             )}
-            <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.85)]" />
+            <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-600 dark:bg-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.85)]" />
           </span>
-          <span className="text-[13px] font-mono uppercase tracking-[0.15em] text-blue-700 dark:text-cyan-300 font-bold">
+          <span className="text-[13px] font-mono uppercase tracking-[0.14em] text-slate-950 dark:text-cyan-200 font-extrabold">
             Live Routing Pipeline · {activeMode.toUpperCase()} MODE
           </span>
 
-          {/* Active Live Pills */}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+          {/* Active Live Pills — WCAG AAA High-Contrast Badges */}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
             {activeProvidersCount !== undefined && (
               <button
                 type="button"
                 onClick={() =>
                   onNodeSelect?.({ kind: "provider", id: "all", label: "Active Providers" })
                 }
-                className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/18 border border-blue-200 dark:border-blue-400/40 text-blue-700 dark:text-blue-200 font-semibold hover:scale-[1.03] transition cursor-pointer"
+                className="keep-white px-3 py-1 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 border border-blue-700 dark:border-blue-400/60 text-white font-bold shadow-sm shadow-blue-600/25 hover:scale-[1.03] transition cursor-pointer"
               >
                 {activeProvidersCount} active provider{activeProvidersCount === 1 ? "" : "s"}
               </button>
@@ -478,9 +478,10 @@ export function NeuralRoutingCanvas({
               <button
                 type="button"
                 onClick={() => onNodeSelect?.({ kind: "ingress", id: "llm", label: "Active Models" })}
-                className="px-2.5 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/18 border border-violet-200 dark:border-violet-400/40 text-violet-700 dark:text-violet-200 font-semibold hover:scale-[1.03] transition cursor-pointer"
+                className="keep-white px-3 py-1 rounded-full bg-violet-600 hover:bg-violet-700 dark:bg-violet-600 dark:hover:bg-violet-500 border border-violet-700 dark:border-violet-400/60 text-white font-bold shadow-sm shadow-violet-600/25 hover:scale-[1.03] transition cursor-pointer"
               >
                 {activeModelsCount} active model{activeModelsCount === 1 ? "" : "s"}
+                {activeModelsCount === 0 && availableModelsCount ? ` · ${availableModelsCount} ready` : ""}
               </button>
             ) : (
               availableModelsCount !== undefined && (
@@ -489,7 +490,7 @@ export function NeuralRoutingCanvas({
                   onClick={() =>
                     onNodeSelect?.({ kind: "ingress", id: "llm", label: "Configured Models" })
                   }
-                  className="px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/18 border border-amber-200 dark:border-amber-400/40 text-amber-800 dark:text-amber-200 font-semibold hover:scale-[1.03] transition cursor-pointer"
+                  className="keep-white px-3 py-1 rounded-full bg-amber-600 hover:bg-amber-700 dark:bg-amber-600 dark:hover:bg-amber-500 border border-amber-700 dark:border-amber-400/60 text-white font-bold shadow-sm hover:scale-[1.03] transition cursor-pointer"
                 >
                   {availableModelsCount} configured
                 </button>
@@ -503,9 +504,9 @@ export function NeuralRoutingCanvas({
                     ? onInspectLatestDecision(latestDecision)
                     : onNodeSelect?.({ kind: "stage", id: "stage-3", label: "3 · Model Selection" })
                 }
-                className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/18 border border-emerald-200 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300 font-bold inline-flex items-center gap-1 hover:scale-[1.03] transition cursor-pointer"
+                className="keep-white px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 border border-emerald-700 dark:border-emerald-400/60 text-white font-bold inline-flex items-center gap-1 shadow-sm shadow-emerald-600/25 hover:scale-[1.03] transition cursor-pointer"
               >
-                <TrendingDown className="w-3 h-3" />
+                <TrendingDown className="w-3.5 h-3.5" />
                 {cumulativeSavingsPct != null ? `-${cumulativeSavingsPct}%` : formatUsdCost(cumulativeSavedUsd)}{" "}
                 saved
               </button>
@@ -515,7 +516,7 @@ export function NeuralRoutingCanvas({
 
         {/* Interactive 3D Camera & Trace Pulse Controls */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100/90 dark:bg-white/[0.06] border border-slate-200 dark:border-white/[0.12]">
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-200/90 dark:bg-slate-900 border border-slate-300 dark:border-white/15">
             {(
               [
                 { id: "3d_tilt", label: "3D Tilt" },
@@ -530,7 +531,7 @@ export function NeuralRoutingCanvas({
                 className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer inline-flex items-center gap-1 ${
                   cameraMode === cam.id
                     ? "keep-white bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-sm"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white"
+                    : "text-slate-800 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white"
                 }`}
               >
                 {cam.id === "3d_tilt" && <Box className="w-3 h-3" />}
@@ -553,17 +554,20 @@ export function NeuralRoutingCanvas({
           <button
             type="button"
             onClick={() => setFlowActive((v) => !v)}
-            className="px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-white/[0.06] hover:bg-slate-50 dark:hover:bg-white/[0.1] border border-slate-200 dark:border-white/[0.12] text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+            className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-white/20 text-slate-900 dark:text-slate-100 font-semibold inline-flex items-center gap-1 transition cursor-pointer"
             title={flowActive ? "Pause packet animations" : "Resume packet animations"}
           >
-            <Play className={`w-3 h-3 ${isFlowRunning ? "text-emerald-500" : "text-slate-400"}`} />
+            <Play className={`w-3 h-3 ${isFlowRunning ? "text-emerald-600 dark:text-emerald-400" : "text-slate-500"}`} />
             {isFlowRunning ? "Flow On" : "Paused"}
           </button>
         </div>
       </div>
 
       {/* True Interactive 3D Perspective Stage */}
-      <div ref={stageRef} className="relative z-10 pipeline-3d-viewport my-1">
+      <div
+        ref={stageRef}
+        className="relative z-10 pipeline-3d-viewport my-1 rounded-2xl bg-slate-900/[0.045] dark:bg-black/35 border border-slate-300/85 dark:border-white/10 px-2 py-2"
+      >
         <div className="pipeline-3d-stage" style={{ transform: stageTransform }}>
           <svg
             viewBox="0 0 1120 426"
@@ -582,9 +586,9 @@ export function NeuralRoutingCanvas({
 
               {/* Core 3D Extruded Base Depth */}
               <linearGradient id={`coreDepth-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor={isLight ? "#1e40af" : "#1e3a8a"} stopOpacity={isLight ? "0.42" : "0.85"} />
-                <stop offset="50%" stopColor={isLight ? "#4c1d95" : "#312e81"} stopOpacity={isLight ? "0.38" : "0.85"} />
-                <stop offset="100%" stopColor={isLight ? "#065f46" : "#064e3b"} stopOpacity={isLight ? "0.42" : "0.85"} />
+                <stop offset="0%" stopColor={isLight ? "#1e40af" : "#1e3a8a"} stopOpacity={isLight ? "0.62" : "0.88"} />
+                <stop offset="50%" stopColor={isLight ? "#4c1d95" : "#312e81"} stopOpacity={isLight ? "0.58" : "0.88"} />
+                <stop offset="100%" stopColor={isLight ? "#065f46" : "#064e3b"} stopOpacity={isLight ? "0.62" : "0.88"} />
               </linearGradient>
 
               {/* Specular Top Glass Sheen */}
@@ -701,9 +705,9 @@ export function NeuralRoutingCanvas({
                     <path
                       d={pathD}
                       fill="none"
-                      stroke="#ffffff"
-                      strokeOpacity={isLight ? 0.85 : 0.7}
-                      strokeWidth="1.8"
+                      stroke={isLight ? src.color : "#ffffff"}
+                      strokeOpacity={isLight ? 0.95 : 0.78}
+                      strokeWidth="2.1"
                       className={idx % 2 === 0 ? "animate-packet" : "animate-packet-slow"}
                     />
                   )}
@@ -777,9 +781,9 @@ export function NeuralRoutingCanvas({
                       <path
                         d={pathD}
                         fill="none"
-                        stroke="#ffffff"
-                        strokeOpacity={isLight ? 0.85 : 0.72}
-                        strokeWidth="1.9"
+                        stroke={isLight ? node.color : "#ffffff"}
+                        strokeOpacity={isLight ? 0.95 : 0.8}
+                        strokeWidth="2.2"
                         className={idx % 2 === 0 ? "animate-packet" : "animate-packet-slow"}
                       />
                       <g filter={`url(#neonBloom-${uid})`}>
@@ -836,7 +840,7 @@ export function NeuralRoutingCanvas({
                     height="74"
                     rx="16"
                     fill={src.depth}
-                    fillOpacity={isLight ? (isHov ? 0.42 : 0.24) : isHov ? 0.92 : 0.65}
+                    fillOpacity={isLight ? (isHov ? 0.6 : 0.42) : isHov ? 0.92 : 0.68}
                   />
                   {/* Elevated Glass Face */}
                   <rect
@@ -1098,7 +1102,7 @@ export function NeuralRoutingCanvas({
                     height={h}
                     rx="18"
                     fill={node.depth}
-                    fillOpacity={isLight ? (isHov ? 0.45 : 0.25) : isHov ? 0.92 : 0.65}
+                    fillOpacity={isLight ? (isHov ? 0.62 : 0.42) : isHov ? 0.92 : 0.68}
                   />
                   {/* Elevated 3D Top Glass Face */}
                   <rect
@@ -1210,7 +1214,7 @@ export function NeuralRoutingCanvas({
       </div>
 
       {/* Bottom Interactive Live Route Telemetry & Active Models Bar */}
-      <div className="relative z-10 mt-3 pt-3 border-t border-slate-200/80 dark:border-white/[0.09] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+      <div className="relative z-10 mt-3 p-3 rounded-2xl bg-white/95 dark:bg-slate-950/75 border border-slate-300/90 dark:border-white/15 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
         {hoveredInsight ? (
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -1220,10 +1224,10 @@ export function NeuralRoutingCanvas({
             <span className="font-semibold text-slate-950 dark:text-white shrink-0">
               {hoveredInsight.title}:
             </span>
-            <span className="text-slate-600 dark:text-slate-300 truncate">
+            <span className="text-slate-700 dark:text-slate-200 truncate">
               {hoveredInsight.body}
             </span>
-            <span className="text-[11px] font-mono text-blue-600 dark:text-cyan-300 shrink-0 font-semibold">
+            <span className="text-[11px] font-mono text-blue-700 dark:text-cyan-300 shrink-0 font-bold">
               · Click to inspect
             </span>
           </div>
@@ -1233,18 +1237,18 @@ export function NeuralRoutingCanvas({
             onClick={() => onInspectLatestDecision?.(latestDecision)}
             className="flex flex-wrap items-center gap-1.5 text-left group cursor-pointer min-w-0"
           >
-            <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/18 border border-emerald-200 dark:border-emerald-400/35 text-[10.5px] font-mono font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 shrink-0">
+            <span className="keep-white px-2 py-0.5 rounded-md bg-emerald-600 border border-emerald-700 text-[10.5px] font-mono font-bold text-white inline-flex items-center gap-1 shrink-0">
               <Sparkles className="w-3 h-3" />
               LIVE ROUTE
             </span>
-            <span className="font-semibold text-slate-900 dark:text-white truncate max-w-[140px]">
+            <span className="font-semibold text-slate-950 dark:text-white truncate max-w-[140px]">
               {latestDecision.sourceLabel}
             </span>
-            <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
-            <span className="font-mono text-slate-600 dark:text-slate-300">
+            <ArrowRight className="w-3 h-3 text-slate-500 shrink-0" />
+            <span className="font-mono text-slate-700 dark:text-slate-200">
               {latestDecision.requestedModel}
             </span>
-            <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+            <ArrowRight className="w-3 h-3 text-slate-500 shrink-0" />
             <span className="font-mono font-bold text-blue-700 dark:text-cyan-300 group-hover:underline">
               {latestDecision.selectedModelKey}
             </span>
@@ -1253,14 +1257,14 @@ export function NeuralRoutingCanvas({
                 -{latestDecision.savingsPct}% ({formatUsdCost(latestDecision.savedUsd)} saved)
               </span>
             )}
-            <span className="font-mono text-slate-500 dark:text-slate-400">
+            <span className="font-mono text-slate-600 dark:text-slate-300">
               · {Math.round(latestDecision.selectedLatencyMs)} ms ·{" "}
               {formatCompactDateTimeStamp(latestDecision.createdAt)}
             </span>
           </button>
         ) : (
-          <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 font-mono text-[11.5px]">
-            <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
+          <div className="flex items-center gap-2 text-slate-800 dark:text-slate-200 font-mono text-[11.5px]">
+            <Sparkles className="w-3.5 h-3.5 text-blue-700 dark:text-cyan-400 shrink-0" />
             <span>
               Move pointer to tilt 3D neural fabric · Click any ingress node, stage blade, or
               provider hub to deep dive.
@@ -1271,7 +1275,7 @@ export function NeuralRoutingCanvas({
         {/* Clickable Live Active Model Pills */}
         {activeModels.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto shrink-0">
-            <span className="text-[10.5px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+            <span className="text-[10.5px] font-mono uppercase tracking-wider text-slate-700 dark:text-slate-300 font-semibold shrink-0">
               Active:
             </span>
             {activeModels.slice(0, 4).map((m) => (
@@ -1283,11 +1287,11 @@ export function NeuralRoutingCanvas({
                     ? onInspectActiveModel(m)
                     : onNodeSelect?.({ kind: "ingress", id: "llm", label: m.modelKey })
                 }
-                className="px-2 py-0.5 rounded-lg bg-white/90 dark:bg-white/[0.06] hover:bg-blue-50 dark:hover:bg-cyan-500/15 border border-slate-200 dark:border-white/[0.12] hover:border-blue-400 dark:hover:border-cyan-400/50 text-[11px] font-mono text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+                className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-blue-100 dark:hover:bg-cyan-500/20 border border-slate-300 dark:border-white/20 hover:border-blue-500 dark:hover:border-cyan-400/60 text-[11px] font-mono text-slate-950 dark:text-slate-100 inline-flex items-center gap-1.5 transition shrink-0 cursor-pointer"
               >
                 <Cpu className="w-3 h-3 shrink-0" style={{ color: m.color }} />
                 <span className="truncate max-w-[125px]">{m.modelId}</span>
-                <span className="text-blue-600 dark:text-cyan-300 font-bold">({m.requests})</span>
+                <span className="text-blue-700 dark:text-cyan-300 font-bold">({m.requests})</span>
               </button>
             ))}
           </div>
