@@ -12,7 +12,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.secrets import SecretStore
 from app.domain.gateway import (
     ChatCompletionChoice,
@@ -369,6 +369,7 @@ class UnifiedGatewayService:
         adapter_factory: ProviderAdapterFactory,
         circuit_breakers: Optional[CircuitBreakerRegistry] = None,
         otlp_exporter: Optional[BoundedAsyncOTLPExporter] = None,
+        settings: Optional[Settings] = None,
     ) -> None:
         self._repo = repo
         self._secret_store = secret_store
@@ -376,6 +377,7 @@ class UnifiedGatewayService:
         self._circuits = circuit_breakers or CircuitBreakerRegistry()
         self._router = IntelligentRoutingEngine(self._circuits)
         self._otlp_exporter = otlp_exporter
+        self._settings = settings
 
     def _resolve_active_policy(
         self,
@@ -772,6 +774,10 @@ class UnifiedGatewayService:
         application_id: Optional[str] = None,
         project_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        cache_hit: bool = False,
+        cache_match_type: Optional[str] = None,
+        trace_id: Optional[str] = None,
+        parent_span_id: Optional[str] = None,
     ) -> Tuple[Optional[float], MetadataProvenance]:
         cost_usd, pricing_prov = calculate_verified_cost(
             model_entry,
@@ -874,21 +880,41 @@ class UnifiedGatewayService:
         )
         self._repo.record_telemetry_event(principal.tenant_id, tel_event)
 
-        # Phase 15: Strictly asynchronous, bounded, failure-isolated OTLP/WYRES span enqueue.
+        # Phase 15: Strictly asynchronous, bounded, failure-isolated OTLP/WYRES span export.
         # An integration outage or error NEVER affects routing, streaming, metering, or Firestore persistence.
         if self._otlp_exporter is not None:
             try:
+                settings = self._settings or get_settings()
                 integrations = self._repo.list_integrations(principal.tenant_id, limit=25)
                 enabled_targets = [i for i in integrations if i.enabled and i.export_traces]
-                if enabled_targets:
+                should_direct_wyres = settings.wyres_live_enabled
+                if enabled_targets or should_direct_wyres:
                     end_ns = time.time_ns()
                     start_ns = max(0, end_ns - int(latency_ms * 1_000_000))
+                    op_name = (
+                        "embeddings"
+                        if "embed" in endpoint
+                        else "responses"
+                        if "responses" in endpoint
+                        else "chat"
+                    )
+                    tps = (
+                        compute_tps(usage.output_tokens, latency_ms)
+                        if status_value == "succeeded"
+                        else None
+                    )
                     base_attrs: Dict[str, Any] = {
+                        "gen_ai.operation.name": op_name,
                         "gen_ai.system": connection.serving_provider.value,
-                        "gen_ai.request.model": resolved_model_id,
+                        "gen_ai.request.model": requested_model,
+                        "gen_ai.response.model": resolved_model_id,
                         "routellm.requested_model": requested_model,
+                        "routellm.resolved_model": resolved_model_id,
                         "routellm.model_family": family.value,
+                        "routellm.connection_id": connection.connection_id,
+                        "routellm.connection_name": connection.name,
                         "routellm.endpoint": endpoint,
+                        "routellm.auth_mode": principal.auth_mode,
                         "routellm.stream": stream,
                         "routellm.status": status_value,
                         "routellm.latency_ms": round(latency_ms, 2),
@@ -896,29 +922,91 @@ class UnifiedGatewayService:
                         "gen_ai.usage.output_tokens": usage.output_tokens,
                         "routellm.total_tokens": usage.total_tokens,
                         "routellm.estimated_cost_usd": cost_usd,
-                        "routellm.application_id": application_id,
-                        "routellm.project_id": project_id,
+                        "routellm.pricing_provenance": pricing_prov.value,
+                        "routellm.application_id": effective_application_id,
+                        "routellm.project_id": effective_project_id,
                         "routellm.agent_id": agent_id,
+                        "routellm.cache_hit": cache_hit,
+                        "routellm.cache_match_type": cache_match_type,
                         "routellm.fallback_count": (
                             len(routing_decision.fallback_events) if routing_decision else 0
                         ),
                     }
+                    if tps is not None:
+                        base_attrs["routellm.tokens_per_second"] = round(tps, 2)
+                    if http_code is not None:
+                        base_attrs["routellm.http_status"] = http_code
                     if ttft_ms is not None:
                         base_attrs["routellm.ttft_ms"] = round(ttft_ms, 2)
                     if error_kind:
                         base_attrs["routellm.error_kind"] = error_kind
+                    if routing_decision is not None:
+                        base_attrs["routellm.routing.mode"] = routing_decision.mode
+                        base_attrs["routellm.routing.strategy"] = (
+                            routing_decision.strategy.value
+                            if hasattr(routing_decision.strategy, "value")
+                            else str(routing_decision.strategy)
+                        )
+                        base_attrs["routellm.routing.profile"] = (
+                            routing_decision.resolved_profile.value
+                            if hasattr(routing_decision.resolved_profile, "value")
+                            else str(routing_decision.resolved_profile)
+                        )
+                        base_attrs["routellm.routing.scope"] = routing_decision.routing_scope
+                        base_attrs["routellm.routing.task_category"] = (
+                            routing_decision.detected_task_category.value
+                            if hasattr(routing_decision.detected_task_category, "value")
+                            else str(routing_decision.detected_task_category)
+                        )
+                        base_attrs["routellm.routing.candidates_evaluated"] = len(
+                            routing_decision.candidates_evaluated
+                        )
+                        base_attrs["routellm.routing.cascade_escalated"] = any(
+                            c.escalated for c in routing_decision.cascade_events
+                        )
+                        base_attrs["routellm.routing.requires_tools"] = bool(
+                            routing_decision.requires_tools
+                        )
+                        base_attrs["routellm.routing.requires_structured_outputs"] = bool(
+                            routing_decision.requires_structured_outputs
+                        )
+                        if routing_decision.matched_rule_name:
+                            base_attrs["routellm.routing.matched_rule"] = (
+                                routing_decision.matched_rule_name
+                            )
+                        pa = routing_decision.prompt_analysis
+                        if pa is not None:
+                            base_attrs["routellm.prompt.intent"] = (
+                                pa.intent.value if hasattr(pa.intent, "value") else str(pa.intent)
+                            )
+                            base_attrs["routellm.prompt.complexity_tier"] = pa.complexity_tier
+                            base_attrs["routellm.prompt.complexity_score"] = pa.complexity_score
+                            base_attrs["routellm.prompt.domain"] = pa.domain
+                            base_attrs["routellm.prompt.data_sensitivity"] = pa.data_sensitivity
+                            base_attrs["routellm.prompt.pii_detected"] = bool(
+                                pa.data_sensitivity == "sensitive_pii"
+                                or pa.detected_pii_categories
+                            )
+
+                    span_name = f"routellm.gateway.{endpoint.strip('/').replace('/', '.')}"
+
+                    # 1. Tenant-configured OTLP / WYRES integrations
                     for integ in enabled_targets:
                         payload = build_otlp_trace_payload(
                             service_name="routellm-gateway",
                             tenant_id=principal.tenant_id,
                             request_id=request_id,
-                            span_name=f"routellm.gateway.{endpoint.strip('/').replace('/', '.')}",
+                            span_name=span_name,
                             attributes=base_attrs,
                             start_time_unix_nano=start_ns,
                             end_time_unix_nano=end_ns,
                             status_ok=(status_value == "succeeded"),
                             error_message=error_message,
                             redact_pii=integ.redact_pii,
+                            wyres_project=settings.resolved_wyres_project,
+                            deployment_environment=settings.resolved_wyres_environment,
+                            trace_id=trace_id,
+                            parent_span_id=parent_span_id,
                         )
                         ok_enq = self._otlp_exporter.enqueue(
                             tenant_id=principal.tenant_id,
@@ -931,6 +1019,32 @@ class UnifiedGatewayService:
                                 integ.integration_id,
                                 dropped_delta=1,
                             )
+
+                    # 2. Global environment-configured WYRES live telemetry (WYRES_TRACING=true)
+                    if should_direct_wyres and settings.resolved_wyres_endpoint:
+                        wyres_payload = build_otlp_trace_payload(
+                            service_name="routellm-gateway",
+                            tenant_id=principal.tenant_id,
+                            request_id=request_id,
+                            span_name=span_name,
+                            attributes=base_attrs,
+                            start_time_unix_nano=start_ns,
+                            end_time_unix_nano=end_ns,
+                            status_ok=(status_value == "succeeded"),
+                            error_message=error_message,
+                            redact_pii=True,
+                            wyres_project=settings.resolved_wyres_project,
+                            deployment_environment=settings.resolved_wyres_environment,
+                            trace_id=trace_id,
+                            parent_span_id=parent_span_id,
+                        )
+                        self._otlp_exporter.schedule_direct_export(
+                            endpoint_url=settings.resolved_wyres_endpoint,
+                            api_key=settings.resolved_wyres_api_key,
+                            payload=wyres_payload,
+                            project=settings.resolved_wyres_project,
+                            environment=settings.resolved_wyres_environment,
+                        )
             except Exception:
                 pass
 
@@ -1153,7 +1267,7 @@ class UnifiedGatewayService:
         )
 
         # Active Tenant-Isolated Semantic Cache for /v1/chat/completions
-        settings = get_settings()
+        settings = self._settings or get_settings()
         cache_enabled = (
             req.cache is True
             if req.cache is not None
@@ -1221,6 +1335,10 @@ class UnifiedGatewayService:
                     application_id=req.application_id,
                     project_id=req.project_id,
                     agent_id=req.agent_id,
+                    cache_hit=True,
+                    cache_match_type=match_type,
+                    trace_id=str(req.metadata.get("wyres_trace_id")) if req.metadata.get("wyres_trace_id") else None,
+                    parent_span_id=str(req.metadata.get("wyres_parent_span_id")) if req.metadata.get("wyres_parent_span_id") else None,
                 )
                 return ChatCompletionResponse(
                     id=f"chatcmpl-{request_id}",
@@ -1310,6 +1428,8 @@ class UnifiedGatewayService:
             application_id=req.application_id,
             project_id=req.project_id,
             agent_id=req.agent_id,
+            trace_id=str(req.metadata.get("wyres_trace_id")) if req.metadata.get("wyres_trace_id") else None,
+            parent_span_id=str(req.metadata.get("wyres_parent_span_id")) if req.metadata.get("wyres_parent_span_id") else None,
         )
 
         # Store succeeded cacheable text completions in tenant-isolated Semantic Cache
@@ -1545,6 +1665,8 @@ class UnifiedGatewayService:
                     application_id=req.application_id,
                     project_id=req.project_id,
                     agent_id=req.agent_id,
+                    trace_id=str(req.metadata.get("wyres_trace_id")) if req.metadata.get("wyres_trace_id") else None,
+                    parent_span_id=str(req.metadata.get("wyres_parent_span_id")) if req.metadata.get("wyres_parent_span_id") else None,
                 )
 
         return request_id, _sse_generator()
@@ -1569,7 +1691,7 @@ class UnifiedGatewayService:
         )
 
         # Active Tenant-Isolated Semantic Cache for /v1/responses
-        settings = get_settings()
+        settings = self._settings or get_settings()
         cache_enabled = (
             req.cache is True
             if req.cache is not None
@@ -1716,6 +1838,8 @@ class UnifiedGatewayService:
             application_id=req.application_id,
             project_id=req.project_id,
             agent_id=req.agent_id,
+            trace_id=str(req.metadata.get("wyres_trace_id")) if req.metadata.get("wyres_trace_id") else None,
+            parent_span_id=str(req.metadata.get("wyres_parent_span_id")) if req.metadata.get("wyres_parent_span_id") else None,
         )
 
         if (
@@ -1952,6 +2076,8 @@ class UnifiedGatewayService:
                     application_id=req.application_id,
                     project_id=req.project_id,
                     agent_id=req.agent_id,
+                    trace_id=str(req.metadata.get("wyres_trace_id")) if req.metadata.get("wyres_trace_id") else None,
+                    parent_span_id=str(req.metadata.get("wyres_parent_span_id")) if req.metadata.get("wyres_parent_span_id") else None,
                 )
 
         return request_id, _sse_generator()

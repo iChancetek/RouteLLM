@@ -8,12 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.auth.dependencies import (
     get_adapter_factory,
+    get_app_settings,
     get_circuit_breakers,
     get_otlp_exporter,
     get_repository,
     get_secret_store,
     require_permission,
 )
+from app.core.config import Settings
 from app.core.secrets import SecretStore
 from app.domain.enterprise import (
     AgentCreateRequest,
@@ -41,6 +43,7 @@ def _gateway_for_ctx(
     adapter_factory: ProviderAdapterFactory,
     circuit_breakers: CircuitBreakerRegistry,
     otlp_exporter: BoundedAsyncOTLPExporter,
+    settings: Settings,
 ) -> UnifiedGatewayService:
     return UnifiedGatewayService(
         repo=repo,
@@ -48,6 +51,7 @@ def _gateway_for_ctx(
         adapter_factory=adapter_factory,
         circuit_breakers=circuit_breakers,
         otlp_exporter=otlp_exporter,
+        settings=settings,
     )
 
 
@@ -146,12 +150,13 @@ async def run_pipeline(
     adapter_factory: ProviderAdapterFactory = Depends(get_adapter_factory),
     circuit_breakers: CircuitBreakerRegistry = Depends(get_circuit_breakers),
     otlp_exporter: BoundedAsyncOTLPExporter = Depends(get_otlp_exporter),
+    settings: Settings = Depends(get_app_settings),
 ) -> PipelineExecutionRecord:
     pipeline = repo.get_pipeline(ctx.tenant_id, pipeline_id)
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pipeline not found.")
 
-    gw = _gateway_for_ctx(repo, secret_store, adapter_factory, circuit_breakers, otlp_exporter)
+    gw = _gateway_for_ctx(repo, secret_store, adapter_factory, circuit_breakers, otlp_exporter, settings)
     rec = await execute_pipeline(
         pipeline=pipeline,
         principal=_principal_from_ctx(ctx),
@@ -184,6 +189,7 @@ async def approve_pipeline_execution(
     adapter_factory: ProviderAdapterFactory = Depends(get_adapter_factory),
     circuit_breakers: CircuitBreakerRegistry = Depends(get_circuit_breakers),
     otlp_exporter: BoundedAsyncOTLPExporter = Depends(get_otlp_exporter),
+    settings: Settings = Depends(get_app_settings),
 ) -> PipelineExecutionRecord:
     rec = repo.get_pipeline_execution(ctx.tenant_id, execution_id)
     if rec is None:
@@ -194,7 +200,7 @@ async def approve_pipeline_execution(
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pipeline not found.")
 
-    gw = _gateway_for_ctx(repo, secret_store, adapter_factory, circuit_breakers, otlp_exporter)
+    gw = _gateway_for_ctx(repo, secret_store, adapter_factory, circuit_breakers, otlp_exporter, settings)
     resumed = await resume_pipeline_execution(
         pipeline=pipeline,
         record=rec,

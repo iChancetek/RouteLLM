@@ -130,6 +130,7 @@ def create_app(
         max_concurrent_per_tenant=cfg.max_concurrent_per_tenant,
         max_concurrent_global=cfg.max_concurrent_global,
     )
+    application.state.settings = cfg
     application.state.otlp_exporter = otlp_exporter or BoundedAsyncOTLPExporter()
 
     v1_prefix = "/v1"

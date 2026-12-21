@@ -39,3 +39,19 @@ env:
     availability:
       - BUILD
       - RUNTIME
+  - variable: WYRES_TRACING
+    value: "true"
+    availability:
+      - RUNTIME
+  - variable: WYRES_PROJECT
+    value: "routellm-us"
+    availability:
+      - RUNTIME
+  - variable: WYRES_ENVIRONMENT
+    value: "production"
+    availability:
+      - RUNTIME
+  - variable: WYRES_ENDPOINT
+    value: "https://wyres.us/v1/traces"
+    availability:
+      - RUNTIME

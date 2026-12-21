@@ -25,6 +25,11 @@ from app.repositories.base import RouteLLMRepository
 from app.routing.circuit_breaker import CircuitBreakerRegistry
 
 
+def get_app_settings(request: Request) -> Settings:
+    cfg = getattr(request.app.state, "settings", None)
+    return cfg if isinstance(cfg, Settings) else get_settings()
+
+
 def get_traffic_protection(request: Request) -> TrafficProtectionController:
     ctrl = getattr(request.app.state, "traffic_protection", None)
     if ctrl is None:

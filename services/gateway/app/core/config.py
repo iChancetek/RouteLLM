@@ -81,6 +81,16 @@ class Settings(BaseSettings):
     # Optional Stripe Prepaid Credit Wallet (configure via GCP Secret Manager)
     stripe_secret_key: str | None = Field(default=None, alias="STRIPE_SECRET_KEY")
     stripe_webhook_secret: str | None = Field(default=None, alias="STRIPE_WEBHOOK_SECRET")
+    # WYRES Live Telemetry Configuration (by ChanceTEK) — always sourced from env/Secret Manager
+    wyres_tracing: bool = Field(default=False, alias="WYRES_TRACING")
+    wyres_api_key: str | None = Field(default=None, alias="WYRES_API_KEY")
+    wyres_project: str | None = Field(default=None, alias="WYRES_PROJECT")
+    wyres_environment: str | None = Field(default=None, alias="WYRES_ENVIRONMENT")
+    wyres_endpoint: str | None = Field(default=None, alias="WYRES_ENDPOINT")
+    # Backward-compatibility ChanceTEK IQ aliases
+    chancetek_iq_api_key: str | None = Field(default=None, alias="CHANCETEK_IQ_API_KEY")
+    chancetek_iq_project: str | None = Field(default=None, alias="CHANCETEK_IQ_PROJECT")
+    chancetek_iq_endpoint: str | None = Field(default=None, alias="CHANCETEK_IQ_ENDPOINT")
     cors_origin_regex: str | None = Field(
         default=(
             r"^https://([a-z0-9-]+\.)?routellm\.us$"
@@ -108,6 +118,35 @@ class Settings(BaseSettings):
             self.firebase_project_id
             and self.firebase_client_email
             and self.firebase_private_key
+        )
+
+    @property
+    def resolved_wyres_api_key(self) -> str | None:
+        val = (self.wyres_api_key or self.chancetek_iq_api_key or "").strip()
+        return val or None
+
+    @property
+    def resolved_wyres_project(self) -> str:
+        val = (self.wyres_project or self.chancetek_iq_project or "routellm-us").strip()
+        return val or "routellm-us"
+
+    @property
+    def resolved_wyres_environment(self) -> str:
+        val = (self.wyres_environment or self.environment or "production").strip()
+        return val or "production"
+
+    @property
+    def resolved_wyres_endpoint(self) -> str | None:
+        val = (self.wyres_endpoint or self.chancetek_iq_endpoint or "").strip()
+        return val or None
+
+    @property
+    def wyres_live_enabled(self) -> bool:
+        return bool(
+            self.wyres_tracing
+            and self.resolved_wyres_api_key
+            and self.resolved_wyres_endpoint
+            and self.environment != "test"
         )
 
 

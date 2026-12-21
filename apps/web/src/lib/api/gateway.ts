@@ -1071,6 +1071,30 @@ export const gatewayApi = {
     });
   },
   // Phase 15: WYRES & Multi-Destination OTLP Integrations
+  getGlobalWyresStatus(token: string, tenantId: string) {
+    return request<{
+      tracingEnabled: boolean;
+      wyresTracingFlag: boolean;
+      project: string;
+      environment: string;
+      endpointUrl?: string | null;
+      maskedKey?: string | null;
+      directDeliveredTotal: number;
+      directFailedTotal: number;
+      lastDeliveryAt?: string | null;
+      lastError?: string | null;
+    }>("/v1/integrations/wyres/status", { token, tenantId });
+  },
+  testGlobalWyres(token: string, tenantId: string) {
+    return request<{
+      ok: boolean;
+      error?: string | null;
+      project: string;
+      environment: string;
+      endpointUrl?: string | null;
+      directDeliveredTotal: number;
+    }>("/v1/integrations/wyres/test", { method: "POST", token, tenantId });
+  },
   listIntegrations(token: string, tenantId: string) {
     return request<ObservabilityIntegrationRecord[]>("/v1/integrations", { token, tenantId });
   },

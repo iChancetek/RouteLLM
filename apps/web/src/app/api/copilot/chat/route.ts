@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { extractWorkspaceAuthFromRequest } from "@/lib/copilot/live-workspace";
+import { withWyresSpan } from "@/lib/copilot/observability";
 import {
   checkRateLimit,
   validateImageDataUri,
@@ -95,27 +96,43 @@ export async function POST(request: Request) {
   const workspaceAuth = extractWorkspaceAuthFromRequest(request, body.tenantId);
 
   if (!wantStream) {
-    try {
-      const result = await runCopilotSupervisor({
-        message: effectiveMessage,
-        history: safeHistory,
-        imageDataUri: normalizedImageUri,
-        pageContext: typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
-        forceWebSearch: Boolean(body.forceWebSearch),
-        workspaceAuth,
-      });
-      return NextResponse.json(result, {
-        headers: { "Cache-Control": "no-store" },
-      });
-    } catch (err) {
-      return NextResponse.json(
-        {
-          error:
-            err instanceof Error ? err.message : "Failed to complete Copilot request.",
-        },
-        { status: 500, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    return withWyresSpan(
+      "copilot.chat.turn",
+      {
+        "routellm.tenant.id": workspaceAuth?.tenantId,
+        has_image: hasImage,
+        stream: false,
+        page_context: typeof body.pageContext === "string" ? body.pageContext.slice(0, 120) : undefined,
+      },
+      async (span) => {
+        try {
+          const result = await runCopilotSupervisor({
+            message: effectiveMessage,
+            history: safeHistory,
+            imageDataUri: normalizedImageUri,
+            pageContext: typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
+            forceWebSearch: Boolean(body.forceWebSearch),
+            workspaceAuth,
+          });
+          span.attributes["copilot.agents_used"] = result.agentsUsed.join(",");
+          span.attributes["copilot.model"] = result.modelUsed;
+          span.attributes["copilot.used_web_search"] = result.usedWebSearch;
+          span.attributes["copilot.used_firestore_vector"] = result.usedFirestoreVector;
+          span.attributes["copilot.used_live_telemetry"] = result.usedLiveTelemetry;
+          return NextResponse.json(result, {
+            headers: { "Cache-Control": "no-store" },
+          });
+        } catch (err) {
+          return NextResponse.json(
+            {
+              error:
+                err instanceof Error ? err.message : "Failed to complete Copilot request.",
+            },
+            { status: 500, headers: { "Cache-Control": "no-store" } }
+          );
+        }
+      }
+    );
   }
 
   // Server-Sent Events (SSE) Streaming Mode
@@ -127,27 +144,45 @@ export async function POST(request: Request) {
         controller.enqueue(encoder.encode(chunk));
       };
 
-      try {
-        for await (const ev of runCopilotSupervisorStream({
-          message: effectiveMessage,
-          history: safeHistory,
-          imageDataUri: normalizedImageUri,
-          pageContext:
-            typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
-          forceWebSearch: Boolean(body.forceWebSearch),
-          workspaceAuth,
-        })) {
-          sendEvent(ev.type, ev);
+      await withWyresSpan(
+        "copilot.chat.turn",
+        {
+          "routellm.tenant.id": workspaceAuth?.tenantId,
+          has_image: hasImage,
+          stream: true,
+          page_context: typeof body.pageContext === "string" ? body.pageContext.slice(0, 120) : undefined,
+        },
+        async (span) => {
+          try {
+            for await (const ev of runCopilotSupervisorStream({
+              message: effectiveMessage,
+              history: safeHistory,
+              imageDataUri: normalizedImageUri,
+              pageContext:
+                typeof body.pageContext === "string" ? body.pageContext.slice(0, 200) : undefined,
+              forceWebSearch: Boolean(body.forceWebSearch),
+              workspaceAuth,
+            })) {
+              if (ev.type === "done") {
+                span.attributes["copilot.agents_used"] = ev.agentsUsed.join(",");
+                span.attributes["copilot.model"] = ev.modelUsed;
+                span.attributes["copilot.used_web_search"] = ev.usedWebSearch;
+                span.attributes["copilot.used_firestore_vector"] = ev.usedFirestoreVector;
+                span.attributes["copilot.used_live_telemetry"] = ev.usedLiveTelemetry;
+              }
+              sendEvent(ev.type, ev);
+            }
+          } catch (err) {
+            sendEvent("error", {
+              type: "error",
+              message:
+                err instanceof Error ? err.message : "Unexpected Copilot streaming error.",
+            });
+          } finally {
+            controller.close();
+          }
         }
-      } catch (err) {
-        sendEvent("error", {
-          type: "error",
-          message:
-            err instanceof Error ? err.message : "Unexpected Copilot streaming error.",
-        });
-      } finally {
-        controller.close();
-      }
+      );
     },
   });
 

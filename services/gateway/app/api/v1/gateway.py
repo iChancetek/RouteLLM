@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from app.auth.dependencies import (
     get_adapter_factory,
+    get_app_settings,
     get_circuit_breakers,
     get_gateway_principal,
     get_otlp_exporter,
@@ -17,6 +18,7 @@ from app.auth.dependencies import (
     get_secret_store,
     get_traffic_protection,
 )
+from app.core.config import Settings
 from app.core.secrets import SecretStore
 from app.observability.exporter import BoundedAsyncOTLPExporter
 from app.domain.gateway import (
@@ -45,6 +47,7 @@ def _build_gateway_service(
     adapter_factory: ProviderAdapterFactory = Depends(get_adapter_factory),
     circuit_breakers: CircuitBreakerRegistry = Depends(get_circuit_breakers),
     otlp_exporter: BoundedAsyncOTLPExporter = Depends(get_otlp_exporter),
+    settings: Settings = Depends(get_app_settings),
 ) -> UnifiedGatewayService:
     return UnifiedGatewayService(
         repo=repo,
@@ -52,6 +55,7 @@ def _build_gateway_service(
         adapter_factory=adapter_factory,
         circuit_breakers=circuit_breakers,
         otlp_exporter=otlp_exporter,
+        settings=settings,
     )
 
 

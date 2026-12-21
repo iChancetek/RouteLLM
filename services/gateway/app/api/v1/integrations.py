@@ -14,11 +14,13 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.dependencies import (
+    get_app_settings,
     get_otlp_exporter,
     get_repository,
     get_secret_store,
     require_permission,
 )
+from app.core.config import Settings
 from app.core.secrets import SecretStore, mask_secret
 from app.domain.enterprise import (
     ObservabilityIntegrationCreateRequest,
@@ -59,6 +61,76 @@ def _validate_endpoint_url(url: str) -> str:
             detail="endpointUrl must start with https:// or http://.",
         )
     return cleaned
+
+
+@router.get("/wyres/status")
+def get_global_wyres_status(
+    _: TenantContext = Depends(require_permission(Permission.POLICIES_READ)),
+    exporter: BoundedAsyncOTLPExporter = Depends(get_otlp_exporter),
+    settings: Settings = Depends(get_app_settings),
+) -> Dict[str, Any]:
+    """Return status of global environment-configured WYRES live telemetry (never exposes secrets)."""
+    key = settings.resolved_wyres_api_key
+    return {
+        "tracingEnabled": settings.wyres_live_enabled,
+        "wyresTracingFlag": settings.wyres_tracing,
+        "project": settings.resolved_wyres_project,
+        "environment": settings.resolved_wyres_environment,
+        "endpointUrl": settings.resolved_wyres_endpoint,
+        "maskedKey": mask_secret(key) if key else None,
+        "directDeliveredTotal": exporter.direct_delivered_total,
+        "directFailedTotal": exporter.direct_failed_total,
+        "lastDeliveryAt": exporter.last_direct_delivery_at,
+        "lastError": exporter.last_direct_error,
+    }
+
+
+@router.post("/wyres/test")
+async def test_global_wyres_connection(
+    ctx: TenantContext = Depends(require_permission(Permission.POLICIES_WRITE)),
+    exporter: BoundedAsyncOTLPExporter = Depends(get_otlp_exporter),
+    settings: Settings = Depends(get_app_settings),
+) -> Dict[str, Any]:
+    """Send a live OTLP verification span directly to the configured WYRES endpoint."""
+    if not settings.wyres_live_enabled or not settings.resolved_wyres_endpoint:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Global WYRES live tracing is not enabled. Set WYRES_TRACING=true, WYRES_API_KEY, and WYRES_ENDPOINT.",
+        )
+    now_ns = time.time_ns()
+    payload = build_otlp_trace_payload(
+        service_name="routellm-gateway",
+        tenant_id=ctx.tenant_id,
+        request_id=f"wyres_test_{uuid.uuid4().hex[:10]}",
+        span_name="routellm.wyres.connectivity_test",
+        attributes={
+            "gen_ai.operation.name": "connectivity_test",
+            "routellm.test": True,
+            "wyres.project": settings.resolved_wyres_project,
+            "deployment.environment": settings.resolved_wyres_environment,
+        },
+        start_time_unix_nano=now_ns - 1_000_000,
+        end_time_unix_nano=now_ns,
+        status_ok=True,
+        redact_pii=True,
+        wyres_project=settings.resolved_wyres_project,
+        deployment_environment=settings.resolved_wyres_environment,
+    )
+    ok, err = await exporter.deliver_direct(
+        endpoint_url=settings.resolved_wyres_endpoint,
+        api_key=settings.resolved_wyres_api_key,
+        payload=payload,
+        project=settings.resolved_wyres_project,
+        environment=settings.resolved_wyres_environment,
+    )
+    return {
+        "ok": ok,
+        "error": err,
+        "project": settings.resolved_wyres_project,
+        "environment": settings.resolved_wyres_environment,
+        "endpointUrl": settings.resolved_wyres_endpoint,
+        "directDeliveredTotal": exporter.direct_delivered_total,
+    }
 
 
 @router.get("", response_model=List[ObservabilityIntegrationRecord])
