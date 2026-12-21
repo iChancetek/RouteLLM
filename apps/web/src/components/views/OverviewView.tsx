@@ -1903,7 +1903,7 @@ resp = client.chat.completions.create(
             )}
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-chrome">
-            {metrics?.tenantName ?? "Command Center"}
+            {metrics?.tenantName ?? "Workspace Overview"}
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400">
             {activeTenantId ? (

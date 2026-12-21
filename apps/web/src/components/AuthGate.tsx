@@ -68,7 +68,14 @@ export function AuthGate() {
         await signUpEmail(email, password, displayName);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      const msg = err instanceof Error ? err.message : "Authentication failed.";
+      if (msg.includes("auth/network-request-failed") || msg.includes("Failed to fetch")) {
+        setError(
+          "Could not reach Firebase Auth (network/SSL blocked). Check if your Wi-Fi captive portal, VPN, proxy, or antivirus HTTPS scanner is intercepting HTTPS certificates, then try again."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -185,17 +192,17 @@ const res = await client.chatCompletions({
             <button
               type="button"
               onClick={() => openAuth("signin")}
-              className="px-3.5 py-2 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/[0.06] transition"
+              className="px-4 py-2 rounded-xl bg-slate-950 hover:bg-indigo-600 dark:bg-gradient-to-r dark:from-indigo-500 dark:via-cyan-400 dark:to-cyan-300 text-white dark:text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-slate-900/15 dark:shadow-cyan-500/25 transition"
             >
               Sign In
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               onClick={() => openAuth("signup")}
-              className="px-4 py-2 rounded-xl bg-slate-950 hover:bg-indigo-600 dark:bg-gradient-to-r dark:from-indigo-500 dark:via-cyan-400 dark:to-cyan-300 text-white dark:text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 shadow-lg shadow-slate-900/15 dark:shadow-cyan-500/25 transition"
+              className="px-3.5 py-2 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border border-slate-200/90 dark:border-white/[0.1] hover:bg-slate-200/60 dark:hover:bg-white/[0.06] transition"
             >
-              Launch Console
-              <ArrowRight className="w-3.5 h-3.5" />
+              Create Account
             </button>
           </div>
         </div>
@@ -229,7 +236,7 @@ const res = await client.chatCompletions({
                 onClick={() => openAuth("signin")}
                 className="px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:brightness-110 text-white font-semibold text-sm inline-flex items-center gap-2 shadow-xl shadow-indigo-500/25 transition"
               >
-                Enter Command Center
+                Sign In
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
@@ -238,7 +245,7 @@ const res = await client.chatCompletions({
                 className="px-6 py-3 rounded-2xl future-glass hover:border-indigo-400/50 dark:hover:border-cyan-400/40 text-slate-900 dark:text-white font-medium text-sm inline-flex items-center gap-2 transition"
               >
                 <Sparkles className="w-4 h-4 text-indigo-600 dark:text-cyan-300" />
-                Create Private Workspace
+                Create Account
               </button>
             </div>
           </div>
@@ -566,7 +573,7 @@ const res = await client.chatCompletions({
               onClick={() => openAuth("signin")}
               className="px-6 py-3 rounded-2xl bg-slate-950 hover:bg-indigo-600 dark:bg-gradient-to-r dark:from-indigo-500 dark:via-cyan-400 dark:to-cyan-300 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center gap-2 shadow-lg transition"
             >
-              Sign In to Console
+              Sign In
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -600,7 +607,7 @@ const res = await client.chatCompletions({
               <RouteLLMMark className="w-9 h-9 shrink-0 drop-shadow-[0_2px_10px_rgba(37,99,235,0.22)]" />
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
-                  {mode === "signin" ? "Sign in to RouteLLM" : "Create Private Workspace"}
+                  {mode === "signin" ? "Sign in to RouteLLM" : "Create Account"}
                 </h2>
                 <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   Firebase Auth · Multi-Tenant Isolation
@@ -666,10 +673,12 @@ const res = await client.chatCompletions({
                 className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:brightness-110 text-white font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-50 shadow-md shadow-indigo-500/20"
               >
                 {submitting
-                  ? "Authenticating..."
+                  ? mode === "signin"
+                    ? "Signing in..."
+                    : "Creating account..."
                   : mode === "signin"
-                  ? "Enter Command Center"
-                  : "Provision Isolated Account"}
+                  ? "Sign In"
+                  : "Create Account"}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
